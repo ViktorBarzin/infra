@@ -135,17 +135,9 @@ deschedulerPolicy:
         - name: RemovePodsViolatingNodeTaints
         - name: RemovePodsViolatingInterPodAntiAffinity
         - name: RemovePodsViolatingTopologySpreadConstraint
-        - name: "RemoveFailedPods"
-          args:
-            reasons:
-              - "CrashLoopBackOff"
-              - "Error"
-              - "ContainerStatusUnknown"
-              - "ImagePullBackOff"
-            # exitCodes:
-            #   - 1
-            includingInitContainers: true
-            # minPodLifetimeSeconds: 0
+        # No RemoveFailedPods: kube-controller-manager's pod GC deletes
+        # terminated pods past --terminated-pod-gc-threshold
+        # (stacks/rbac/modules/rbac/leader-election-tuning.tf).
       plugins:
         balance:
           enabled:
@@ -153,19 +145,18 @@ deschedulerPolicy:
             - RemovePodsViolatingTopologySpreadConstraint
             # LowNodeUtilization lives in its own profile below, so that
             # its nodeFit evictor does not change how this profile's
-            # crash-loop and failed-pod cleanups treat node-pinned pods.
+            # crash-loop cleanup treats node-pinned pods.
         deschedule:
           enabled:
             - RemovePodsHavingTooManyRestarts
             - RemovePodsViolatingNodeTaints
             - RemovePodsViolatingNodeAffinity
             - RemovePodsViolatingInterPodAntiAffinity
-            - RemoveFailedPods
     # Weekly recycle of pods older than 7 days, in its own profile since
     # 2026-11-10 so that minReplicas: 2 gates only this plugin. A single-replica pod evicted here is an outage of that app for
     # its whole restart (1.5 to 6.5 min measured on the 2026-11-10 node3
     # drain), so only workloads with a second pod are recycled. The
-    # crash-loop, failed-pod, taint and affinity cleanups in the default
+    # crash-loop, taint and affinity cleanups in the default
     # profile still act on single replicas. minReplicas counts the pods of the
     # pod's owner (the ReplicaSet for a Deployment), descheduler v0.37.0
     # pkg/framework/plugins/defaultevictor/constraints.go.
@@ -234,7 +225,7 @@ deschedulerPolicy:
     #
     # A profile of its own because nodeFit is a DefaultEvictor setting and
     # applies to every plugin in a profile. In the default profile it would
-    # also stop RemoveFailedPods and RemovePodsHavingTooManyRestarts from
+    # also stop RemovePodsHavingTooManyRestarts from
     # recycling a pod pinned to one node, and in immich-ml-restart it would
     # block the restart outright, since immich-ml has no other node to go
     # to. Here it only gates the balancing evictions, which is where a pod
