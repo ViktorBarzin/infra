@@ -6,12 +6,14 @@
 # writes the difference to the Technitium primary over RFC 2136, deleting
 # every record the Public view does not explain. The replicas follow by AXFR.
 #
-# This job is the only writer of the viktorbarzin.me zone in Technitium. A hand
+# This task is the only writer of the viktorbarzin.me zone in Technitium. A hand
 # edit there is reverted on the next run; change the Public view (Terraform)
 # or the Overrides instead.
 #
-# Runs hourly, and after an apply that changed a Cloudflare record or this
-# job (scripts/tg starts a run through scripts/tg-after-apply). octoDNS
+# The Loop task internal-view-sync (loop.tf; a CronJob until 2026-12-30) runs
+# it hourly. After an apply that changed a Cloudflare record or the task's
+# resources, scripts/tg-after-apply asks the Loop for a run, which task
+# internal-view-sync-requested starts 2 minutes after the last such apply. octoDNS
 # refuses a plan that updates or deletes more than 30% of the zone; the run
 # then changes nothing and InternalViewSyncRefused fires. To apply a
 # reviewed large plan: docs/runbooks/internal-view-sync.md.
@@ -89,7 +91,7 @@ locals {
   })
 }
 
-# The TSIG key the job signs its AXFR and updates with. The technitium-config
+# The TSIG key the task signs its AXFR and updates with. The technitium-config
 # Job (config.tf, policies in dynamic_updates.tf) installs it and lets it write
 # any record type in viktorbarzin.me. 44 alphanumeric characters are valid
 # base64 (33 bytes).
@@ -141,105 +143,5 @@ resource "kubernetes_config_map" "internal_view" {
     "config.yaml"      = local.internal_view_config
     "internal_view.py" = file("${path.module}/files/internal-view/internal_view.py")
     "run.py"           = file("${path.module}/files/internal-view/run.py")
-  }
-}
-
-resource "kubernetes_cron_job_v1" "internal_view_sync" {
-  metadata {
-    name      = "internal-view-sync"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  spec {
-    schedule                      = "20 * * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        # One pod per run. run.py itself retries a failed sync every 30s for
-        # up to 15 min (RETRY_SECONDS), so a primary that is briefly away (a
-        # kured node reboot, a reschedule) does not fail the Job; an unsafe
-        # plan is never retried.
-        backoff_limit = 0
-        # Runs started by scripts/tg after an apply are cleaned up too.
-        ttl_seconds_after_finished = 86400
-        template {
-          metadata {
-            annotations = {
-              # A changed config or processor reaches the next run.
-              "checksum/config" = sha256(jsonencode(kubernetes_config_map.internal_view.data))
-            }
-          }
-          spec {
-            priority_class_name = var.restart_group.class
-            restart_policy      = "Never"
-            container {
-              name    = "sync"
-              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
-              command = ["python", "/app/run.py"]
-              resources {
-                requests = {
-                  cpu    = "50m"
-                  memory = "128Mi"
-                }
-                limits = {
-                  memory = "256Mi"
-                }
-              }
-              env {
-                name  = "CONFIG"
-                value = "/app/config.yaml"
-              }
-              env {
-                name  = "PYTHONPATH"
-                value = "/app"
-              }
-              env {
-                name  = "DOIT"
-                value = "1"
-              }
-              env {
-                name  = "PUSHGATEWAY"
-                value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
-              }
-              env {
-                name = "CLOUDFLARE_TOKEN"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.internal_view_cloudflare.manifest.spec.target.name
-                    key  = "token"
-                  }
-                }
-              }
-              env {
-                name = "INTERNAL_VIEW_TSIG"
-                value_from {
-                  secret_key_ref {
-                    name = "internal-view-tsig"
-                    key  = "secret"
-                  }
-                }
-              }
-              volume_mount {
-                name       = "app"
-                mount_path = "/app"
-                read_only  = true
-              }
-            }
-            volume {
-              name = "app"
-              config_map {
-                name = kubernetes_config_map.internal_view.metadata[0].name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  depends_on = [module.internal_view_tsig]
-  lifecycle {
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
   }
 }

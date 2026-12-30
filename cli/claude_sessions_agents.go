@@ -20,14 +20,14 @@ import (
 
 var (
 	// <slug>/<ISO>_<sid>.jsonl: a main session.
-	piMainRe = regexp.MustCompile(`^\.pi/agent/sessions/([^/]+)/[^/]*_([^/_]+)\.jsonl$`)
+	piMainRe = lazyRegexp(`^\.pi/agent/sessions/([^/]+)/[^/]*_([^/_]+)\.jsonl$`)
 	// <slug>/<ISO>_<sid>/<runId>/run-<N>/session.jsonl: a subagent worker run.
-	piRunRe = regexp.MustCompile(`^\.pi/agent/sessions/([^/]+)/[^/]*_([^/_]+)/([^/]+/run-[0-9]+)/session\.jsonl$`)
+	piRunRe = lazyRegexp(`^\.pi/agent/sessions/([^/]+)/[^/]*_([^/_]+)/([^/]+/run-[0-9]+)/session\.jsonl$`)
 	// <slug>/<ISO>_<sid>/forks/<runId>/<ISO>_<fid>.jsonl: an oracle fork, which
 	// copies the parent's lines before its own.
-	piForkRe = regexp.MustCompile(`^\.pi/agent/sessions/([^/]+)/[^/]*_([^/_]+)/(forks/[^/]+/[^/]+)\.jsonl$`)
+	piForkRe = lazyRegexp(`^\.pi/agent/sessions/([^/]+)/[^/]*_([^/_]+)/(forks/[^/]+/[^/]+)\.jsonl$`)
 	// A rollout whose name ends in the session uuid.
-	codexRolloutRe = regexp.MustCompile(`^\.codex/(sessions/.+/|archived_sessions/)rollout-[^/]*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$`)
+	codexRolloutRe = lazyRegexp(`^\.codex/(sessions/.+/|archived_sessions/)rollout-[^/]*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$`)
 )
 
 // classifyAgentSessionFile reports whether rel (relative to the home) is a Pi
@@ -35,15 +35,15 @@ var (
 // .jsonl under ~/.pi/agent or ~/.codex (subagent-artifacts transcripts,
 // history.jsonl, session_index.jsonl) stays in home_lines.
 func classifyAgentSessionFile(rel string) (homeClass, pathInfo, bool) {
-	if m := piMainRe.FindStringSubmatch(rel); m != nil {
+	if m := piMainRe().FindStringSubmatch(rel); m != nil {
 		return homePi, pathInfo{Project: m[1], Session: m[2]}, true
 	}
-	for _, re := range []*regexp.Regexp{piRunRe, piForkRe} {
+	for _, re := range []*regexp.Regexp{piRunRe(), piForkRe()} {
 		if m := re.FindStringSubmatch(rel); m != nil {
 			return homePi, pathInfo{Project: m[1], Session: m[2], Agent: m[3]}, true
 		}
 	}
-	if m := codexRolloutRe.FindStringSubmatch(rel); m != nil {
+	if m := codexRolloutRe().FindStringSubmatch(rel); m != nil {
 		return homeCodex, pathInfo{Session: m[2]}, true
 	}
 	return homeSkip, pathInfo{}, false

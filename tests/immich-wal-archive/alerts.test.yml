@@ -12,6 +12,8 @@ tests:
         values: '0x120'
       - series: 'immich_pg_wal_bytes{job="immich-postgresql-archive"}'
         values: '3.7e9x120'
+      - series: 'immich_pg_archiver_oldest_ready_seconds{job="immich-postgresql-archive"}'
+        values: '0x120'
       - series: 'immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}'
         values: '0+60x120'
       - series: 'backup_last_success_timestamp{job="immich-postgresql-base"}'
@@ -34,31 +36,33 @@ tests:
         alertname: ImmichWalArchivingFailing
         exp_alerts:
           - exp_labels: {severity: critical, subsystem: postgres, job: immich-postgresql-archive}
-  # Idle database, hourly probe: each run sees the archive its previous
-  # marker caused, 58 min old, and the gauges hold still for an hour. The
-  # age is taken at the probe's run time, so this stays quiet (time() minus
-  # the archive passed 90 min half an hour before every next run).
+  # Idle database, hourly probe: nothing archived for four hours and
+  # nothing waiting. Quiet.
   - interval: 1m
     input_series:
       - series: 'immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}'
-        values: '-3480x59 120x59 3720x59 7320x59'
+        values: '0x239'
       - series: 'immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}'
+        values: '0x239'
+      - series: 'immich_pg_archiver_oldest_ready_seconds{job="immich-postgresql-archive"}'
         values: '0x239'
       - series: 'immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}'
         values: '0x59 3600x59 7200x59 10800x59'
     alert_rule_test:
       - {eval_time: 239m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
-  # Nothing archived since t=0, no failure, hourly probe: the run at 120 min
-  # sees a 120 min old archive, so it fires 15 min later.
+  # Hung archiver, no failure recorded, hourly probe: the run at 60 min sees
+  # a segment waiting 20 min (quiet), the run at 120 min one waiting 80 min,
+  # so it fires 15 min later.
   - interval: 1m
     input_series:
       - series: 'immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}'
         values: '0x179'
       - series: 'immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}'
         values: '0x179'
-      - series: 'immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}'
-        values: '0x59 3600x59 7200x59'
+      - series: 'immich_pg_archiver_oldest_ready_seconds{job="immich-postgresql-archive"}'
+        values: '0x59 1200x59 4800x59'
     alert_rule_test:
+      - {eval_time: 119m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
       - {eval_time: 130m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
       - eval_time: 140m
         alertname: ImmichWalArchivingFailing

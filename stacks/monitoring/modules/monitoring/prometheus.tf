@@ -106,6 +106,8 @@ resource "helm_release" "prometheus" {
       "prometheus-node-exporter" = { priorityClassName = var.restart_group.class }
       "prometheus-pushgateway"   = { priorityClassName = var.restart_group.class }
     }),
+    # The Loop in the Pushgateway's pod (gitguardian.tf).
+    yamlencode(local.pushgateway_loop_values),
   ]
 
   # The scrape jobs and Alertmanager read their credentials from these
