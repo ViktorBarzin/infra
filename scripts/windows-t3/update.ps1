@@ -23,12 +23,21 @@ function Server-Version([int]$port) {
     try { (Invoke-RestMethod -UseBasicParsing -TimeoutSec 5 "http://127.0.0.1:$port/.well-known/t3/environment").serverVersion } catch { $null }
 }
 
-function Start-Servers {
+# Only a signed-in user has a server: the others start on the current build at their next sign-in.
+function Signed-In {
     # query.exe writes 'No User exists' to stderr when nobody is signed in, and PowerShell 5.1 turns
     # that into a terminating error under ErrorActionPreference Stop even with 2>$null; cmd drops it.
     $logged = (& cmd.exe /c 'query user 2>nul') | Out-String
+    $Accounts | Where-Object { $logged -match "(?im)^\W?$([regex]::Escape($_.winuser))\s" }
+}
+
+# The signed-in users whose server does not answer with $Version.
+function Stale { Signed-In | Where-Object { (Server-Version $_.port) -ne $Version } }
+
+function Start-Servers {
+    $on = @(Signed-In).winuser
     foreach ($a in $Accounts) {
-        if ($logged -match "(?im)^\W?$([regex]::Escape($a.winuser))\s") { Start-ScheduledTask -TaskPath '\t3-windows\' -TaskName $a.task }
+        if ($on -contains $a.winuser) { Start-ScheduledTask -TaskPath '\t3-windows\' -TaskName $a.task }
         else { Log "$($a.winuser) is not signed in; its T3 starts at its next sign-in" }
     }
 }
@@ -62,8 +71,7 @@ if (-not (Test-Path (Join-Path $dir 't3.exe'))) {
 }
 
 $previous = if (Test-Path $Current) { (Get-Item $Current).Target | Select-Object -First 1 } else { $null }
-$running = @($Accounts | Where-Object { (Server-Version $_.port) -eq $Version })
-if ($previous -eq $dir -and $running.Count -eq $Accounts.Count) { exit 0 }
+if ($previous -eq $dir -and -not @(Stale).Count) { exit 0 }
 
 $users = $Accounts.winuser
 $busy = Get-Process claude -IncludeUserName -ErrorAction SilentlyContinue |
@@ -78,8 +86,7 @@ Start-Servers
 $deadline = (Get-Date).AddSeconds(90)
 do {
     Start-Sleep -Seconds 5
-    $bad = @($Accounts | Where-Object { ((& cmd.exe /c 'query user 2>nul') | Out-String) -match "(?im)^\W?$($_.winuser)\s" } |
-        Where-Object { (Server-Version $_.port) -ne $Version })
+    $bad = @(Stale)
 } while ($bad.Count -and (Get-Date) -lt $deadline)
 
 if ($bad.Count -and $previous) {
