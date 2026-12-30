@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -484,11 +483,11 @@ func mtDBSecretNames(tw mtTwin) []string {
 
 // ---- pods the CLI runs -----------------------------------------------------
 
-var mtPodNameBad = regexp.MustCompile(`[^a-z0-9-]+`)
+var mtPodNameBad = lazyRegexp(`[^a-z0-9-]+`)
 
 // mtPodName makes a pod name from parts: lower case, [a-z0-9-], 63 chars.
 func mtPodName(parts ...string) string {
-	n := mtPodNameBad.ReplaceAllString(strings.ToLower(strings.Join(parts, "-")), "-")
+	n := mtPodNameBad().ReplaceAllString(strings.ToLower(strings.Join(parts, "-")), "-")
 	if len(n) > 63 {
 		n = n[:63]
 	}

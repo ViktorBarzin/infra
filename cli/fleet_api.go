@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +19,7 @@ import (
 const fleetCloudflareAPI = "https://api.cloudflare.com/client/v4"
 
 // A Cloudflare tunnel id goes into a URL path, so it must be a plain UUID.
-var fleetTunnelIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var fleetTunnelIDRe = lazyRegexp(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // fleetHTTP sends one request with a bearer token and decodes a JSON answer
 // into out. It returns the status; a status outside 2xx is an error unless
@@ -423,10 +422,10 @@ type cfConnector struct {
 }
 
 func (e fleetEnv) cfConnectionsURL(accountID, tunnelID string) (string, error) {
-	if !fleetTunnelIDRe.MatchString(tunnelID) {
+	if !fleetTunnelIDRe().MatchString(tunnelID) {
 		return "", fmt.Errorf("tunnel id %q is not a UUID", tunnelID)
 	}
-	if !fleetCFIDRe.MatchString(accountID) {
+	if !fleetCFIDRe().MatchString(accountID) {
 		return "", fmt.Errorf("account id %q is not 32 hex characters", accountID)
 	}
 	return e.cfURL + "/accounts/" + accountID + "/cfd_tunnel/" + tunnelID + "/connections", nil

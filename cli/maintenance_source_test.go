@@ -224,8 +224,12 @@ func TestMaintenance_twinNames_sourceForNames(t *testing.T) {
 		t.Fatalf("source %+v", src)
 	}
 	shop := mtFixtureSource(t, "vaultwarden", "vaultwarden")
-	if len(shop.PVCs) != 1 || strings.Join(shop.CronJobs, ",") != "vaultwarden-backup,vaultwarden-integrity-check" {
+	if len(shop.PVCs) != 1 || len(shop.CronJobs) != 0 {
 		t.Fatalf("vaultwarden PVCs %v CronJobs %v", shop.PVCs, shop.CronJobs)
+	}
+	pb := mtFixtureSource(t, "plotting-book", "plotting-book")
+	if len(pb.PVCs) != 1 || strings.Join(pb.CronJobs, ",") != "plotting-book-backup" {
+		t.Fatalf("plotting-book PVCs %v CronJobs %v", pb.PVCs, pb.CronJobs)
 	}
 	tk := mtFixtureSource(t, "tatkovagradina", "tatkovagradina")
 	if tk.DBSecrets[mtRoleKey("tatkovagradina")] != "tatkovagradina-db-creds" || len(tk.Secrets) != 12 {

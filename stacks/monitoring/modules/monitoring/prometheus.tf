@@ -106,7 +106,7 @@ resource "helm_release" "prometheus" {
       "prometheus-node-exporter" = { priorityClassName = var.restart_group.class }
       "prometheus-pushgateway"   = { priorityClassName = var.restart_group.class }
     }),
-    # The Loop in the Pushgateway's pod (gitguardian.tf).
+    # The Loop in the Pushgateway's pod (pushgateway_loop.tf).
     yamlencode(local.pushgateway_loop_values),
   ]
 

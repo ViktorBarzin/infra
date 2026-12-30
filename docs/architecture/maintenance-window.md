@@ -65,7 +65,7 @@ A Deployment stays in Sofia, with the reason in `check`'s report, when:
 - Sofia holds it at 0 replicas without `sablier.enable=true`, so it is switched off. One that Sablier parks at 0 still moves;
 - a Secret or ConfigMap it needs does not exist;
 - a host of it uses the Authentik public outpost;
-- a volume is NFS, hostPath, iSCSI or another type the Island cannot copy, or a PVC is on an NFS StorageClass or requests more than 1Gi. Exactly 1Gi passes; Vaultwarden's PVC is 1Gi;
+- a volume is NFS, hostPath, iSCSI or another type the Island cannot copy, or a PVC is on an NFS StorageClass or requests more than 1Gi. Exactly 1Gi passes; Vaultwarden's PVC is 1Gi. Volumes only the Loop mounts do not count (**twin.no-loop**), so Vaultwarden's NFS backup volume keeps it movable;
 - a container has neither a memory request nor a limit, or a Service targets a port that no container declares;
 - it uses a Postgres database over 1 GiB, a database that does not exist, or MySQL. If the Prometheus query fails, every Deployment with a database stays;
 - a Garage bucket it can write has more than 1 GiB used;
@@ -94,6 +94,7 @@ The CLI builds the Twin from the live Deployment with the `k8s.io/api` types. `k
 | Shape | 1 replica, strategy Recreate, no priority class of its own. Memory requests equal limits on every container |
 | Names | `dnsPolicy: None` with the public resolvers and `ndots: 1`. `hostAliases` point the Island names and the moved siblings' Service names at the node IP |
 | Ports | each Service target port gets a hostPort, from 18100 up, apps in name order, then by target port. The ports are kept in the window record |
+| Loop | the `loop` container, the `loop-install` init container and the volumes only they mount are left out (**twin.no-loop**, ADR-0069). The Sofia pod stops at window start, so its Loop stops with it and starts again at `end`, like a suspended CronJob |
 | Volumes | each PVC is a `local-path` copy |
 | Secrets | each Secret reference becomes `<name>-twin`, a copy taken at `start`. ConfigMaps stay the originals |
 | NetworkPolicy | admits the node IP, namespace `traefik` and the Twins of the same namespace on each hostPort's container port, for pods with `island-twin: "true"` |

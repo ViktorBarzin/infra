@@ -48,11 +48,11 @@ source workload, destination workload, destination service, port and action.
   history.
 - In-cluster: `Service goldmane:7443` (gRPC/mTLS), `Service whisker:8443` (HTTPS since Calico 3.33; Traefik uses our `whisker-ui` Service on 8443)
   (HTTP), both in `calico-system`.
-- **DNS fix + self-heal:** whisker's egress to the kube-dns ClusterIP is allowed
-  by `whisker-allow-dns-clusterip` (`stacks/calico`) — without it the UI goes
-  empty after any gRPC-stream break (see Troubleshooting → "Whisker UI empty").
-  The `whisker-watchdog` CronJob (hourly at :23 since 2026-11-03, was every 10 min) is a backstop that restarts
-  whisker if its backend ever wedges for another reason.
+- **DNS:** whisker reaches the kube-dns ClusterIP through the operator's
+  GlobalNetworkPolicy `calico-system.node-local-dns` (Calico 3.33+). Without it
+  the UI goes empty after any gRPC-stream break (see Troubleshooting →
+  "Whisker UI empty"). Whisker re-dials Goldmane by itself after a Goldmane
+  restart, so nothing restarts it on a schedule.
 
 ### CNPG `goldmane_edges` — durable
 - Postgres DB `goldmane_edges` on the CNPG cluster
@@ -590,30 +590,23 @@ To test the gate without DNS, use
 `curl -sSI --resolve whisker.viktorbarzin.me:443:10.0.20.203 https://whisker.viktorbarzin.me`
 (expect a 302 to Authentik — the gate working).
 
-**Whisker UI empty (but reachable — 302s to Authentik fine).** ROOT CAUSE (the
-2026-06-28 incident): the operator's own `whisker` NetworkPolicy is
-policyTypes:[Ingress,**Egress**], and its egress allows DNS only to the kube-dns
-*pods* (podSelector `k8s-app=kube-dns`). But whisker-backend resolves
-`goldmane.calico-system.svc` via the kube-dns **ClusterIP** (10.96.0.10), and
-**Calico drops UDP DNS to a ClusterIP under a podSelector-only egress rule**.
-Verified: from the whisker pod's netns, ClusterIP DNS = 100% timeout while direct
-kube-dns *pod-IP* DNS = OK, and a pod with no egress policy resolves fine.
-whisker-backend resolves goldmane ONCE in the brief startup window before the
-policy programs, holds its long-lived gRPC stream, and only re-resolves when that
-stream breaks (e.g. a node-reboot blip) — at which point the blocked ClusterIP
-DNS wedges its Go resolver (`failed to stream flows` / `code = Unavailable: dns
-... i/o timeout` forever) and the UI goes blank. The durable **aggregator is a
-SEPARATE pod in its own (unrestricted) namespace** and is unaffected.
+**Whisker UI empty (but reachable — 302s to Authentik fine).** whisker-backend
+resolves `goldmane.calico-system.svc` through the kube-dns **ClusterIP**
+(10.96.0.10). node-local-dns binds that IP on every node, so the query never
+reaches a kube-dns pod and an egress rule that allows DNS only to kube-dns pods
+drops it. whisker-backend resolves goldmane at startup and again whenever its
+gRPC stream breaks, so a blocked lookup leaves it logging `failed to stream
+flows` / `code = Unavailable: dns ... i/o timeout` and the UI blank. The durable
+**aggregator is a SEPARATE pod in its own (unrestricted) namespace** and is
+unaffected.
 
-FIX (applied 2026-06-28): `kubernetes_network_policy_v1.whisker_allow_dns_clusterip`
-(`stacks/calico`) — an additive egress NP allowing whisker → the kube-dns
-ClusterIP (`10.96.0.10/32`) on 53/UDP+TCP; k8s egress policies are additive so
-the operator NP is untouched. Backstop: the `whisker-watchdog` CronJob restarts
-the pod if it ever wedges for another reason. Immediate manual heal:
-`kubectl -n calico-system delete pod -l k8s-app=whisker`. Diagnose by comparing,
-from the whisker pod's netns, `nslookup goldmane.calico-system.svc.cluster.local
-10.96.0.10` (the ClusterIP — times out if the NP fix is missing) against the same
-query aimed at a kube-dns *pod IP* (always works).
+The allow is the operator's GlobalNetworkPolicy `calico-system.node-local-dns`
+(UDP 53 to `10.96.0.10/32` for every calico-system pod, `calico-system` tier,
+shipped since Calico 3.33). Check it exists:
+`kubectl get globalnetworkpolicies.projectcalico.org calico-system.node-local-dns`.
+A Kubernetes NetworkPolicy cannot stand in for it: the `calico-system` tier ends
+in Deny before the default tier, where Kubernetes policies live, is evaluated.
+Immediate manual heal: `kubectl -n calico-system delete pod -l k8s-app=whisker`.
 
 **No new `last_seen` updates / `AggregatorDown` firing.** Check the `aggregate`
 pod logs (`kubectl logs -n goldmane-edge-aggregator deploy/goldmane-edge-aggregator`).
