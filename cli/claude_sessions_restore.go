@@ -54,9 +54,10 @@ type storedRef struct {
 	Tail       string `json:"tail"`
 	Generation string `json:"generation"`
 	MtimeMs    int64  `json:"mtime_ms"`
-	// Last is the offset of the file's last stored line, so paging stops
-	// there instead of asking for one more, empty, page. Lines counts a
-	// transcript's lines, for readTranscripts.
+	// Last is the offset of the file's last stored line and Lines how many
+	// lines the store holds for it (of the generation read). Paging stops at
+	// Last instead of asking for one more, empty, page, and every restored
+	// line file is checked against both (lineJoiner.check).
 	Last  uint64 `json:"last_offset"`
 	Lines uint64 `json:"line_count"`
 }
@@ -80,7 +81,7 @@ type storedLine struct {
 var linePage = struct {
 	rows  int
 	bytes uint64
-}{rows: 50000, bytes: 64 << 20}
+}{rows: 50000, bytes: 32 << 20}
 
 type storedFile struct {
 	Path     string `json:"path"`
@@ -245,29 +246,51 @@ func (st *restoreStats) putGen(sink restoreSink, rel, gen string, mode fs.FileMo
 }
 
 // lineJoiner joins a line file's stored lines, in offset order, back
-// together. It also counts how many bytes are missing: each stored line
-// should start where the one before it ended, and the ingest never skips a
-// line that is not blank, so a jump means lines the store does not hold.
+// together, up to the file's Last offset (lines stored after the file list
+// was read are left for the next restore). It also counts how many bytes
+// are missing: each stored line should start where the one before it ended,
+// and the ingest never skips a line that is not blank, so a jump means lines
+// the store does not hold.
 type lineJoiner struct {
+	ref     storedRef
 	buf     bytes.Buffer
 	next    uint64
 	missing int64
+	lines   uint64
+	last    uint64
 }
 
 func (j *lineJoiner) add(r storedLine) {
+	if r.Offset > j.ref.Last || (j.lines > 0 && r.Offset <= j.last) {
+		return
+	}
 	if r.Offset > j.next {
 		j.missing += int64(r.Offset - j.next)
 	}
 	j.buf.WriteString(r.Raw)
 	j.buf.WriteByte('\n')
 	j.next = r.Offset + uint64(len(r.Raw)) + 1
+	j.lines++
+	j.last = r.Offset
+}
+
+// check fails unless the joined file has every line the store holds for it,
+// up to the same last offset: a line lost between the store and the file
+// (a page cut short, a paging bug) stops the restore, naming the file,
+// instead of being written as a file with a hole in it.
+func (j *lineJoiner) check() error {
+	if j.lines == j.ref.Lines && j.last == j.ref.Last {
+		return nil
+	}
+	return fmt.Errorf("%s: read %d lines ending at offset %d, the store holds %d ending at %d; restore stopped before writing it",
+		j.ref.Path, j.lines, j.last, j.ref.Lines, j.ref.Last)
 }
 
 // collectLines pages through one line file up to its last stored offset,
-// linePage.bytes of the file at a time.
-func collectLines(page func(from, to uint64) ([]storedLine, error), last uint64) ([]byte, int64, error) {
-	var j lineJoiner
-	for from := uint64(0); from <= last; {
+// linePage.bytes of the file at a time, and checks it (lineJoiner.check).
+func collectLines(page func(from, to uint64) ([]storedLine, error), ref storedRef) ([]byte, int64, error) {
+	j := lineJoiner{ref: ref}
+	for from := uint64(0); from <= ref.Last; {
 		to := from + linePage.bytes
 		rows, err := page(from, to)
 		if err != nil {
@@ -282,19 +305,23 @@ func collectLines(page func(from, to uint64) ([]storedLine, error), last uint64)
 		}
 		from = rows[len(rows)-1].Offset + 1 // a page cut at the row cap goes on from there
 	}
+	if err := j.check(); err != nil {
+		return nil, 0, err
+	}
 	return j.buf.Bytes(), j.missing, nil
 }
 
 // readTranscripts reads transcripts in order and hands each to put. A run of
 // small files of one session is read with one query, which costs about what
 // a query for one of them does (linePage); a file larger than a page is paged
-// on its own. A file that comes back short from a shared query, because the
-// result was cut at a cap or Lines was wrong, is read again on its own.
+// on its own. A file that does not pass lineJoiner.check from a shared query
+// (the result was cut at a cap) is read again on its own, and fails the
+// restore if it still does not.
 func readTranscripts(src restoreSource, user string, refs []storedRef, put func(ref storedRef, content []byte, missing int64) error) error {
 	alone := func(ref storedRef) error {
 		content, missing, err := collectLines(func(from, to uint64) ([]storedLine, error) {
 			return src.transcriptLines(user, []storedRef{ref}, from, to, linePage.rows)
-		}, ref.Last)
+		}, ref)
 		if err != nil {
 			return err
 		}
@@ -326,16 +353,15 @@ func readTranscripts(src restoreSource, user string, refs []storedRef, put func(
 			byFile[k] = append(byFile[k], r)
 		}
 		for _, ref := range batch {
-			lines := byFile[[2]string{ref.Agent, ref.Tail}]
-			if uint64(len(lines)) < ref.Lines {
+			jn := lineJoiner{ref: ref}
+			for _, r := range byFile[[2]string{ref.Agent, ref.Tail}] {
+				jn.add(r)
+			}
+			if jn.check() != nil {
 				if err := alone(ref); err != nil {
 					return err
 				}
 				continue
-			}
-			var jn lineJoiner
-			for _, r := range lines {
-				jn.add(r)
 			}
 			if err := put(ref, jn.buf.Bytes(), jn.missing); err != nil {
 				return err
@@ -467,7 +493,7 @@ func runRestore(src restoreSource, user, session string, sink restoreSink, pageR
 		for _, ref := range refs {
 			content, missing, err := collectLines(func(from, to uint64) ([]storedLine, error) {
 				return src.agentLines(t, user, ref, from, to, linePage.rows)
-			}, ref.Last)
+			}, ref)
 			if err != nil {
 				return st, err
 			}
@@ -490,7 +516,7 @@ func runRestore(src restoreSource, user, session string, sink restoreSink, pageR
 		}
 		content, missing, err := collectLines(func(from, to uint64) ([]storedLine, error) {
 			return src.homeLines(user, ref, from, to, linePage.rows)
-		}, ref.Last)
+		}, ref)
 		if err != nil {
 			return st, err
 		}
@@ -784,9 +810,12 @@ func (s sqlSource) homeFiles(user, session, after string, limit int) ([]storedFi
 
 func (s sqlSource) homeLineFiles(user, session string) ([]storedRef, error) {
 	params := map[string]string{"u": user, "s": session}
-	return queryRows[storedRef](s, `SELECT path, argMax(generation, ingested_at) AS generation,
-		toUnixTimestamp64Milli(argMax(mtime, ingested_at)) AS mtime_ms, max(byte_offset) AS last_offset
-		FROM claude.home_lines WHERE os_user = {u:String} AND ({s:String} = '' OR position(path, {s:String}) > 0)`+s.pathFilter(params)+`
+	return queryRows[storedRef](s, `SELECT path, argMax(gen, newest) AS generation, toUnixTimestamp64Milli(argMax(mt, newest)) AS mtime_ms,
+		argMax(lo, newest) AS last_offset, argMax(n, newest) AS line_count
+		FROM (SELECT path, generation AS gen, max(ingested_at) AS newest, argMax(mtime, ingested_at) AS mt,
+			max(byte_offset) AS lo, uniqExact(byte_offset) AS n
+			FROM claude.home_lines WHERE os_user = {u:String} AND ({s:String} = '' OR position(path, {s:String}) > 0)`+s.pathFilter(params)+`
+			GROUP BY path, gen)
 		GROUP BY path ORDER BY path`, params)
 }
 
@@ -797,23 +826,36 @@ func (s sqlSource) homeLines(user string, ref storedRef, from, to uint64, limit 
 		ORDER BY byte_offset LIMIT `+strconv.Itoa(limit), map[string]string{"u": user, "p": ref.Path, "g": ref.Generation})
 }
 
-// agentLineFiles lists the stored files of one agent line table. session_id
-// is grouped, not taken from an aggregate: an aggregate aliased session_id
+// agentLineFiles lists the stored files of one agent line table, with the
+// last offset and line count of the newest generation. session_id is
+// grouped, not taken from an aggregate: an aggregate aliased session_id
 // would break the WHERE with ILLEGAL_AGGREGATION.
 func (s sqlSource) agentLineFiles(t agentLinesTable, user, session string) ([]storedRef, error) {
 	params := map[string]string{"u": user, "s": session}
 	if t == codexLinesTable {
 		// A rollout Codex moved to archived_sessions (or back) is one file:
 		// the ingest follows the move in the same generation, so its lines
-		// are kept under both paths. It is written once, at the newest one.
-		return queryRows[storedRef](s, `SELECT argMax(path, ingested_at) AS path, session_id, argMax(generation, ingested_at) AS generation,
-		toUnixTimestamp64Milli(argMax(mtime, ingested_at)) AS mtime_ms, max(byte_offset) AS last_offset
-		FROM `+string(t)+` WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})`+s.pathFilter(params)+`
+		// are kept under both paths. It is written once, at the newest one,
+		// and counted under all of them, as agentLines reads it; --path picks
+		// the rollouts that ever had the path.
+		only := s.pathFilter(params)
+		if only != "" {
+			only = ` AND session_id IN (SELECT session_id FROM ` + string(t) + ` WHERE os_user = {u:String}` + only + `)`
+		}
+		return queryRows[storedRef](s, `SELECT argMax(p, newest) AS path, session_id, argMax(gen, newest) AS generation,
+		toUnixTimestamp64Milli(argMax(mt, newest)) AS mtime_ms, argMax(lo, newest) AS last_offset, argMax(n, newest) AS line_count
+		FROM (SELECT session_id, generation AS gen, max(ingested_at) AS newest, argMax(path, ingested_at) AS p,
+			argMax(mtime, ingested_at) AS mt, max(byte_offset) AS lo, uniqExact(byte_offset) AS n
+			FROM `+string(t)+` WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})`+only+`
+			GROUP BY session_id, gen)
 		GROUP BY session_id ORDER BY path`, params)
 	}
-	return queryRows[storedRef](s, `SELECT path, session_id, argMax(generation, ingested_at) AS generation,
-		toUnixTimestamp64Milli(argMax(mtime, ingested_at)) AS mtime_ms, max(byte_offset) AS last_offset
-		FROM `+string(t)+` WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})`+s.pathFilter(params)+`
+	return queryRows[storedRef](s, `SELECT path, session_id, argMax(gen, newest) AS generation,
+		toUnixTimestamp64Milli(argMax(mt, newest)) AS mtime_ms, argMax(lo, newest) AS last_offset, argMax(n, newest) AS line_count
+		FROM (SELECT path, session_id, generation AS gen, max(ingested_at) AS newest, argMax(mtime, ingested_at) AS mt,
+			max(byte_offset) AS lo, uniqExact(byte_offset) AS n
+			FROM `+string(t)+` WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})`+s.pathFilter(params)+`
+			GROUP BY path, session_id, gen)
 		GROUP BY path, session_id ORDER BY path`, params)
 }
 

@@ -46,14 +46,19 @@ func (m *memSource) transcriptFiles(user, session string) ([]storedRef, error) {
 	return out, nil
 }
 
-// withLast sets each ref's Last from the rows, as max(byte_offset) does.
+// withLast sets each ref's Last and Lines from the rows of its generation,
+// as max(byte_offset) and uniqExact(byte_offset) do.
 func (m *memSource) withLast(refs []storedRef, rows []map[string]any, match func(storedRef) func(map[string]any) bool) []storedRef {
 	for i := range refs {
+		offs := map[uint64]bool{}
 		for _, r := range rows {
-			if match(refs[i])(r) {
-				refs[i].Last = max(refs[i].Last, uint64(r["byte_offset"].(float64)))
+			if match(refs[i])(r) && r["generation"] == refs[i].Generation {
+				o := uint64(r["byte_offset"].(float64))
+				offs[o] = true
+				refs[i].Last = max(refs[i].Last, o)
 			}
 		}
+		refs[i].Lines = uint64(len(offs))
 	}
 	return refs
 }

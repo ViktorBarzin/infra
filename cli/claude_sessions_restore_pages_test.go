@@ -115,3 +115,33 @@ func TestRestorePagesLargeTranscriptsAndRereadsCutOnes(t *testing.T) {
 		}
 	}
 }
+
+// droppingSource loses one stored line of one file on every read, as a
+// paging bug or a cut result would.
+type droppingSource struct {
+	*memSource
+	agent string
+}
+
+func (d droppingSource) transcriptLines(user string, files []storedRef, from, to uint64, limit int) ([]storedLine, error) {
+	rows, err := d.memSource.transcriptLines(user, files, from, to, limit)
+	for i, r := range rows {
+		if r.Agent == d.agent && r.Offset > 0 {
+			return append(rows[:i:i], rows[i+1:]...), err
+		}
+	}
+	return rows, err
+}
+
+func TestRestoreFailsOnALostLineNamingTheFile(t *testing.T) {
+	for name, pages := range map[string][2]uint64{"shared query": {500, 64 << 20}, "own pages": {7, 200}} {
+		t.Run(name, func(t *testing.T) {
+			smallLinePages(t, int(pages[0]), pages[1])
+			m, _ := manyAgentsSource(4)
+			_, err := runRestore(droppingSource{m, "agent-a02"}, "emo", "5e55", &dirSink{root: t.TempDir()}, 500)
+			if err == nil || !strings.Contains(err.Error(), "agent-a02.jsonl") {
+				t.Fatalf("a lost line must stop the restore and name the file, got %v", err)
+			}
+		})
+	}
+}
