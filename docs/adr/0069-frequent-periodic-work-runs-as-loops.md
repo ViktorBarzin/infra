@@ -1,6 +1,6 @@
 # Frequent periodic work runs as Loops, not CronJobs
 
-Work that runs every 6 hours or more often is a **Loop**: supercronic inside a pod of the app it serves, a sidecar where one exists, watched through supercronic's own Prometheus counters for each task (`docs/agents/loops.md`). A probe that only reads a value becomes a Prometheus scrape (sql_exporter, blackbox) or rule instead. CronJobs stay for daily and rarer batch work and for the nightly chain. In December 2026 the 41 frequent CronJobs started 577 of 583 Job pods a day. A Loop starts none.
+Work that runs every 6 hours or more often is a **Loop**: supercronic inside a pod of the app it serves, a sidecar where one exists, watched through supercronic's own Prometheus counters for each task (`docs/agents/loops.md`). A probe that only reads a value becomes a Prometheus scrape (an existing exporter's custom query, blackbox) or rule instead. CronJobs stay for daily and rarer batch work and for the nightly chain. In December 2026 the 41 frequent CronJobs started 577 of 583 Job pods a day. A Loop starts none.
 
 ## Considered options
 
