@@ -688,6 +688,7 @@ func mtSourceFor(snap mtSnapshot, list mtList, set mtMovedSet, app mtApp) mtSour
 		NodeTaints: snap.nodeTaints(),
 	}
 	dep, _ := snap.deployment(ns, app.Deployment)
+	dep = mtWithoutLoop(dep)
 	src.Deployment = dep
 	src.Services = snap.mtDeploymentServices(dep)
 
