@@ -86,8 +86,9 @@ EXPECTED = {
     # rows are exact-value, not truthy: the old evictionHard row tested only for a
     # truthy memory.available, which the 100Mi default satisfies, so it reported
     # PASS on all six nodes while the values it claimed to check were absent.
-    "imageGCHighThresholdPercent": lambda c: c.get("imageGCHighThresholdPercent") == 85,
-    "imageGCLowThresholdPercent": lambda c: c.get("imageGCLowThresholdPercent") == 80,
+    # Image GC moved to 80/75 on 2026-12-30, below evictionHard imagefs 15%.
+    "imageGCHighThresholdPercent": lambda c: c.get("imageGCHighThresholdPercent") == 80,
+    "imageGCLowThresholdPercent": lambda c: c.get("imageGCLowThresholdPercent") == 75,
     # Declared 2026-12-27: CrashLoopBackOff capped at 60 s.
     "crashLoopBackOff": lambda c: (c.get("crashLoopBackOff") or {}).get("maxContainerRestartPeriod") == "1m0s",
     # Declared 2026-12-27: the node Lease renews every 20 s, not 10 s.

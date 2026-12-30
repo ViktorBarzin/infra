@@ -390,13 +390,33 @@ type dbConn struct {
 	URL      string
 	User     string
 	Password string
+	// Timeout bounds one request; 0 keeps sessionsHTTPClient's 5 minutes.
+	Timeout time.Duration
+	// QueryLimit, when set, goes with every query as max_execution_time, so
+	// ClickHouse stops a query before Traefik gives up on it (proxyTimeout)
+	// and leaves it running. Narrow tells whoever wrote the query how to
+	// make it cheaper.
+	QueryLimit time.Duration
+	Narrow     string
 }
+
+// proxyTimeout is Traefik's responseHeaderTimeout
+// (stacks/traefik/modules/traefik/main.tf), which every request to the store
+// passes through; readerQueryLimit leaves room for ClickHouse to notice the
+// limit (it checks between blocks) and answer.
+const (
+	proxyTimeout     = 30 * time.Second
+	readerQueryLimit = 27 * time.Second
+)
 
 func (c dbConn) do(query string, settings url.Values, body io.Reader, gzipped bool) ([]byte, error) {
 	if settings == nil {
 		settings = url.Values{}
 	}
 	settings.Set("query", query)
+	if c.QueryLimit > 0 && settings.Get("max_execution_time") == "" {
+		settings.Set("max_execution_time", strconv.FormatFloat(c.QueryLimit.Seconds(), 'f', -1, 64))
+	}
 	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(c.URL, "/")+"/?"+settings.Encode(), body)
 	if err != nil {
 		return nil, err
@@ -406,16 +426,33 @@ func (c dbConn) do(query string, settings url.Values, body io.Reader, gzipped bo
 	if gzipped {
 		req.Header.Set("Content-Encoding", "gzip")
 	}
-	resp, err := sessionsHTTPClient(req.URL.Hostname()).Do(req)
+	hc := sessionsHTTPClient(req.URL.Hostname())
+	if c.Timeout > 0 {
+		hc.Timeout = c.Timeout
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("clickhouse %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
+		return nil, c.queryError(resp, out)
 	}
 	return out, nil
+}
+
+// queryError words a failed request. A query stopped by QueryLimit, or cut
+// by the proxy, gets a sentence on what happened and how to narrow it
+// instead of ClickHouse's or Traefik's bare text.
+func (c dbConn) queryError(resp *http.Response, body []byte) error {
+	switch {
+	case resp.Header.Get("X-ClickHouse-Exception-Code") == "159" || bytes.Contains(body, []byte("TIMEOUT_EXCEEDED")):
+		return fmt.Errorf("query stopped at the %.0f s limit for one query (the proxy in front of the store cuts requests at %.0f s): %s", c.QueryLimit.Seconds(), proxyTimeout.Seconds(), c.Narrow)
+	case resp.StatusCode == http.StatusGatewayTimeout:
+		return fmt.Errorf("the proxy in front of the store gave up after %.0f s and the query may still be running there: %s", proxyTimeout.Seconds(), c.Narrow)
+	}
+	return fmt.Errorf("clickhouse %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
 // sessionsHTTPClient dials the internal Traefik LB directly for
@@ -429,7 +466,7 @@ func sessionsHTTPClient(host string) *http.Client {
 		return c
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := defaultTransport().Clone()
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if i := strings.LastIndex(addr, ":"); i >= 0 {
 			addr = internalLBIP + addr[i:]

@@ -1,7 +1,7 @@
 package main
 
 // issue.redact: the host's Loki shipper's secret redaction, and more, applied
-// to every excerpt and Slack post before it leaves the NAS, because
+// to every excerpt and Slack post before it leaves the watchdog host, because
 // viktor/infra and its issues are public. The first four expressions are the
 // replace stages of scripts/pve-promtail.yaml, written for command lines
 // behind Loki's login; redact_test.go fails when one of them is missing. The

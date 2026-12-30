@@ -420,20 +420,24 @@ groups:
         annotations:
           summary: "Vault pods are Up but no pod reports HA active leader"
           description: "At least one Vault pod is scraping healthy, but no pod has vault_core_active=1. HA layer is broken — external endpoint will be 503 even though the pods themselves are alive. See docs/runbooks/vault-raft-leader-deadlock.md."
+      # vaultwarden: the backup task of the Loop in the vaultwarden pod
+      # (stacks/vaultwarden, ADR-0069) pushes after each verified backup,
+      # every 6h. Its failures also raise LoopTaskFailing.
       - alert: VaultwardenBackupStale
-        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="vaultwarden-backup", namespace="vaultwarden"}) > 86400
+        expr: (time() - backup_last_success_timestamp{job="vaultwarden-backup"}) > 86400
         for: 30m
         labels:
           severity: critical
         annotations:
           summary: "Vaultwarden backup is {{ $value | humanizeDuration }} old (threshold: 24h, runs every 6h)"
+          description: "The backup task of the Loop in the vaultwarden pod has not pushed a verified backup. Read its runs: kubectl -n vaultwarden logs deploy/vaultwarden -c loop. Restore steps: docs/runbooks/restore-vaultwarden.md."
       - alert: VaultwardenBackupNeverSucceeded
-        expr: kube_cronjob_status_last_successful_time{cronjob="vaultwarden-backup", namespace="vaultwarden"} == 0
-        for: 1h
+        expr: absent(backup_last_success_timestamp{job="vaultwarden-backup"})
+        for: 24h
         labels:
           severity: critical
         annotations:
-          summary: "Vaultwarden backup CronJob has never completed successfully"
+          summary: "Vaultwarden backup has not reported a successful run to Pushgateway for 24h"
       - alert: MailserverBackupStale
         expr: (time() - kube_cronjob_status_last_successful_time{cronjob="mailserver-backup", namespace="mailserver"}) > 129600
         for: 30m
@@ -461,14 +465,15 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "Vaultwarden SQLite database failed integrity check — data corruption detected"
+          summary: "Vaultwarden SQLite backup copy failed integrity check — the database may be corrupt"
+          description: "The backup task checks each fresh .backup copy with PRAGMA integrity_check and removes a copy that fails. Read the run: kubectl -n vaultwarden logs deploy/vaultwarden -c loop. Restore steps: docs/runbooks/restore-vaultwarden.md."
       - alert: VaultwardenIntegrityCheckStale
-        expr: (time() - vaultwarden_sqlite_integrity_check_timestamp) > 7200
+        expr: (time() - vaultwarden_sqlite_integrity_check_timestamp) > 46800
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Vaultwarden integrity check hasn't run in {{ $value | humanizeDuration }} (expected hourly)"
+          summary: "Vaultwarden integrity check hasn't run in {{ $value | humanizeDuration }} (threshold: 13h; the backup task checks each fresh copy every 6h)"
       - alert: RedisBackupStale
         expr: (time() - kube_cronjob_status_last_successful_time{cronjob="redis-backup", namespace="redis"}) > 691200
         for: 30m
@@ -900,22 +905,6 @@ groups:
         annotations:
           summary: "The nightly backup chain ran without kured's node lock"
           description: "It waited 2 h and the lock (weave.works/kured-node-lock on kured/kured) was still held, so a kured reboot or an upgrade drain may have overlapped the backups. `kubectl get ds -n kured kured -o jsonpath='{.metadata.annotations}'` shows the holder."
-      # The three vzdump rules (VzdumpBackupStale, VzdumpBackupNeverRun,
-      # VzdumpBackupFailing) were removed on 2026-09-23. The backup they
-      # watched was retired on 2026-09-15 (d05be720): vzdump-vms.timer is
-      # disabled on the PVE host on purpose, and scripts/ci/pve-scripts-sync.sh
-      # keeps it disabled, because each weekly run read all 228 GiB of the
-      # devvm's disk and took sdc read latency from 0.23 ms to 107 ms. The
-      # restore path is now the devvm playbook plus devvm-home-backup.
-      #
-      # Left in place, the rules could only ever report the retirement.
-      # VzdumpBackupStale started firing once the last image (2026-09-13)
-      # passed 8 days old and would have fired forever. VzdumpBackupNeverRun
-      # would have joined it the first time the Pushgateway lost the
-      # series. The last three images stay on /mnt/backup/vzdump as a floor
-      # that no longer advances; reviving the backup means re-enabling the
-      # timer, dropping it from DISABLED_TIMERS, and restoring these rules
-      # from git history.
       - alert: BackupDiskFull
         expr: (1 - node_filesystem_avail_bytes{job="proxmox-host", mountpoint="/mnt/backup"} / node_filesystem_size_bytes{job="proxmox-host", mountpoint="/mnt/backup"}) > 0.85
         for: 15m

@@ -115,12 +115,13 @@ ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml
 | `nofail,x-systemd.device-timeout=10min` on `/srv/nfs`, `/srv/nfs-ssd` and `/mnt/backup` (`/etc/fstab`, tag `host-boot`), since 2026-12-26 | A data volume that does not appear fails its own mount after 10 min, and the host still reaches ssh and Proxmox instead of emergency mode. The playbook edits fstab and reloads systemd; it never remounts, since a remount of `/srv/nfs` breaks every pod's NFS mounts. The units that use a mount carry `RequiresMountsFor` (below) |
 | Root `/` mounted `errors=remount-ro,noatime,commit=60` (`/etc/fstab`, applied live with `mount -o remount`, tag `host-root`), promtail `positions.sync_period: 60s`, and `SyslogLevel=notice` plus `LogLevelMax=notice` on `pve-devvm-tf-acl`, `snoopy-rotate` and `csi-leak-reconcile`, since 2026-12-29 | pve/root sits on sdc with every VM, and its steady load is 6-7 writes/s, most of them ext4 journal commits. The default `commit=5` and promtail's positions fsync every 10 s forced a commit about every 5 s (82% of root's commits were "requested"); both now allow 60 s. The three units run every 1, 5 and 15 minutes, and PID 1's Starting and Finished lines for each run went to the journal on this disk; their own output and every failure still log. The playbook remounts whenever the live options lack these, so drift is corrected too. A crash loses up to 60 s of root metadata, and promtail may re-ship up to 60 s of lines. Check with `findmnt -no OPTIONS /`, `grep sync_period /etc/promtail/config.yml` and `systemctl show -p LogLevelMax pve-devvm-tf-acl.service`; `/proc/fs/jbd2/dm-*/info` gives the share of requested commits |
 | `nfs-change-tracker.service` (`scripts/nfs-change-tracker.service`, tag `host-boot`), since 2026-12-26 | It needs its three mounts now that `nofail` stops `local-fs.target` waiting for them. Nothing deployed the repo copy before. The playbook does not restart it, since a restart re-walks both trees on sdc |
+| Retired units removed (tag `retired-units`): `mdns-dns-bridge`, `devvm-home-backup`, `vzdump-vms` | mdns-dns-bridge was hand-installed and had not run since 2026-04-01; phpipam-import publishes LAN names to `viktorbarzin.lan` instead. The two backups were retired in 2026 and their copies deleted |
 | `xfs_scrub_all.timer` and `xfs_scrub_all.service` masked | The host has no XFS filesystems, and the scrub deadlocks here on its own `lsblk` output, which kept systemd reporting "starting" from 2026-07-18 to 2026-09-24 |
 | Fan actuator (`scripts/fan-control.sh` and its unit) | Replaces the old scp deploy. The script passes the Home Assistant token through a file descriptor, so it no longer appears in the host's command audit |
 | promtail config (`scripts/pve-promtail.yaml`) | Redacts secret-shaped values before the journal reaches Loki, and saves its read positions every 60 s (row above) |
 | LVM metadata archive kept 7 days (`/etc/lvm/lvmlocal.conf`) | The default 30 days held 9,810 files and 1.9 GB for the `pve` volume group |
 | unattended-upgrades, Debian-Security origin only, no automatic reboot (tag `patching`) | Nothing installed updates on the host until 2026-10-19, when 29 security updates were waiting. Proxmox packages (kernel, QEMU, pve-manager) and Debian point releases are still upgraded by hand, because they need a reboot or a VM stop/start to take effect. Kernel autoremoval is off, after the first run removed the fallback kernel 6.14.11-3 |
-| `host-patch-status` (script, service, hourly timer) and the node_exporter textfile collector (tag `patching`) | Reports how many Proxmox packages are waiting and since when, and whether the running kernel is older than the newest installed one. `ProxmoxHostUpdatesWaiting` and `ProxmoxHostRebootWaiting` fire after 30 days, `ProxmoxHostPatchStatusStale` when the script stops running |
+| `host-patch-status` (script and a service that apt-daily, apt-daily-upgrade, pve-daily-update and boot each start; hourly timer until 2026-12-30) and the node_exporter textfile collector (tag `patching`) | Reports how many Proxmox packages are waiting and since when, and whether the running kernel is older than the newest installed one. `ProxmoxHostUpdatesWaiting` and `ProxmoxHostRebootWaiting` fire after 30 days, `ProxmoxHostPatchStatusStale` when the script stops running |
 | `csi-leak-reconcile` (script, service, 15-minute timer, tag `csi-leak`) | Clears Proxmox CSI disk slots a timed-out detach left poisoned (see `docs/runbooks/proxmox-csi-wedged-attach.md`). Inspects only running VMs whose name starts with `k8s-`, because Proxmox CSI attaches volumes only to Kubernetes node VMs. Acts only on a slot that has a throttle object, no config entry and no attached device on two runs in a row, under the same per-VM lock `qm set` takes. Exports `pve_csi_leaked_slots`, `pve_csi_leak_cleaned_total` and `pve_csi_leak_reconcile_errors` through the textfile collector |
 | `disk-smart-status` (script, service, hourly timer, tag `smart`) | Reads SMART data and the Seagate FARM log from every physical drive behind the PERC and exports `smart_*` metrics through the textfile collector. The "R730 Drives" alert group reads them. See "Drive health" below |
 | `/srv/nfs/ha-london-backup` and `ha-london-backup-status` (script, service, hourly timer, tag `ha-london-backup`) | The directory ha-london's Supervisor network storage writes its backups to (export line in `scripts/pve-nfs-exports`, which needs the directory to exist). The script exports the newest archive's mtime, the archive count and their size through the textfile collector; `HomeAssistantLondonBackupStale` pages when the newest is over 8 days old. See `docs/architecture/london-site.md`, "Backups" |
@@ -137,7 +138,7 @@ deployed by `.woodpecker/pve-scripts-sync.yml`, not this playbook) carry
 RAM into swap: nfs-mirror's start on 2026-12-12 swapped 11.7 GiB out with
 9-10 GiB free. The cap makes the kernel reclaim the unit's own cache inside
 its cgroup first. Check with `systemctl show -p MemoryHigh,MemoryCurrent nfs-mirror`.
-Since 2026-12-26 the same units, `nightly-chain`, `devvm-home-backup` and
+Since 2026-12-26 the same units, `nightly-chain` and
 `router-config-backup` carry `RequiresMountsFor` for `/mnt/backup`, and
 `nfs-mirror` and `offsite-sync-backup` for the `/srv/nfs` trees they copy
 with `--delete`. With the mounts `nofail`, a missing volume fails the unit
@@ -390,9 +391,9 @@ everything was off.
    probes and the router before touching the host.
 2. **For the restart itself**, follow `docs/runbooks/proxmox-host-restart.md`:
    pre-flight, the iDRAC shutdown and power-on, and the done checks. The
-   NAS boot watchdog watches every boot, planned or not, with nothing to
+   boot watchdog on rpi-sofia watches every boot, planned or not, with nothing to
    arm: one #alerts thread per boot, and one heal per problem while the
-   boot window is open (spec 008; that runbook's "The NAS watchdog").
+   boot window is open (spec 008; that runbook's "The power watchdog").
    Pods stay on their
    nodes because the NotReady toleration is 1800 s (commit 863d23065), so
    they find their images and volumes where they left them; recovery that
@@ -402,7 +403,7 @@ everything was off.
 ## Related docs
 
 - `docs/runbooks/proxmox-host-restart.md` — planned restart of this host,
-  and the NAS boot watchdog that watches every boot.
+  and the boot watchdog that watches every boot.
 - `docs/architecture/dns.md` — where each resolver IP lives and which
   subnet it serves.
 - `docs/runbooks/nfs-prerequisites.md` — other operations on this

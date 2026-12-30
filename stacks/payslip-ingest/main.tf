@@ -46,12 +46,9 @@ resource "kubernetes_namespace" "payslip_ingest" {
 #   secret/payslip-ingest         -> properties:
 #                                     - `webhook_bearer_token`
 #                                     - `actualbudget_api_key` (same value as
-#                                       actualbudget-http-api-viktor random
-#                                       api-key — fetch via `kubectl get pods
-#                                       -n actualbudget -l
-#                                       app=actualbudget-http-api-viktor -o
-#                                       jsonpath={.items[0].spec.containers[0].env}`
-#                                       and grep API_KEY)
+#                                       actualbudget-http-api-viktor's key,
+#                                       secret/generated/actualbudget/viktor/api-key
+#                                       field API_KEY)
 #                                     - `actualbudget_encryption_password`
 #                                       (same as Viktor's budget password in
 #                                       secret/actualbudget/credentials[viktor])

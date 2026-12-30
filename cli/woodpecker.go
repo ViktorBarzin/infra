@@ -63,6 +63,7 @@ func newWPClientFor(tok string) (*wpClient, error) {
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
+		TLSClientConfig: trustTLSConfig(),
 	}
 	return &wpClient{base: "https://" + wpHost, token: tok, http: &http.Client{Timeout: 20 * time.Second, Transport: tr}}, nil
 }
@@ -160,7 +161,7 @@ func (c *wpClient) findPipeline(repoID int, commit string) (wpPipeline, error) {
 		return wpPipeline{}, err
 	}
 	if len(ps) == 0 {
-		return wpPipeline{}, fmt.Errorf("no pipelines for repo %d", repoID)
+		return wpPipeline{}, fmt.Errorf("%w for repo %d", errNoPipelineYet, repoID)
 	}
 	return pickPipeline(ps, commit)
 }
@@ -193,7 +194,7 @@ func pickPipeline(ps []wpPipeline, commit string) (wpPipeline, error) {
 			return p, nil
 		}
 	}
-	return wpPipeline{}, fmt.Errorf("no pipeline for commit %s in the last %d", commit[:min(8, len(commit))], len(ps))
+	return wpPipeline{}, fmt.Errorf("%w for commit %s in the last %d", errNoPipelineYet, commit[:min(8, len(commit))], len(ps))
 }
 
 // githubMirrorOwner is the GitHub account every Forgejo viktor/* repo is

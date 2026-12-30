@@ -157,7 +157,10 @@ func newWfWorld(t *testing.T) *wfWorld {
 	w.putDeploy("tatkovagradina", "cloudflared", two, "cloudflared", "cloudflare/cloudflared:2026.12.0")
 	w.putDeploy("garage", "garage", one, "garage", "docker.io/dxflrs/garage:v2.6.0@sha256:bb")
 	f := false
-	for _, cj := range []string{"vaultwarden-backup", "vaultwarden-integrity-check"} {
+	// A stand-in CronJob that mounts vaultwarden's moved PVC, so the window
+	// suspends and resumes it (twin.cronjobs). The live app's periodic work
+	// is a Loop, which the Twin leaves out (twin.no-loop).
+	for _, cj := range []string{"vaultwarden-export"} {
 		w.put("vaultwarden", "cronjobs", cj, &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: cj, Namespace: "vaultwarden"}, Spec: batchv1.CronJobSpec{Suspend: &f}})
 	}
 	w.putSecret("tatkovagradina", "tatkovagradina-db-creds", map[string]string{"DATABASE_URL": "postgresql://tatkovagradina:pw-live@postgresql.dbaas:5432/tatkovagradina"})
@@ -862,7 +865,7 @@ func wfTwins() map[string]mtTwin {
 			SecretCopies: []corev1.Secret{secretCopy(vw, "vaultwarden-secrets", map[string]string{"smtp_password": "x"})},
 			PVCCopies: []corev1.PersistentVolumeClaim{{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolumeClaim"},
 				ObjectMeta: metav1.ObjectMeta{Name: "vaultwarden-data-encrypted" + mtTwinSuffix, Namespace: "vaultwarden"}}},
-			CronJobs: []string{"vaultwarden-backup", "vaultwarden-integrity-check"},
+			CronJobs: []string{"vaultwarden-export"},
 		},
 		shop.key(): {
 			App: shop, Deployment: twinDeploy(shop), NetworkPolicy: netpol(shop),

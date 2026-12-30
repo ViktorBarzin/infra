@@ -8,7 +8,7 @@
 # checkout still held the old one, so every stack planned afterwards reported
 # the same tls_secret as drift (see the confirmation pass below). 04:00 also
 # sits clear of the PVE backup chain (nfs-mirror 02:00, lvm-pvc-snapshot 03:00,
-# devvm-home-backup 03:30, daily-backup 05:00) and finishes well before the
+# daily-backup 05:00) and finishes well before the
 # 08:00 alert digest. The schedule lives in Woodpecker, not in this file —
 # `GET/PATCH /api/repos/1/cron/4` — so it is recorded here to stay findable.
 

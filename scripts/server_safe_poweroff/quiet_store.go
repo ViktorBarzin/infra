@@ -6,14 +6,14 @@ import (
 	"path/filepath"
 )
 
-// quietStore keeps a watchdog file so a routine run writes nothing to the NAS
-// disks, which then can hibernate (docs/runbooks/synology-storage.md, "Disk
-// hibernation"). Every save goes to a copy in RAM (tmpfs); the disk copy is
-// written only when the file's key, the part that must survive a NAS reboot,
+// quietStore keeps a watchdog file so a routine run writes nothing to disk:
+// the watchdog runs every 5 min on rpi-sofia, whose SD card wears with every
+// write. Every save goes to a copy in RAM (tmpfs); the disk copy is
+// written only when the file's key, the part that must survive a reboot,
 // differs from the key last written to disk. A load takes the RAM copy unless
 // the disk copy is newer, which is a hand edit or the first run after a boot.
 type quietStore struct {
-	disk  string // the file on the NAS volume
+	disk  string // the durable file
 	cache string // its RAM copy; cache + ".key" holds the key last written to disk
 }
 
