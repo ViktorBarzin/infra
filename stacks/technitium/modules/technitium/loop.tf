@@ -19,6 +19,9 @@
 #                                 apply changed what internal-view-sync copies.
 # A job and its trigger never run at once: run.sh holds a lock per job.
 #
+# The scripts are plain shell in a ConfigMap: `$` is `$`, not the `$$` a
+# container command needs. tests/technitium-loop.test.sh renders and parses them.
+#
 # A change to the crontab or the container rolls the primary's pod (Recreate);
 # the secondary and tertiary answer meanwhile, and readiness.tf reruns the gate.
 # A script change in the ConfigMap needs no restart.
