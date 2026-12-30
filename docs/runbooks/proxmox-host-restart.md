@@ -335,26 +335,19 @@ a stall. Check for each:
   and the hold's 90 min count starts then. If quiet mode ends during a
   long hung boot, run `homelab restart quiet on --for <time>` again.
 
-- **A stuck `fstrim` on a node.** The Proxmox CSI node plugin (v0.23.0)
-  runs `fstrim` on the staging path in `NodeUnstageVolume` before it
-  unmounts, and holds its single lock for the whole call. After a reboot
-  the path from the old boot is no longer a mount, so `fstrim` trims the
-  node's root disk instead, and every volume mount on that node waits
-  behind it. On 2026-12-23 this held k8s-node2 for 60 min: vault-1, MySQL
-  (and through it Forgejo and every pod that clones from Forgejo) and
-  Loki. Find it by hand with
+- **A stuck `fstrim` on a node.** Fixed upstream (proxmox-csi #728, PR
+  #729): since 2026-12-26 the node plugin skips the trim when the staging
+  path is not a mount. Before that, v0.23.0 trimmed the node's root disk
+  for a staging path left from the old boot while it held its single lock,
+  so every volume mount on that node waited; on 2026-12-23 this held
+  k8s-node2 for 60 min. A trim of a real mount still runs under that lock,
+  so a slow unstage can still block mounts on a node, and the
+  `ProxmoxCsiUnstageStuck` alert fires for it. Find the trim with
   `for n in 100 101 102 103 104 105; do ssh wizard@10.0.20.$n 'ps -eo pid,etime,args | grep [f]strim'; done`.
-  A trim that runs for more than 1 min on a path that `mountpoint` says is
-  not a mount is this fault. `sudo kill -9` it: trim only frees unused
-  blocks, so nothing is lost. The plugin logs "failed to trim filesystem"
-  and the queued mounts proceed within seconds. Once Loki is up, the
-  `ProxmoxCsiUnstageStuck` alert fires for this fault, so it also catches
-  it after a single node reboots. During a full host restart Loki may sit
-  on the blocked node itself, so do not wait for the alert.
-  Since 2026-12-26 the node plugin runs the upstream `edge` build, which
-  skips the trim when the staging path is not a mount (infra#332), so this
-  should no longer happen. The alert stays until the v0.23.1 release
-  replaces `edge`.
+  `sudo kill -9` is safe: a trim only frees unused blocks. The plugin logs
+  "failed to trim filesystem" and the queued mounts proceed within seconds.
+  During a full host restart Loki may sit on the blocked node itself, so do
+  not wait for the alert.
 - **The registry cache stack did not start.** `docker-compose-registry` on
   the docker-registry VM is a oneshot `docker compose up` that waits for
   every backend to report healthy. In the boot storm that takes longer

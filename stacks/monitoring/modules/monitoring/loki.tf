@@ -480,12 +480,13 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
             {
-              # Proxmox CSI node plugin v0.23.0 runs `fstrim` on the staging
-              # path at the start of NodeUnstageVolume and holds its single
-              # volume lock for the whole call. After a node reboot the old
-              # staging path is no longer a mount, so `fstrim` trims the node's
-              # root disk instead and every volume mount on that node waits
-              # behind it. On 2026-12-23 this held k8s-node2 for 60 min.
+              # The Proxmox CSI node plugin runs `fstrim` in NodeUnstageVolume
+              # and holds its single volume lock for the whole call, so a slow
+              # trim blocks every volume mount on that node. v0.23.0 also
+              # trimmed the node's root disk for a staging path left from the
+              # old boot (held k8s-node2 for 60 min on 2026-12-23); upstream
+              # #728 / PR #729 skips that path, but a trim of a real mount
+              # still runs under the lock, so this alert stays.
               #
               # Signal: kubelet re-sends an unstage call that has not returned,
               # every 2-4 min. A healthy unstage is called once, so a path seen
