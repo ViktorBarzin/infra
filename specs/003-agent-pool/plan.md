@@ -44,10 +44,10 @@ CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscripti
 ## Project Structure
 
 ```text
-stacks/agent-pool/main.tf                 the Pool, collector sidecar, backup CronJob, ingresses, NetworkPolicy
+stacks/agent-pool/main.tf                 the Pool, collector sidecar, backup Loop, ingresses, NetworkPolicy
 stacks/agent-pool/files/collector.py      usage queue -> ClickHouse, list price, /metrics
 stacks/agent-pool/files/pool_auths.py     sign-in backup and restore
-stacks/vault/agent_pool.tf                backup job's Vault role
+stacks/vault/agent_pool.tf                backup Loop's Vault role
 stacks/claude-sessions/files/schema.sql   claude.pool_requests
 scripts/workstation/agent_pool_client.py  per-user Claude Code and pi settings
 scripts/t3-provision-users.sh             install_agent_pool

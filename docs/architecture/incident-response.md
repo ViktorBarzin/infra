@@ -259,9 +259,9 @@ When both are present on disk, `CLAUDE_CODE_OAUTH_TOKEN` env var wins.
 
 **Harvesting headless**: `setup-token` uses Ink (React for terminals) and needs a real PTY with **≥300-column width**. At 80-col, Ink wraps and DROPS one character at the wrap boundary (107-char invalid instead of 108-char valid). Python wrapper pattern documented in memory; we harvested 2 spare tokens into Vault on 2026-04-18 using a temporary harvester pod.
 
-**Monitoring**: CronJob `claude-oauth-expiry-monitor` (claude-agent ns, every 6h) pushes `claude_oauth_token_expiry_timestamp{path="..."}` to Pushgateway. Alerts: `ClaudeOAuthTokenExpiringSoon` (30d, warn), `ClaudeOAuthTokenCritical` (7d, crit), `ClaudeOAuthTokenMonitorStale` (48h no push, warn), `ClaudeOAuthTokenMonitorNeverRun` (metric absent, warn).
+**Monitoring**: recording rules in `stacks/monitoring/modules/monitoring/alert_rules/claude-oauth-expiry.yaml` hold each path's mint time and make `claude_oauth_token_expiry_timestamp{path="..."}` (mint + 365 days). Alerts: `ClaudeOAuthTokenExpiringSoon` (30d, warn), `ClaudeOAuthTokenCritical` (7d, crit). Until 2026-12-30 a CronJob pushed the same value every 6 h.
 
-**Rotation**: on alert, harvest a new token, `vault kv patch secret/claude-agent-service claude_oauth_token=<new>`, update the `claude_oauth_token_mint_epochs` local in `stacks/claude-agent-service/main.tf`, `scripts/tg apply` → alert clears on next cron tick.
+**Rotation**: on alert, harvest a new token, `vault kv patch secret/claude-agent-service claude_oauth_token=<new>`, set that path's mint time (Unix seconds) in `alert_rules/claude-oauth-expiry.yaml` and land it; the monitoring apply reloads the rules and the alert clears.
 
 ### Safety Guardrails
 

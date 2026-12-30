@@ -9,18 +9,24 @@
 #   1. Source: the Synology copy on the first Friday of a month, the host
 #      copy otherwise (SOURCE overrides). Each has postgresql-base/ and
 #      postgresql-wal/ under its root.
-#   2. The newest complete base there. Its meta must name this image: a
-#      physical base restores only on the same vchord and pgvecto.rs build.
-#   3. Target: the newest marker of CronJob postgresql-archive-probe that is
-#      exact (asset count unchanged across its insert), written after the
-#      base finished, and whose WAL segment is in the source archive.
-#   4. Restore the base into the scratch volume and replay the archive to
+#   2. Marker: insert a row in verify_probe.wal_restore_marker on the live
+#      server with its own xid and the asset count, read before and after
+#      the insert (an exact marker: no asset commit fell between them).
+#      Force pg_switch_wal() and wait until pg_stat_archiver shows the
+#      marker's segment archived (ARCHIVE_WAIT seconds, then fail).
+#   3. Target: on the host copy, that marker. The Synology copy is last
+#      night's, so there: the newest exact marker whose WAL segment is in it
+#      (an earlier run's).
+#   4. Base: the newest complete base that finished before the target. Its
+#      meta must name this image: a physical base restores only on the same
+#      vchord and pgvecto.rs build.
+#   5. Restore the base into the scratch volume and replay the archive to
 #      the marker's xid: archive_mode off, recovery_target_timeline current,
 #      then promote. The archive is never written.
-#   5. Check: the marker is there and no later one; the asset count equals
+#   6. Check: the marker is there and no later one; the asset count equals
 #      the marker's; a nearest-neighbour query on smart_search uses
 #      clip_index and returns rows; pg_amcheck passes on the immich database.
-#   6. Push immich_pg_restore_test_* (grouped by source) and leave the
+#   7. Push immich_pg_restore_test_* (grouped by source) and leave the
 #      tested base's name for prune.
 # restore-test.sh prune     (main container; runs only after restore passed;
 #                            the host copy mounted read-write)
@@ -28,6 +34,8 @@
 #   older bases and, with pg_archivecleanup, the WAL before the oldest kept
 #   base. The Synology copy follows at its monthly full sync.
 set -euo pipefail
+# A failed command inside $(...) fails the script too (write_marker).
+shopt -s inherit_errexit
 
 SCRATCH=${SCRATCH:-/scratch}
 PUSHGATEWAY=${PUSHGATEWAY:-http://prometheus-prometheus-pushgateway.monitoring:9091}
@@ -58,6 +66,19 @@ pick_marker() {
       return 0
     fi
   done
+  return 1
+}
+
+# newest_base_before <base dir> <epoch>: the newest complete base whose meta
+# was written (the base finished) before <epoch>.
+newest_base_before() {
+  local b
+  while read -r b; do
+    if [ "$(stat -c %Y "$1/$b/meta")" -lt "$2" ]; then
+      echo "$b"
+      return 0
+    fi
+  done < <(complete_bases "$1" | sort -r)
   return 1
 }
 
@@ -111,6 +132,51 @@ immich_pg_restore_test_last_success_timestamp $now"
     "$PUSHGATEWAY/metrics/job/immich-postgresql-restore-test/source/$1"
 }
 
+live() { psql -X -v ON_ERROR_STOP=1 -At -h "$LIVE_HOST" -d "$1" -c "$2"; }
+
+# write_marker: inserts an exact marker on the live server, closes its WAL
+# segment and waits until the archiver has archived it. Prints
+# "xid|ts|asset_count|walfile".
+write_marker() {
+  local before after xid walfile i archived=""
+  if [ "$(live postgres "SELECT count(*) FROM pg_database WHERE datname = 'verify_probe'")" = 0 ]; then
+    live postgres "CREATE DATABASE verify_probe" >/dev/null
+  fi
+  live verify_probe "CREATE TABLE IF NOT EXISTS wal_restore_marker (
+    xid bigint PRIMARY KEY,
+    ts timestamptz NOT NULL DEFAULT now(),
+    asset_count bigint NOT NULL,
+    asset_count_after bigint,
+    commit_lsn pg_lsn)" >/dev/null
+  # An asset commit between the two counts makes a marker inexact; a new
+  # marker is the answer to that race, and five in a row means steady uploads.
+  for ((i = 1; i <= 5; i++)); do
+    before=$(live immich "SELECT count(*) FROM asset")
+    xid=$(live verify_probe "INSERT INTO wal_restore_marker (xid, asset_count) VALUES (txid_current(), $before) RETURNING xid" | head -1)
+    after=$(live immich "SELECT count(*) FROM asset")
+    live verify_probe "UPDATE wal_restore_marker SET asset_count_after = $after, commit_lsn = pg_current_wal_lsn() WHERE xid = $xid" >/dev/null
+    [ "$before" = "$after" ] && break
+    log "marker xid $xid inexact (assets $before/$after)" >&2
+  done
+  [ "$before" = "$after" ] || { echo "5 markers in a row saw assets committed between their counts" >&2; return 1; }
+  live verify_probe "DELETE FROM wal_restore_marker WHERE ts < now() - interval '35 days'" >/dev/null
+  walfile=$(live verify_probe "SELECT pg_walfile_name(commit_lsn) FROM wal_restore_marker WHERE xid = $xid")
+  live postgres "SELECT pg_switch_wal()" >/dev/null
+  log "marker xid $xid, $before assets, segment $walfile; waiting for the archiver" >&2
+  # last_archived_wal can also be a .backup or .history name; its first 24
+  # characters are a segment name.
+  for ((i = 0; i < ${ARCHIVE_WAIT:-600} / 5; i++)); do
+    archived=$(live postgres "SELECT last_archived_wal = '$walfile' OR left(last_archived_wal, 24) > '$walfile' FROM pg_stat_archiver")
+    [ "$archived" = t ] && break
+    sleep 5
+  done
+  [ "$archived" = t ] || {
+    echo "segment $walfile not archived after ${ARCHIVE_WAIT:-600}s: $(live postgres "SELECT * FROM pg_stat_archiver")" >&2
+    return 1
+  }
+  live verify_probe "SELECT xid, floor(extract(epoch FROM ts))::bigint, asset_count, pg_walfile_name(commit_lsn) FROM wal_restore_marker WHERE xid = $xid"
+}
+
 # Globals: the EXIT trap runs after restore's locals are gone.
 source=""
 start=0
@@ -124,7 +190,7 @@ on_exit() {
 }
 
 restore() {
-  local root base_dir wal_dir stamp base image finished row xid ts want walfile
+  local root base_dir wal_dir stamp base image fresh row xid ts want walfile
   local data sock pid i state
   if [ -n "${SOURCE:-}" ]; then
     source=$SOURCE
@@ -141,23 +207,27 @@ restore() {
   sock="$SCRATCH/sock"
   trap on_exit EXIT
 
-  stamp=$(complete_bases "$base_dir" | tail -1)
-  [ -n "$stamp" ] || { echo "no complete base in $base_dir" >&2; exit 1; }
-  base="$base_dir/$stamp"
-  image=$(sed -n 's/^image=//p' "$base/meta")
-  [ "$image" = "$POSTGRES_IMAGE" ] || { echo "base $stamp was taken on $image, this test runs $POSTGRES_IMAGE; restore it with that image" >&2; exit 1; }
-  finished=$(stat -c %Y "$base/meta")
-  log "source $source, base $stamp (finished $(date -u -d "@$finished" +%FT%TZ))"
-
-  row=$(psql -X -v ON_ERROR_STOP=1 -At -h "$LIVE_HOST" -d verify_probe -c "
-    SELECT xid, floor(extract(epoch FROM ts))::bigint, asset_count, pg_walfile_name(commit_lsn)
-    FROM wal_restore_marker
-    WHERE asset_count = asset_count_after AND ts > to_timestamp($finished)
-    ORDER BY xid DESC LIMIT 2000" | pick_marker "$wal_dir") \
-    || { echo "no exact marker after the base whose segment is in $wal_dir" >&2; exit 1; }
+  fresh=$(write_marker)
+  if [ "$source" = host ]; then
+    row=$(pick_marker "$wal_dir" <<<"$fresh") \
+      || { echo "marker segment archived per pg_stat_archiver but not in $wal_dir" >&2; exit 1; }
+  else
+    row=$(live verify_probe "
+      SELECT xid, floor(extract(epoch FROM ts))::bigint, asset_count, pg_walfile_name(commit_lsn)
+      FROM wal_restore_marker WHERE asset_count = asset_count_after
+      ORDER BY xid DESC LIMIT 2000" | pick_marker "$wal_dir") \
+      || { echo "no exact marker whose segment is in $wal_dir" >&2; exit 1; }
+  fi
   IFS='|' read -r xid ts want walfile <<<"$row"
   target=$ts
   log "target marker xid $xid at $(date -u -d "@$ts" +%FT%TZ), $want assets, segment $walfile"
+
+  stamp=$(newest_base_before "$base_dir" "$ts") \
+    || { echo "no complete base in $base_dir finished before the marker" >&2; exit 1; }
+  base="$base_dir/$stamp"
+  image=$(sed -n 's/^image=//p' "$base/meta")
+  [ "$image" = "$POSTGRES_IMAGE" ] || { echo "base $stamp was taken on $image, this test runs $POSTGRES_IMAGE; restore it with that image" >&2; exit 1; }
+  log "source $source, base $stamp (finished $(date -u -d "@$(stat -c %Y "$base/meta")" +%FT%TZ))"
 
   rm -rf "$data" "$sock"
   mkdir -m 700 "$data"

@@ -14,52 +14,44 @@ groups:
       # slack for a late filing and still catches a missed cycle inside a
       # fortnight rather than a quarter.
       #
-      # `for: 6h` only debounces a Pushgateway restart reloading its
-      # persistence file; by the time this is true it has been true for
-      # weeks, so a longer hold would buy nothing.
+      # The dates come from the CNPG custom query payslip_freshness
+      # (pg-custom-queries, stacks/dbaas), read at each scrape.
+      #
+      # `for: 6h`: by the time this is true it has been true for weeks, so
+      # a longer hold would buy nothing.
       - alert: PayslipStale
-        expr: (time() - payslip_latest_pay_date_timestamp_seconds{job="payslip-freshness"}) > 3456000
+        expr: (time() - cnpg_payslip_freshness_latest_pay_date_timestamp_seconds) > 3456000
         for: 6h
         labels:
           severity: warning
         annotations:
           summary: "Newest payslip in payslip_ingest is {{ $value | humanizeDuration }} old (>40d, so at least one pay cycle is missing)"
-          description: "max(pay_date) in payslip_ingest.payslip has not moved in over 40 days. Nothing in the pipeline is broken when this fires — payslip-ingest reads documents already tagged in Paperless, and no payslip PDF has been filed. Compare payslip_latest_deposit_date_timestamp_seconds: if deposits are still arriving, he was paid and only the document is missing. Fix is to forward or upload the payslip PDFs to Paperless; the parser picks them up on the next webhook with no further work. Runbook context is on bead code-oqyb."
-      # Pushgateway serves the last pushed value forever, so a frozen
-      # pay_date from an exporter that died still ages and still trips
-      # PayslipStale — safe, but for the wrong reason. This rule is what
-      # tells the two apart.
-      #
-      # 26h ~= four missed 6-hourly runs. Shorter than the 50h the daily
-      # broker-sync and backup jobs use, because this one runs 4x a day and
-      # a whole day of frozen data is already more blindness than it needs.
+          description: "max(pay_date) in payslip_ingest.payslip has not moved in over 40 days. Nothing in the pipeline is broken when this fires — payslip-ingest reads documents already tagged in Paperless, and no payslip PDF has been filed. Compare cnpg_payslip_freshness_latest_deposit_date_timestamp_seconds: if deposits are still arriving, he was paid and only the document is missing. Fix is to forward or upload the payslip PDFs to Paperless; the parser picks them up on the next webhook with no further work. Runbook context is on bead code-oqyb."
+      # A failed query, an empty table (NULL) or an unscraped primary leaves
+      # a series out, and PayslipStale or UkInflationStale then has nothing
+      # to read. This rule is what tells that apart from a healthy silence.
+      # Each series is checked on its own: the CronJob this replaced
+      # (until 2026-12-30) refused to push unless all five were there.
+      # 26h, the window the CronJob's 6-hourly push had.
       - alert: PayslipFreshnessExportStale
-        expr: (time() - payslip_freshness_last_success_timestamp_seconds{job="payslip-freshness"}) > 93600
+        expr: |
+          absent_over_time(cnpg_payslip_freshness_latest_pay_date_timestamp_seconds[26h])
+          or absent_over_time(cnpg_payslip_freshness_latest_deposit_date_timestamp_seconds[26h])
+          or absent_over_time(cnpg_uk_price_index_latest_month_timestamp_seconds{series="CPI"}[26h])
+          or absent_over_time(cnpg_uk_price_index_latest_month_timestamp_seconds{series="CPIH"}[26h])
+          or absent_over_time(cnpg_uk_price_index_latest_month_timestamp_seconds{series="RPI"}[26h])
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "payslip-freshness-export has not completed successfully in {{ $value | humanizeDuration }}"
-          description: "CronJob payslip-freshness-export (every 6h, ns payslip-ingest) has no recent successful run, so payslip_latest_pay_date_timestamp_seconds is frozen history rather than a current fact and PayslipStale is reading a stale number. The job refuses to push when any of its three queries (payslips, Meta deposits, UK price indexes) returns nothing, so an empty result looks like this rather than like a 1970 pay date. Check `kubectl -n payslip-ingest get jobs` and the last pod's logs; a rotated pg-payslip-ingest password surfaces here first."
-      # A feed that has never pushed leaves an ABSENT series, not a stale
-      # one, so neither rule above can age anything and both stay silent
-      # about an exporter that was broken from its first run. 48h matches
-      # the other NeverReported pairs — long enough to ride out a
-      # Pushgateway restart reloading persistence.
-      - alert: PayslipFreshnessNeverReported
-        expr: absent(payslip_latest_pay_date_timestamp_seconds{job="payslip-freshness"})
-        for: 48h
-        labels:
-          severity: warning
-        annotations:
-          summary: "payslip freshness has never reported to Pushgateway"
-          description: "No payslip_latest_pay_date_timestamp_seconds series exists at all, so PayslipStale is evaluating nothing and the payslip gap that produced code-oqyb could repeat unseen. Either payslip-freshness-export has never had a successful run, or the Pushgateway URL is unreachable from the payslip-ingest namespace."
+          summary: "Payslip or UK price index freshness has not been read for >26h"
+          description: "A series of the CNPG custom queries payslip_freshness or uk_price_index (pg-custom-queries in stacks/dbaas) is missing, so PayslipStale or UkInflationStale is blind. Its labels name it. Check the CNPG exporter log on the primary (`kubectl -n dbaas logs <primary> -c postgres | grep -E 'payslip_freshness|uk_price_index'`): a permission error means cnpg_metrics_exporter lost a column grant (a migration recreated the table; re-apply dbaas, null_resource.pg_metrics_exporter_app_grants). With no error, the table has no row: for owner 3 in payslip_ingest.payslip, in external_meta_deposits, or for that series in uk_price_index."
       # The ONS publishes each index for month M in the middle of M+1,
       # and the weekly uk-inflation-sync can lag that by a week, so the
       # newest month is normally 45 to 90 days old. 100 days means a whole
       # release was missed: the sync failed or the ONS moved a series.
       - alert: UkInflationStale
-        expr: (time() - uk_price_index_latest_month_timestamp_seconds{job="payslip-freshness"}) > 8640000
+        expr: (time() - cnpg_uk_price_index_latest_month_timestamp_seconds) > 8640000
         for: 6h
         labels:
           severity: warning

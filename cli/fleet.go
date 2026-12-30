@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -55,10 +54,10 @@ const (
 
 var (
 	// The same patterns the boot server enforces (fleet-boot fleet.server.ts).
-	fleetSlugRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}$`)
-	fleetSerialRe = regexp.MustCompile(`^[A-Z0-9]{5,20}$`)
+	fleetSlugRe   = lazyRegexp(`^[a-z0-9][a-z0-9-]{1,30}$`)
+	fleetSerialRe = lazyRegexp(`^[A-Z0-9]{5,20}$`)
 	// A profile is a file name in the fleet repo; keep it a plain name.
-	fleetProfileRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	fleetProfileRe = lazyRegexp(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 	errFleetNotFound = errors.New("no secret at that path")
 )
@@ -164,7 +163,7 @@ func (s fleetSite) check(slug string) error {
 		return fmt.Errorf("site %s: %w", slug, err)
 	}
 	for _, f := range [][2]string{{"renaming_to", s.RenamingTo}, {"renamed_from", s.RenamedFrom}} {
-		if f[1] != "" && (!fleetSlugRe.MatchString(f[1]) || f[1] == slug) {
+		if f[1] != "" && (!fleetSlugRe().MatchString(f[1]) || f[1] == slug) {
 			return fmt.Errorf("site %s has %s %q, which is not another slug", slug, f[0], f[1])
 		}
 	}
@@ -232,8 +231,8 @@ type fleetAddOpts struct {
 }
 
 func validateFleetSlug(slug string) error {
-	if !fleetSlugRe.MatchString(slug) {
-		return fmt.Errorf("slug %q must match %s: 2 to 31 lower-case letters, digits and dashes, starting with a letter or digit", slug, fleetSlugRe)
+	if !fleetSlugRe().MatchString(slug) {
+		return fmt.Errorf("slug %q must match %s: 2 to 31 lower-case letters, digits and dashes, starting with a letter or digit", slug, fleetSlugRe())
 	}
 	return nil
 }
@@ -241,7 +240,7 @@ func validateFleetSlug(slug string) error {
 // normalizeFleetSerial upper-cases a Dell service tag and checks it.
 func normalizeFleetSerial(raw string) (string, error) {
 	s := strings.ToUpper(strings.TrimSpace(raw))
-	if !fleetSerialRe.MatchString(s) {
+	if !fleetSerialRe().MatchString(s) {
 		return "", fmt.Errorf("service tag %q must be 5 to 20 letters and digits", raw)
 	}
 	return s, nil
@@ -319,7 +318,7 @@ func parseFleetAddArgs(args []string) (fleetAddOpts, error) {
 	if o.Profile == "" {
 		return o, fmt.Errorf("--profile is required (a file under profiles/ in ha-fleet/fleet, e.g. wyse-5070)")
 	}
-	if !fleetProfileRe.MatchString(o.Profile) {
+	if !fleetProfileRe().MatchString(o.Profile) {
 		return o, fmt.Errorf("profile %q is not a plain file name", o.Profile)
 	}
 	if len(o.Location) > fleetMaxLocation {

@@ -110,56 +110,6 @@ locals {
   ]
 }
 
-# Phase 0 liveness: proves the image + namespace + PVC + ESO wiring end-to-end.
-# Suspended by default; toggle to false to run.
-resource "kubernetes_cron_job_v1" "version_probe" {
-  metadata {
-    name      = "broker-sync-version"
-    namespace = kubernetes_namespace.broker_sync.metadata[0].name
-    labels    = { app = "broker-sync", component = "version-probe" }
-  }
-  spec {
-    schedule                      = "0 1 * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 1
-        ttl_seconds_after_finished = 86400
-        template {
-          metadata {
-            labels = { app = "broker-sync", component = "version-probe" }
-          }
-          spec {
-            priority_class_name = local.rg.class
-            restart_policy      = "OnFailure"
-            image_pull_secrets {
-              name = "ghcr-credentials"
-            }
-            container {
-              name    = "broker-sync"
-              image   = local.broker_sync_image
-              command = ["broker-sync", "version"]
-              resources {
-                requests = { cpu = "10m", memory = "32Mi" }
-                limits   = { memory = "128Mi" }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [
-      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
-    ]
-  }
-}
-
 # Trading212 steady-state daily sync. Phase 1 deliverable.
 resource "kubernetes_cron_job_v1" "trading212" {
   metadata {

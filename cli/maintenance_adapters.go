@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -565,6 +564,7 @@ func mtPublicGetWith(resolve mtResolver, timeout time.Duration) mtPublicGet {
 			return nil, lastErr
 		},
 		TLSHandshakeTimeout: 10 * time.Second,
+		TLSClientConfig:     trustTLSConfig(),
 		ForceAttemptHTTP2:   true,
 	}
 	client := &http.Client{
@@ -648,10 +648,10 @@ func mtGarageBucketSize(ctx context.Context, kube mtKubeReader, bucket string) (
 	return mtParseGarageBucketSize(out)
 }
 
-var mtGarageSizeLine = regexp.MustCompile(`(?m)^Size:\s+.*?\(([0-9.]+)\s*(B|KiB|MiB|GiB|TiB)\)`)
+var mtGarageSizeLine = lazyRegexp(`(?m)^Size:\s+.*?\(([0-9.]+)\s*(B|KiB|MiB|GiB|TiB)\)`)
 
 func mtParseGarageBucketSize(text string) (int64, error) {
-	m := mtGarageSizeLine.FindStringSubmatch(text)
+	m := mtGarageSizeLine().FindStringSubmatch(text)
 	if m == nil {
 		return 0, errors.New("garage bucket info: no Size line")
 	}

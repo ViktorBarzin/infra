@@ -782,7 +782,7 @@ func claudeSessionsMCPSecrets(args []string) error {
 			who = u.Username
 		}
 	}
-	if !restoreUserRe.MatchString(who) {
+	if !restoreUserRe().MatchString(who) {
 		return fmt.Errorf("--user takes a plain user name\n%s", mcpSecretsUsage)
 	}
 	ensureVaultAddr()

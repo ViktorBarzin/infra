@@ -18,14 +18,14 @@ after:  app pod [app | loop: supercronic -> task]  -scrape-> Prometheus   (0 new
 
 | Becomes | Jobs |
 |---|---|
-| sql_exporter scrape (one new Deployment) | dawarich ingestion-freshness-monitor, payslip-freshness-export, immich-thumbnail-freshness |
-| Prometheus rule | image-flipflop-detect; claude-oauth-expiry-monitor (mint_epoch from Terraform rendered into the rule) |
+| sql_exporter scrape (one new Deployment) | dawarich ingestion-freshness-monitor, payslip-freshness-export |
+| Prometheus rule | claude-oauth-expiry-monitor (mint_epoch from Terraform rendered into the rule) |
 | Config | rybbit clickhouse-truncate-logs (system-log TTL), clickhouse-schema (init container), descheduler (chart Deployment mode, 1 h) |
 | **Loop**: technitium | internal-view-sync, split-horizon-sync, password-sync, dns-optimization, blocking-sync, dns-anomaly-monitor |
-| **Loop**: immich | postgresql-archive-probe (without its marker), immich-search-probe |
-| **Loop** in an app pod | netsec-technitium (netsec-agh); email-roundtrip-monitor and spam-retention (mailserver); vaultwarden-backup with integrity check on the backup copy every 6 h; headscale-backup; chrome-service-snapshot-harvester; signup-passkey-sweep (authentik worker); android-emulator-idle-sleeper; stremio-torrent-guard; agent-pool-auths-backup; poison-fountain-fetcher; tailscale-subnet-router-probe; gitguardian |
+| **Loop**: immich | postgresql-archive-probe (without its marker), immich-search-probe, immich-thumbnail-freshness (it reads Redis queue depths, which sql_exporter cannot) |
+| **Loop** in an app pod | netsec-technitium (netsec-agh); email-roundtrip-monitor and spam-retention (mailserver); vaultwarden-backup with integrity check on the backup copy every 6 h; headscale-backup; chrome-service-snapshot-harvester; signup-passkey-sweep (authentik worker); android-emulator-idle-sleeper; stremio-torrent-guard; agent-pool-auths-backup; poison-fountain-fetcher; tailscale-subnet-router-probe; gitguardian and image-flipflop-detect (Pushgateway) |
 | Restore test writes its own marker | dbaas pg-wal-marker; the immich archive probe's marker |
-| **Symptom guard**: root-cause fix, then delete | whisker-watchdog, gpumem-reconcile, cleanup-failed-pods, etcd-watch-reaper |
+| **Symptom guard**: root-cause fix, then delete | whisker-watchdog, gpumem-reconcile (done 2026-12-30: an NFD NodeFeatureRule owns the capacity, ADR-0016), cleanup-failed-pods, etcd-watch-reaper |
 | Delete at Redis R4 | redis-r3-counter |
 | Fewer runs | chesscom-streak: 1 run with retries in its window |
 | Delete or merge | job-hunter-refresh, job-hunter-alert, broker-sync-version; tripit-fill-tour-audio-retry into fill-tour-audio |
