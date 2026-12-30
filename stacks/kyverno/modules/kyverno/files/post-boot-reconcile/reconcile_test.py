@@ -151,3 +151,36 @@ def test_evict_reports_a_pdb_refusal_and_a_gone_pod(monkeypatch):
         raise AssertionError("a 500 must raise")
     except reconcile.urllib.error.HTTPError:
         pass
+
+
+def _classless(name: str, owner: str, created: str) -> dict:
+    return {
+        "metadata": {"namespace": "monitoring", "name": name, "creationTimestamp": created,
+                     "ownerReferences": [{"kind": "DaemonSet", "uid": owner}]},
+        "spec": {},
+        "status": {"phase": "Running"},
+    }
+
+
+def test_loop_guard_spares_siblings_the_capped_pass_never_reached(monkeypatch):
+    monkeypatch.setattr(reconcile, "missed_priority", lambda p, c: True)
+    monkeypatch.setattr(reconcile, "is_safe", lambda p: (True, ""))
+    recycled = reconcile.datetime(2026, 12, 30, 4, 4, tzinfo=reconcile.timezone.utc).timestamp()
+    state = {"ds": recycled}
+    sibling = _classless("ne-old", "ds", "2026-12-30T03:30:00Z")      # before the recycle
+    replacement = _classless("ne-new", "ds", "2026-12-30T04:04:03Z")  # after it
+    other = _classless("x", "other", "2026-12-30T03:30:00Z")
+    candidates, stuck, found = reconcile.select_priority_candidates(
+        [sibling, replacement, other], set(), state, recycled + 60)
+    assert found == 3
+    assert [(n, u) for _, n, u in candidates] == [("ne-old", "ds"), ("x", "other")]
+    assert stuck == [("monitoring", "ne-new")]
+
+
+def test_loop_guard_treats_a_pod_without_a_timestamp_as_a_replacement(monkeypatch):
+    monkeypatch.setattr(reconcile, "missed_priority", lambda p, c: True)
+    monkeypatch.setattr(reconcile, "is_safe", lambda p: (True, ""))
+    p = _classless("ne", "ds", "")
+    p["metadata"].pop("creationTimestamp")
+    candidates, stuck, _ = reconcile.select_priority_candidates([p], set(), {"ds": 1.0}, 2.0)
+    assert candidates == [] and stuck == [("monitoring", "ne")]

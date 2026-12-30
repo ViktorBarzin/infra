@@ -10,6 +10,11 @@
 # post-boot-reconcile-state remembers owners recycled in the last 24h, and a
 # pod that is still missing its class after a recycle is logged STUCK and
 # counted in post_boot_reconcile_priority_stuck instead of being deleted again.
+# Only a pod created after its owner's recycle counts (since 2026-12-30): a
+# sibling the per-run cap left untouched is older than the recycle and stays a
+# candidate. Keyed on the owner alone, the guard pinned 7 such siblings
+# (node-exporter, kured, cloudflared, lean-proxy) after that day's cold-start
+# test.
 # Viktor chose this reconciler over making the webhook mandatory
 # (failurePolicy=Fail would block ALL pod creation whenever Kyverno is down).
 #

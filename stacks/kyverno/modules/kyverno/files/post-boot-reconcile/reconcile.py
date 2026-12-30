@@ -74,6 +74,10 @@ PRIORITY_EXCLUDED = {
 }
 STATE_CONFIGMAP = os.environ.get("STATE_CONFIGMAP", "post-boot-reconcile-state")
 STATE_TTL_SECONDS = int(os.environ.get("STATE_TTL_SECONDS", "86400"))
+# creationTimestamp has whole-second precision and comes from the apiserver's
+# clock, the recycle time from this pod's; a pod created up to this many
+# seconds before the recorded recycle still counts as its replacement.
+CLOCK_SLACK_SECONDS = 5
 # A covered namespace the injection probe dry-run-creates a pod in.
 PROBE_NAMESPACE = os.environ.get("PROBE_NAMESPACE", "monitoring")
 
@@ -179,6 +183,15 @@ def list_pods():
         if not cont:
             break
     return items
+
+
+def created_at(pod):
+    """The pod's creationTimestamp as a Unix time; +inf when it is missing,
+    so a pod of unknown age counts as a replacement (the safe side)."""
+    ts = (pod.get("metadata", {}) or {}).get("creationTimestamp")
+    if not ts:
+        return float("inf")
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
 
 
 def age_seconds(pod):
@@ -569,8 +582,15 @@ def watch_main():
 
 def select_priority_candidates(pods, covered, state, now, unsafe_namespaces=frozenset()):
     """Split missed-priority pods into (delete candidates, stuck, found count).
-    A pod whose owner was already recycled within STATE_TTL_SECONDS is stuck:
-    Kyverno failed it twice, so deleting again would only loop. Pods in
+    A pod is stuck when its owner was recycled within STATE_TTL_SECONDS AND
+    the pod was created after that recycle: it is the replacement, Kyverno
+    failed it twice, so recycling again would only loop. A sibling created
+    before the recycle was never recycled and stays a candidate (since
+    2026-12-30). Before, the guard keyed on the owner alone: after the
+    2026-12-30 cold-start test the per-run cap stopped a pass part-way
+    through the node-exporter and kured DaemonSets and the cloudflared and
+    lean-proxy ReplicaSets, and the next pass marked their 7 untouched
+    siblings STUCK for 24 h (PodWithoutPriorityClass). Pods in
     unsafe_namespaces (quota but no LimitRange) are left alone."""
     candidates, stuck, found = [], [], 0
     for pod in pods:
@@ -588,7 +608,7 @@ def select_priority_candidates(pods, covered, state, now, unsafe_namespaces=froz
             print("SKIP %s/%s: %s" % (ns, name, reason), flush=True)
             continue
         uid = owner_uid(pod)
-        if uid in state:
+        if uid in state and created_at(pod) >= state[uid] - CLOCK_SLACK_SECONDS:
             stuck.append((ns, name))
             continue
         candidates.append((ns, name, uid))
