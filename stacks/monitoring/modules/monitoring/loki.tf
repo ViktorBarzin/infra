@@ -2685,6 +2685,33 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
+          # `homelab usage top` (cli/cmd_usage.go) reads these from Prometheus.
+          # Read from Loki, a 30-day count took 14-16 s cold (2026-12-30): each
+          # user and verb pair is its own stream, so 30 days is ~15,000 small
+          # chunks, and the CLI gave up at 20 s. Prometheus answers in ~30 ms.
+          # The ruler evaluates at aligned timestamps and each run counts the
+          # 5 minutes before it, so the windows tile and sum_over_time over
+          # count5m gives the same total as count_over_time in Loki.
+          # covered_seconds is the 5m window each run covered, so
+          # sum_over_time of it says how much of a window has counts: the CLI
+          # uses it to say when the window starts before the rule did, or a
+          # ruler outage left a gap. Keep vector(300) equal to the interval.
+          name     = "homelab CLI usage"
+          interval = "5m"
+          rules = [
+            {
+              record = "homelab:usage_invocations:count5m"
+              expr   = "sum by (user, verb) (count_over_time({job=\"homelab-usage\"}[5m]))"
+              labels = { source = "loki-ruler" }
+            },
+            {
+              record = "homelab:usage_rule:covered_seconds"
+              expr   = "vector(300)"
+              labels = { source = "loki-ruler" }
+            },
+          ]
+        },
+        {
           # Date Night (Forgejo viktor/datenight): the pod runs the Sunday
           # history refresh and scout run itself (src/server/jobs.server.ts)
           # and logs "<job> failed" at ERROR from logger datenight.jobs. A

@@ -82,7 +82,9 @@ Every 10 s the controller reads two signals (pace.signal):
 | Signal | Source | Busy when |
 |---|---|---|
 | etcd WAL fsync p99 over the last 30 s | `etcd_disk_wal_fsync_duration_seconds_bucket` at `http://127.0.0.1:2381/metrics` on k8s-master | above 500 ms |
-| IO stall of the Proxmox host | `node_pressure_io_stalled_seconds_total` (IO pressure "full") at `http://192.168.1.127:9100/metrics`, the change over 30 s divided by 30 | above 0.5 s/s |
+| IO stall of the Proxmox host | `node_pressure_io_stalled_seconds_total` (IO pressure "full") at `http://192.168.1.127:9100/metrics?collect[]=pressure`, the change over 30 s divided by 30 | above 0.5 s/s |
+
+The controller asks the host's node_exporter for its pressure collector only: the full answer is about 1 MB and 270 ms of the host's CPU per read, the filtered one 11 KB and 2 ms. A read that fails, or an answer without the signal's metric, makes that signal unknown; the controller logs a warning when a source starts failing and when it reads again, and the signal's gauge reads NaN meanwhile.
 
 The budget is how many namespaces may be **in flight**: released, not yet Ready, and released under 30 min ago. Each tick first records which released namespaces became Ready, then releases into the free slots, `budget - in flight`. A namespace waiting on a dependency takes no slot. A dependency cycle larger than the free slots still goes alone as the first release of a tick, so in flight can exceed the budget for a while. When no slot is free and nothing was released for a minute, 1 namespace goes anyway: while any namespace is releasable, at least 1 goes every minute (pace.budget). A namespace that never becomes Ready gives its slot back 30 min after its release.
 

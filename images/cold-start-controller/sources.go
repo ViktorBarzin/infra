@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -92,10 +93,29 @@ func parseProxmoxResources(body []byte) ([]VM, error) {
 	return out, nil
 }
 
-// promReader reads a Prometheus text endpoint.
+// promReader reads a Prometheus text endpoint and the one metric the pace
+// needs from it. An answer without that metric is an error, so a renamed
+// metric or a dropped collector reads as an unknown signal with a reason in
+// the log, never as a quiet disk.
 type promReader struct {
 	url    string
+	metric string
 	client *http.Client
+}
+
+// newHostReader reads the Proxmox host's node_exporter with only its
+// pressure collector (collect[], node_exporter 0.18 and later). The pace
+// needs one counter from it; the full answer is about 1 MB and costs the
+// host about 270 ms of CPU, the filtered one 11 KB and about 2 ms.
+func newHostReader(rawURL string, client *http.Client) (*promReader, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("host node_exporter URL: %w", err)
+	}
+	q := u.Query()
+	q.Set("collect[]", "pressure")
+	u.RawQuery = q.Encode()
+	return &promReader{url: u.String(), metric: metricStall, client: client}, nil
 }
 
 func (p *promReader) Read(ctx context.Context) (map[string]*dto.MetricFamily, error) {
@@ -103,7 +123,14 @@ func (p *promReader) Read(ctx context.Context) (map[string]*dto.MetricFamily, er
 	if err != nil {
 		return nil, err
 	}
-	return parseMetrics(string(body))
+	fams, err := parseMetrics(string(body))
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", p.url, err)
+	}
+	if fam := fams[p.metric]; fam == nil || len(fam.Metric) == 0 {
+		return nil, fmt.Errorf("GET %s: no %s in the answer", p.url, p.metric)
+	}
+	return fams, nil
 }
 
 func parseMetrics(text string) (map[string]*dto.MetricFamily, error) {

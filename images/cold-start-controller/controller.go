@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -34,6 +35,8 @@ type Controller struct {
 	started     time.Time
 	lastDetect  time.Time
 	failClosed  string // the last fail-closed detection reason logged
+	etcdFailing bool   // the last etcd metrics read failed
+	hostFailing bool   // the last host metrics read failed
 	nextGraphAt time.Time
 }
 
@@ -259,19 +262,27 @@ func (c *Controller) refreshGraph(ctx context.Context, now time.Time, nss map[st
 
 // paceObserve reads the two pace signals every tick (pace.signal).
 func (c *Controller) paceObserve(ctx context.Context, now time.Time) {
-	etcd, err := c.etcd.Read(ctx)
-	if err != nil {
-		c.log.Debug("etcd metrics unreadable", "err", err)
-	}
-	host, err := c.host.Read(ctx)
-	if err != nil {
-		c.log.Debug("host metrics unreadable", "err", err)
-	}
+	etcd := c.readSignal(ctx, "etcd", c.etcd, &c.etcdFailing)
+	host := c.readSignal(ctx, "host", c.host, &c.hostFailing)
 	c.pacer.observe(now, etcd, host)
 	f, fok := c.pacer.fsyncP99(now)
 	s, sok := c.pacer.stallRatio(now)
 	c.metrics.fsyncP99.Set(orNaN(f, fok))
 	c.metrics.stallRatio.Set(orNaN(s, sok))
+}
+
+// readSignal reads one pace source. It logs a warning when the source starts
+// failing and when it recovers, not on every 10 s tick in between.
+func (c *Controller) readSignal(ctx context.Context, name string, r MetricsReader, failing *bool) map[string]*dto.MetricFamily {
+	fams, err := r.Read(ctx)
+	switch {
+	case err != nil && !*failing:
+		c.log.Warn(name+" metrics unreadable, signal unknown until they read", "err", err)
+	case err == nil && *failing:
+		c.log.Info(name + " metrics readable again")
+	}
+	*failing = err != nil
+	return fams
 }
 
 func (c *Controller) diskVerdict(now time.Time) int {

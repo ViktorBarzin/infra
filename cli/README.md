@@ -258,7 +258,16 @@ the privacy-preserving answer to "what does the team use."
 
 | Command | Tier | What it does |
 |---|---|---|
-| `usage top [--since 30d] [--user U] [--json]` | read | rank verbs by invocation count across all users (or one), via `sum by (verb) (count_over_time({job="homelab-usage"}[…]))` |
+| `usage top [--since 30d] [--user U] [--loki] [--json]` | read | rank verbs by invocation count across all users (or one), from Prometheus: `sum by (verb) (sum_over_time(homelab:usage_invocations:count5m[…]))`. `--loki` counts the raw stream instead (`count_over_time({job="homelab-usage"}[…])`, 15 s or more cold for 30d) |
+
+The Loki ruler records the stream into Prometheus every 5 minutes (group
+`homelab CLI usage` in `stacks/monitoring/modules/monitoring/loki.tf`), because
+counting 30 days in Loki took 14-16 s cold and hit the CLI's 20 s limit. The
+recorded series has no history before the rule was deployed, so `usage top` also
+sums `homelab:usage_rule:covered_seconds` over the window and, when the counts
+cover less of it than asked (the rule's first weeks, or a ruler outage), prints
+how many days they cover, about when they start, and the `--loki` command for the
+whole window. With `--json` that note goes to stderr.
 
 ### v0.7 verbs — Home Assistant
 

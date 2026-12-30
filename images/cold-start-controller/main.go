@@ -56,12 +56,16 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	httpc := &http.Client{Timeout: 10 * time.Second}
+	host, err := newHostReader(getenv("HOST_NODE_EXPORTER_URL", "http://192.168.1.127:9100/metrics"), httpc)
+	if err != nil {
+		return err
+	}
 	m := newMetrics(func() int64 { return time.Now().Unix() })
 	c := &Controller{
 		kube:      kube,
 		pve:       newProxmoxClient(getenv("PVE_URL", "https://192.168.1.127:8006"), token),
-		etcd:      &promReader{url: getenv("ETCD_METRICS_URL", "http://127.0.0.1:2381/metrics"), client: httpc},
-		host:      &promReader{url: getenv("HOST_NODE_EXPORTER_URL", "http://192.168.1.127:9100/metrics"), client: httpc},
+		etcd:      &promReader{url: getenv("ETCD_METRICS_URL", "http://127.0.0.1:2381/metrics"), metric: metricFsync, client: httpc},
+		host:      host,
 		graphSrc:  &graphClient{url: getenv("SERVICE_GRAPH_URL", "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc.cluster.local:8080/v1/graph"), client: httpc},
 		namespace: getenv("NAMESPACE", "cold-start-controller"),
 		now:       func() time.Time { return time.Now().UTC() },
