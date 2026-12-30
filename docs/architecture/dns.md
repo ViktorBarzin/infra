@@ -252,7 +252,7 @@ takes only GL's session cookie `Admin-Token=<token>`, valid while
 an hour old; the helper writes such a file for one request and deletes it.
 From 2026-12-16 to 2026-12-26 dnsmasq passed each device's address to
 Technitium as an EDNS Client Subnet /32 (`add-subnet=32`); Technitium still
-trusts ECS from `192.168.1.1` (`technitium-password-sync`), but no longer
+trusts ECS from `192.168.1.1` (Loop task `password-sync`), but no longer
 receives it.
 
 OPNsense still redirects DNS to its WAN address to Technitium: the rdr is `DNS
@@ -372,7 +372,7 @@ Blocking is configured on the primary and copied to the replicas:
 - The **Advanced Blocking** app: an `everyone` group (StevenBlack, `^ads\.`) and a `kids` group for `192.168.10.20` (StevenBlack's social list).
 - The **Drop Requests** app: drops `viktorbarzin.lan` questions from outside the private ranges.
 
-Change blocking on the primary (web UI or API). The `technitium-blocking-sync` CronJob (`blocking_sync.tf`, every 6h at :20) copies the built-in blocking settings and both app configs to secondary and tertiary, and installs any of those apps a replica is missing. It sends only the blocking keys, so the replicas' forwarders and recursion settings stay their own (today the primary forwards to Cloudflare DoH and the replicas resolve recursively).
+Change blocking on the primary (web UI or API). The Loop task `blocking-sync` (`blocking_sync.tf`, every 6h at :20) copies the built-in blocking settings and both app configs to secondary and tertiary, and installs any of those apps a replica is missing. It sends only the blocking keys, so the replicas' forwarders and recursion settings stay their own (today the primary forwards to Cloudflare DoH and the replicas resolve recursively).
 
 **Sofia household**: since 2026-12-26 household lookups do not reach Technitium's lists. AdGuard Home on the Flint blocks with the same two lists, OISD Big (`https://big.oisd.nl/`) and StevenBlack (`https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts`), updated every 24 h, and answers blocked names with `0.0.0.0` (TTL 10 s) instead of NXDOMAIN; the public upstreams (Quad9, Cloudflare 1.1.1.2) also drop malware domains. The `kids` group has no counterpart there: `192.168.10.20` is a London address. See "LAN Client".
 
@@ -382,15 +382,15 @@ Until 2026-11-04 only the primary blocked. `DNS_SERVER_ENABLE_BLOCKING=true` tur
 
 | Backend | Status | Retention | Purpose |
 |---------|--------|-----------|---------|
-| MySQL (`technitium` DB) | Disabled | — | Legacy, disabled by password-sync CronJob |
+| MySQL (`technitium` DB) | Disabled | — | Legacy, disabled by the password-sync Loop task |
 | PostgreSQL (`technitium` DB on CNPG) | Enabled on all three instances | 1 day (ADR-0062, amended 2026-12-27) | Query log store (`dns_logs`, an UNLOGGED table: no WAL, emptied by a crash or failover), read by Grafana and copied to netsec every 6 hours |
 
 All three instances write to the same `dns_logs` table. Since 2026-12-26 AdGuard Home on the Flint answers the home LAN, so `dns_logs` holds only what reaches Technitium: pods, VLAN 10 and 20, and the `.lan`, `.me` and reverse names AdGuard Home forwards. AdGuard Home's own query log (memory only) is copied every minute into the same ClickHouse table as `instance = 'agh'` by Deployment `netsec-agh` (`docs/architecture/network-security-monitoring.md`, "AdGuard Home query log"). Since 2026-11-11 CronJob `netsec-technitium` (`stacks/netsec`) copies `dns_logs` into ClickHouse (every 6 hours since 2026-12-27, every 15 minutes before; a run copies everything since the last one, inside the one day Postgres keeps) `netsec.technitium` (365 days, plus `technitium_hourly` kept forever), which is where to query lookup history beyond one day or together with the other network data (`homelab netsec sql`, `docs/architecture/network-security-monitoring.md`). The `server` column holds each instance's server name, which is the pod name it first started with (`technitium-658c8944b9-lmd52` for the primary); strip the two pod suffixes to get the deployment name.
 
 - **ClickHouse holds the DNS query history; Postgres keeps 1 day** ([ADR-0062](../adr/0062-dns-query-history-lives-in-clickhouse.md); 90 days until 2026-12-26, 14 until 2026-12-27). Lookups older than one day exist only in `netsec.technitium`. A row the copy misses can be filled only while Postgres still has it: `docs/runbooks/network-ids.md`, "Rows the copy missed".
 - The primary runs a side-loaded build named **Query Logs (Postgres)** 1.0 (installed from a zip on 2026-04-12). It owns retention: it deletes rows older than `maxLogDays` (1) by timestamp, with one `DELETE` per cleanup run. Its connection string sets no command timeout, so that `DELETE` gets Npgsql's 30 s default. A backlog of many days runs past it, rolls back and starts again on the next run, so before lowering `maxLogDays` delete the extra rows by hand, one day per statement, with a lower and an upper bound on `timestamp`. A statement with only the upper bound walks the index entries of every row already deleted, which stay until vacuum: on 2026-12-26 that took one day's delete from 1 s to 43 s within ten days. Pace the statements on etcd's WAL fsync p99 and the CNPG replica lag: during that trim, the 71 s statement coincided with an etcd p99 of 8 s.
-- Secondary and tertiary run the store app **Query Logs (PostgreSQL)** (installed by `technitium-blocking-sync`, configured by `technitium-password-sync`) with `maxLogDays=0`. The store app trims by counting old rows and then deleting that many of the lowest `dlid`s, which removes rows inside the window when several instances run it at once, so it does no retention here.
-- All three apps run with `maxQueueSize=50000` (set by `technitium-password-sync`). The queue is an in-memory channel of queries not yet inserted, about 3 KB each, so it is sized to fit inside the instances' 1Gi limit: roughly 150 MiB, or two hours of normal traffic through a Postgres outage. When it is full the app drops log rows; DNS answers are unaffected. At the earlier 1,000,000 a 7 s flood of about 150k queries from the Flint grew the primary by 450 MiB and OOMKilled it (2026-12-16).
+- Secondary and tertiary run the store app **Query Logs (PostgreSQL)** (installed by Loop task `blocking-sync`, configured by `password-sync`) with `maxLogDays=0`. The store app trims by counting old rows and then deleting that many of the lowest `dlid`s, which removes rows inside the window when several instances run it at once, so it does no retention here.
+- All three apps run with `maxQueueSize=50000` (set by Loop task `password-sync`). The queue is an in-memory channel of queries not yet inserted, about 3 KB each, so it is sized to fit inside the instances' 1Gi limit: roughly 150 MiB, or two hours of normal traffic through a Postgres outage. When it is full the app drops log rows; DNS answers are unaffected. At the earlier 1,000,000 a 7 s flood of about 150k queries from the Flint grew the primary by 450 MiB and OOMKilled it (2026-12-16).
 - Backups: no Postgres backup holds the rows of `dns_logs`. It is UNLOGGED, so it is not in the WAL archive or the base backups, and since 2026-12-28 the nightly `postgresql-backup` dump keeps its definition but not its rows. `netsec.technitium` in ClickHouse is the record.
 - Size: 1 day is about 250-360k rows. At 90 days (31.9M rows, 2026-12-26) the table took 18 GB on disk, 13 GB of it in ten indexes, and its nightly dump was 6.7 GB. The files did not shrink after the cut: Postgres reuses the freed space inside the table, and only `VACUUM FULL`, which locks the table, would return it to the volume.
 
@@ -430,11 +430,11 @@ Technitium's **Split Horizon AddressTranslation** app post-processes DNS respons
   - **Trade-off**: `viktorbarzin.me` resolution via OPNsense depends on in-cluster Technitium (3 replicas). During a full cluster outage the zone SERVFAILs LAN-wide — acceptable, the services behind it are down anyway; node bootstrap images pull via the IP-addressed `10.0.20.10` mirrors, so cold-start self-unwinds.
   - **Residual nondeterminism**: nodes keep `94.140.14.14` as a secondary resolver (netplan/qm `--nameserver`). If systemd-resolved fails over to it during an OPNsense DNS blip, `.me` answers are public again until it switches back — a rare, self-healing window, accepted.
 
-Config is synced to all 3 Technitium instances by CronJob `technitium-split-horizon-sync` (every 6h).
+Config is synced to all 3 Technitium instances by Loop task `split-horizon-sync` (every 6h).
 
 ### Internal view of viktorbarzin.me
 
-The internal `viktorbarzin.me` zone on Technitium is the **Internal view** (`GLOSSARY.md`). It is derived from the public Cloudflare zone, the **Public view**, by one writer: the CronJob `internal-view-sync` (`stacks/technitium/modules/technitium/internal_view.tf`, [ADR-0047](../adr/0047-internal-view-is-derived-from-public-view.md)). Each run, octoDNS reads the Public view with a read-only token, the processor `files/internal-view/internal_view.py` maps the addresses, and octoDNS writes the difference to the primary over RFC 2136 with the TSIG key `internal-view`. It deletes every record the Public view does not explain, so hand edits are reverted.
+The internal `viktorbarzin.me` zone on Technitium is the **Internal view** (`GLOSSARY.md`). It is derived from the public Cloudflare zone, the **Public view**, by one writer: the Loop task `internal-view-sync` (`stacks/technitium/modules/technitium/internal_view.tf`, [ADR-0047](../adr/0047-internal-view-is-derived-from-public-view.md)). Each run, octoDNS reads the Public view with a read-only token, the processor `files/internal-view/internal_view.py` maps the addresses, and octoDNS writes the difference to the primary over RFC 2136 with the TSIG key `internal-view`. It deletes every record the Public view does not explain, so hand edits are reverted.
 
 | Public record | Internal answer |
 |---|---|
@@ -450,7 +450,7 @@ Consequences:
 - **Superset rule kept.** The mail-auth records (SPF, MX, `_dmarc`, DKIM) are copied, so the mailserver sees the same policy as the internet. Before 2026-06-10 the zone lacked them, and rspamd quarantined inbound `@viktorbarzin.me` mail.
 - **Unknown names** resolve to Traefik on both views, through the wildcard, and get its 404.
 - **Private names** belong in `viktorbarzin.lan`.
-- **Timing**: hourly at :20, and `scripts/tg` starts a run after an apply that changed a Cloudflare record or Worker route, or the job itself (`scripts/tg-after-apply` reads the apply's output; an apply that changed no record starts nothing). That run waits 120 s before it reads, and an apply within those 120 s starts no second run, so a CI run that applies many stacks starts a few runs. A run that fails, for example on `connection refused` while the single primary pod restarts or moves during a node reboot, retries every 30s for up to 15 min before the Job fails. octoDNS refuses a plan that changes more than 30% of the zone; that refusal is not retried. Operations: `docs/runbooks/internal-view-sync.md`.
+- **Timing**: hourly at :20, and `scripts/tg` asks for a run after an apply that changed a Cloudflare record or Worker route, or the task's own resources (`scripts/tg-after-apply` reads the apply's output and touches `/tmp/internal-view-sync.requested` in the Loop container; an apply that changed no record asks nothing). Loop task `internal-view-sync-requested` starts the run once no apply has asked for 120 s, so a CI run that applies many stacks starts one run. A run that fails, for example on `connection refused` while the primary's DNS server restarts, retries every 30s for up to 15 min before it fails. octoDNS refuses a plan that changes more than 30% of the zone; that refusal is not retried. Operations: `docs/runbooks/internal-view-sync.md`.
 
 ## NodeLocal DNSCache## NodeLocal DNSCache
 
@@ -660,15 +660,23 @@ The Device registry (the wifi app, `stacks/wifi`, ADR-0059) holds one name per *
 - **Latency.** A rename or a move reaches DNS within minutes, and resolvers that cached the old answer follow within the 300 s TTL (`outcome.name-follows-in-1h`). The registry starts a run 30 s after a change to a name, a MAC, a sighting or a reservation (wifi `inventory.import-on-change`, contracts/consumers.md "phpIPAM import trigger"): it copies the CronJob's job template into a Job `phpipam-import-registry-<suffix>` through the Role `phpipam-import-trigger` (`stacks/phpipam`), and waits while another run is going. The script's MySQL lock (`RUN_LOCK`) keeps two runs from writing at once. The CronJob's own daily run covers the sources the registry does not see. A failing trigger raises `DeviceRegistryPhpipamTriggerFailing`.
 - **Valchedrym and Mladost 3** follow in phase 2, when their routers report to the registry; until then their names come from their routers' leases with the site suffixes.
 
-## Automation CronJobs
+## Automation: the technitium Loop and CronJobs
+
+The technitium namespace's periodic tasks are one **Loop** (ADR-0069, `docs/agents/loops.md`): supercronic in the `loop` container of the primary's pod (`stacks/technitium/modules/technitium/loop.tf`, image job-runtime). Each task reaches all three instances over their web Services. `LoopTaskFailing` and `LoopDown` watch it. Run a task now: `kubectl -n technitium exec deploy/technitium -c loop -- sh -c 'LOOP_TASK=<task> sh /scripts/run.sh'`; its past output: `kubectl -n technitium logs deploy/technitium -c loop | grep 'LOOP_TASK=<task> '`.
+
+| Loop task | Schedule | Purpose |
+|---------|----------|---------|
+| `internal-view-sync` | `20 * * * *` | Internal view of viktorbarzin.me from the Public view (see "Internal view of viktorbarzin.me") |
+| `internal-view-sync-requested` | every minute | Runs internal-view-sync 120 s after the last `scripts/tg` apply that asked for it |
+| `password-sync` | `0 */6 * * *` | Vault-rotated PG password → Technitium config, configure PG logging on all three instances; keeps `dns_logs` UNLOGGED |
+| `password-sync-on-rotation` | every minute | Runs password-sync when the mounted `technitium-db-creds` password differs from the one last pushed (the Tuesday rotation, and once at pod start) |
+| `blocking-sync` | `20 */6 * * *` | Copy the primary's block lists, Advanced Blocking and Drop Requests configs to the replicas; install the replicas' query-log app |
+| `dns-anomaly-monitor` | `25 * * * *` | Last-hour dashboard stats summed over all three instances → Pushgateway |
+| `split-horizon-sync` | `15 */6 * * *` | Split Horizon + DNS Rebinding Protection on all 3 instances |
+| `dns-optimization` | `30 */6 * * *` | Min cache TTL 60s, emrsn.org stub zone |
 
 | CronJob | Schedule | Namespace | Purpose |
 |---------|----------|-----------|---------|
-| `technitium-password-sync` | `0 */6 * * *` | technitium | Vault-rotated PG password → Technitium config, configure PG logging on all three instances |
-| `technitium-blocking-sync` | `20 */6 * * *` | technitium | Copy the primary's block lists, Advanced Blocking and Drop Requests configs to the replicas; install the replicas' query-log app |
-| `dns-anomaly-monitor` | `25 * * * *` | technitium | Last-hour dashboard stats summed over all three instances → Pushgateway |
-| `technitium-split-horizon-sync` | `15 */6 * * *` | technitium | Split Horizon + DNS Rebinding Protection on all 3 instances |
-| `technitium-dns-optimization` | `30 */6 * * *` | technitium | Min cache TTL 60s, emrsn.org stub zone |
 | `phpipam-import` | `41 4 * * *`, and on Device registry change | phpipam | Address inventory (ADR-0032): every source → phpIPAM; Device registry names, site lease names and hand-row names → Technitium A + PTR; other Sofia home LAN row names → PTR only. Also keeps each subnet's `custom_registry_kind` and the read-only API app `wifi` that the Device registry reads the networks with (`docs/architecture/networking.md`, phpIPAM). Alerts: `CronJobFailingRepeatedly` for failing runs, `PhpipamImportStale` after 90 min without a run starting |
 
 ### Password Rotation Flow
@@ -678,9 +686,12 @@ Vault's database engine rotates the Technitium **PostgreSQL** password every 7 d
 
 ```
 Vault DB engine rotates password
-  → ExternalSecret (refreshInterval=15m) pulls from static-creds/pg-technitium
-  → K8s Secret technitium-db-creds updated
-  → CronJob technitium-password-sync (every 6h):
+  → db-rotation-watcher force-syncs the ExternalSecret within seconds
+    (else its refreshInterval=15m poll) from static-creds/pg-technitium
+  → K8s Secret technitium-db-creds updated; the kubelet updates the file
+    mounted in the loop container within about a minute
+  → Loop task password-sync-on-rotation (every minute) sees a new password and
+    runs password-sync (also every 6h on its own):
     1. Logs into Technitium API
     2. Uninstalls MySQL + SQLite query-log plugins (migrated to PG)
     3. Checks PG plugin is loaded (warns if missing)
@@ -724,9 +735,9 @@ password produced the same-looking auth-path failure.
 | Technitium DNS pod availability | — | `TechnitiumDNSDown` |
 | blackbox SOA probe, job `technitium-soa` (each instance x `viktorbarzin.me`, `viktorbarzin.lan`) | — | `TechnitiumReplicaSerialBehind` (a replica's serial differs from the primary's for 10 min), `TechnitiumSOAProbeFailed` |
 | external-dns metrics (`app_kubernetes_io_instance` = `external-dns`) | — | `ExternalDNSLan*` |
-| `internal-view-sync` CronJob (Pushgateway) | — | `InternalViewSyncStale`, `InternalViewSyncRefused` |
-| `dns-anomaly-monitor` CronJob (Pushgateway) | Grafana Network Traffic | `DNSQueryRateDropped`, `DNSHighErrorRate`, `DNSAnomalyMonitorDown`, `DNSAnomalyMonitorStale` |
-| `technitium-blocking-sync` CronJob (Pushgateway) | — | `TechnitiumBlockingSyncFailed`, `TechnitiumBlockingSyncStale` |
+| `internal-view-sync` Loop task (Pushgateway) | — | `InternalViewSyncStale`, `InternalViewSyncRefused` |
+| `dns-anomaly-monitor` Loop task (Pushgateway) | Grafana Network Traffic | `DNSQueryRateDropped`, `DNSHighErrorRate`, `DNSAnomalyMonitorDown`, `DNSAnomalyMonitorStale` |
+| `blocking-sync` Loop task (Pushgateway) | — | `TechnitiumBlockingSyncFailed`, `TechnitiumBlockingSyncStale` |
 | `dns-digest` CronJob (monitoring ns, daily 08:00 London) | Slack #alerts, only when there is something to report | `DNSDigestStale`, `DNSDigestBlind` |
 | Uptime Kuma | External monitors for all proxied domains | ExternalAccessDivergence (15min) |
 
@@ -815,8 +826,8 @@ restored internal answers at the zone level.)
 K8s-side Split Horizon is still configured and applies when `*.viktorbarzin.me` queries DO reach Technitium (e.g., from pods that query via CoreDNS → Technitium forwarding for `.viktorbarzin.me` via OPNsense). Verify Technitium split-horizon app:
 
 1. Verify Split Horizon app is installed on all instances
-2. Check CronJob status: `kubectl get cronjob -n technitium technitium-split-horizon-sync`
-3. Run the job manually: `kubectl create job --from=cronjob/technitium-split-horizon-sync test-sh -n technitium`
+2. Check the last runs: `kubectl -n technitium logs deploy/technitium -c loop | grep 'LOOP_TASK=split-horizon-sync '`
+3. Run it now: `kubectl -n technitium exec deploy/technitium -c loop -- sh -c 'LOOP_TASK=split-horizon-sync sh /scripts/run.sh'`
 4. Test: `dig @10.0.20.201 immich.viktorbarzin.me` — should return 10.0.20.203 for 192.168.1.x source
 
 ### Zone Not Replicating to Secondary/Tertiary
@@ -854,7 +865,7 @@ For external `.viktorbarzin.me` records:
 2. Run `scripts/tg apply` on the service stack — DNS record is auto-created
 3. For non-standard records (MX, TXT), add a `cloudflare_dns_record` resource in `stacks/cloudflared/modules/cloudflared/cloudflare.tf`
 4. For a Valia site (off-infra Cloudflare Pages), add the entry to `local.sites` in `stacks/valia-sites/main.tf` (`docs/runbooks/valia-sites.md`)
-5. Never add a `viktorbarzin.me` record in Technitium: `internal-view-sync` copies the public record to the LAN within an hour, or about 2.5 minutes after the `scripts/tg apply` that changed it. A name whose LAN address must differ is an Override in `stacks/technitium/modules/technitium/internal_view.tf`
+5. Never add a `viktorbarzin.me` record in Technitium: `internal-view-sync` copies the public record to the LAN within an hour, or about 3 minutes after the `scripts/tg apply` that changed it. A name whose LAN address must differ is an Override in `stacks/technitium/modules/technitium/internal_view.tf`
 
 ## Incident History
 

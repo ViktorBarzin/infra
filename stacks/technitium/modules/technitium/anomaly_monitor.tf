@@ -13,44 +13,12 @@
 # pushes dns_anomaly_up=0 when it cannot, so a broken monitor raises an alert
 # instead of reporting a quiet network. The old top-domains "DGA" heuristic is
 # gone; the daily dns-digest checks every name against a threat feed instead.
+#
+# The Loop task dns-anomaly-monitor (loop.tf) runs this script at :25; it was
+# a CronJob until 2026-12-30.
 
-resource "kubernetes_cron_job_v1" "dns_anomaly_monitor" {
-  metadata {
-    name      = "dns-anomaly-monitor"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  spec {
-    concurrency_policy            = "Replace"
-    failed_jobs_history_limit     = 3
-    successful_jobs_history_limit = 1
-    schedule                      = "25 * * * *"
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 1
-        ttl_seconds_after_finished = 300
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            restart_policy      = "Never"
-            container {
-              name = "dns-anomaly-monitor"
-              # job-runtime (images/job-runtime) has curl and jq baked in.
-              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
-              dynamic "env" {
-                for_each = toset(["TECH_USER", "TECH_PASS"])
-                content {
-                  name = env.value
-                  value_from {
-                    secret_key_ref {
-                      name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                      key  = env.value
-                    }
-                  }
-                }
-              }
-              command = ["/bin/sh", "-c", <<-EOT
+locals {
+  dns_anomaly_monitor_script = <<-EOT
                 set -u
                 INSTANCES="http://technitium-web:5380 http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380"
                 PUSHGW="http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/dns-anomaly-monitor"
@@ -99,31 +67,5 @@ resource "kubernetes_cron_job_v1" "dns_anomaly_monitor" {
                   fi
                 } | curl -sf -X PUT --data-binary @- "$$PUSHGW" >/dev/null || { echo "ERROR: pushgateway push failed"; exit 1; }
                 [ "$$ALL_UP" -eq 1 ] || exit 1
-              EOT
-              ]
-              resources {
-                requests = {
-                  memory = "32Mi"
-                  cpu    = "10m"
-                }
-                limits = {
-                  memory = "64Mi"
-                }
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
+  EOT
 }

@@ -187,7 +187,7 @@ resource "kubernetes_persistent_volume_claim" "primary_config_encrypted" {
       # its old 5Gi ceiling, so when /etc/dns/logs/ filled there was no headroom
       # left and the primary crashlooped for 27.6h. Headroom is a backstop only —
       # the real guards are the corrected pg-technitium ExternalSecret above and
-      # maxLogFileDays in the password-sync CronJob.
+      # maxLogFileDays in the password-sync Loop task.
       "resize.topolvm.io/storage_limit" = "10Gi"
     }
   }
@@ -253,9 +253,27 @@ resource "kubernetes_deployment" "technitium" {
           app          = "technitium"
           "dns-server" = "true"
         }
+        annotations = {
+          # kubectl exec and logs without -c pick the DNS server, not the Loop.
+          "kubectl.kubernetes.io/default-container" = "technitium"
+        }
       }
       spec {
         priority_class_name = var.restart_group.class
+        # The Loop (loop.tf): loop-install puts supercronic and the crontab in
+        # /loop; the "loop" container runs the namespace's periodic tasks.
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
+        }
         affinity {
           # Spread DNS pods across nodes for HA
           pod_anti_affinity {
@@ -325,6 +343,96 @@ resource "kubernetes_deployment" "technitium" {
           volume_mount {
             mount_path = "/etc/tls/"
             name       = "tls-cert"
+          }
+        }
+        container {
+          name    = module.loop.container_name
+          image   = local.loop_image
+          command = module.loop.command
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          env {
+            name  = "CONFIG"
+            value = "/app/config.yaml"
+          }
+          env {
+            name  = "PYTHONPATH"
+            value = "/app"
+          }
+          env {
+            name  = "PYTHONUNBUFFERED"
+            value = "1"
+          }
+          env {
+            name  = "DOIT"
+            value = "1"
+          }
+          env {
+            name  = "PUSHGATEWAY"
+            value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
+          }
+          # Two tasks can overlap (internal-view-sync and blocking-sync both
+          # start at :20 every 6 hours): the request and limit are those two
+          # CronJobs' summed, plus 16Mi for supercronic.
+          resources {
+            requests = {
+              cpu    = "50m"
+              memory = "176Mi"
+            }
+            limits = {
+              memory = "400Mi"
+            }
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "loop-scripts"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "internal-view"
+            mount_path = "/app"
+            read_only  = true
+          }
+          dynamic "volume_mount" {
+            for_each = local.loop_secrets
+            content {
+              name       = "secret-${volume_mount.key}"
+              mount_path = "/secrets/${volume_mount.key}"
+              read_only  = true
+            }
+          }
+        }
+        volume {
+          name = module.loop.volume
+          empty_dir {}
+        }
+        volume {
+          name = "loop-scripts"
+          config_map {
+            name = kubernetes_config_map.technitium_loop.metadata[0].name
+          }
+        }
+        volume {
+          name = "internal-view"
+          config_map {
+            name = kubernetes_config_map.internal_view.metadata[0].name
+          }
+        }
+        dynamic "volume" {
+          for_each = local.loop_secrets
+          content {
+            name = "secret-${volume.key}"
+            secret {
+              secret_name = volume.value
+              optional    = true
+            }
           }
         }
         volume {
@@ -600,7 +708,7 @@ resource "kubernetes_manifest" "pg_root" {
 
 # ExternalSecret for the Technitium PostgreSQL query-log password (Vault
 # auto-rotation, weekly on Tuesday). MUST track the `pg-technitium` static role: the only
-# consumer is the technitium-password-sync CronJob below, which injects this
+# consumer is the password-sync Loop task (loop.tf), which injects this
 # value into the "Query Logs (Postgres)" app's connectionString. It previously
 # read `static-creds/mysql-technitium` (a leftover from when query logging went
 # to MySQL) — the MySQL role's password can never authenticate to Postgres, so
@@ -609,6 +717,12 @@ resource "kubernetes_manifest" "pg_root" {
 # startup (LogManager runs before :53 binds). 27.6h DNS-primary outage on
 # 2026-08-04. The MySQL/SQLite query-log plugins are deliberately uninstalled,
 # so nothing needs the mysql-technitium credential here.
+#
+# After the Tuesday rotation the db-rotation-watcher (stacks/vault) force-syncs
+# this ExternalSecret within seconds; the kubelet updates the file mounted in
+# the loop container within about a minute, and password-sync-on-rotation
+# pushes it to every instance on its next minute. Rotation used to leave query
+# logging failing 28P01 for up to 232 minutes a week.
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
     force_conflicts = true
@@ -619,13 +733,6 @@ resource "kubernetes_manifest" "external_secret" {
     metadata = {
       name      = "technitium-db-creds"
       namespace = kubernetes_namespace.technitium.metadata[0].name
-      # The Tuesday db-rotation-watcher (stacks/vault) runs this CronJob as soon
-      # as the Secret holds the new password, instead of waiting up to 6h for
-      # its own schedule. Rotation used to leave query logging failing 28P01
-      # for up to 232 minutes a week.
-      annotations = {
-        "rotation.viktorbarzin.me/after-sync-cronjobs" = "technitium-password-sync"
-      }
     }
     spec = {
       refreshInterval = "15m"
@@ -748,103 +855,15 @@ resource "kubernetes_config_map" "grafana_technitium_dashboard" {
   }
 }
 
-# Lets the db-rotation-watcher (vault namespace) start technitium-password-sync
-# right after a pg-technitium rotation. `create jobs` cannot be narrowed by
-# name; reading the CronJob is limited to this one.
-resource "kubernetes_role" "db_rotation_watcher" {
-  metadata {
-    name      = "db-rotation-watcher"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  rule {
-    api_groups     = ["batch"]
-    resources      = ["cronjobs"]
-    resource_names = ["technitium-password-sync"]
-    verbs          = ["get"]
-  }
-  rule {
-    api_groups = ["batch"]
-    resources  = ["jobs"]
-    verbs      = ["create"]
-  }
-}
-
-resource "kubernetes_role_binding" "db_rotation_watcher" {
-  metadata {
-    name      = "db-rotation-watcher"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "Role"
-    name      = kubernetes_role.db_rotation_watcher.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = "db-rotation-watcher"
-    namespace = "vault"
-  }
-}
-
-# CronJob to sync the Vault-rotated Postgres password into Technitium's app
-# config. Runs every 6h, and on Tuesday right after rotation via the
-# db-rotation-watcher (annotation on technitium-db-creds above).
-resource "kubernetes_cron_job_v1" "technitium_password_sync" {
-  metadata {
-    name      = "technitium-password-sync"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  spec {
-    schedule                      = "0 */6 * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            container {
-              name  = "sync"
-              image = "curlimages/curl:8.24.0"
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "32Mi"
-                }
-                limits = {
-                  memory = "32Mi"
-                }
-              }
-              env {
-                name = "DB_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "technitium-db-creds"
-                    key  = "db_password"
-                  }
-                }
-              }
-              env {
-                name = "TECH_USER"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_USER"
-                  }
-                }
-              }
-              env {
-                name = "TECH_PASS"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_PASS"
-                  }
-                }
-              }
-              command = ["/bin/sh", "-c", <<-EOT
+# The scripts of the Loop tasks password-sync, split-horizon-sync and
+# dns-optimization (loop.tf runs them in the primary's pod). They were
+# CronJobs until 2026-12-30.
+#
+# password-sync puts the Vault-rotated Postgres password into Technitium's app
+# config, every 6h and within about a minute of each Tuesday rotation (task
+# password-sync-on-rotation, which watches the mounted technitium-db-creds).
+locals {
+  password_sync_script = <<-EOT
                 set -e
                 TOKEN=$$(curl -sf "http://technitium-web:5380/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
                 if [ -z "$$TOKEN" ]; then echo "Login failed"; exit 1; fi
@@ -898,7 +917,7 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
 
                 # Secondary and tertiary log to the same dns_logs table (since
                 # 2026-11-04) through the store app "Query Logs (PostgreSQL)",
-                # which technitium-blocking-sync installs. The primary runs an
+                # which the blocking-sync task installs. The primary runs an
                 # older side-loaded build named "Query Logs (Postgres)". Retention
                 # stays with the primary (maxLogDays=0 here): the store app trims
                 # by counting old rows and then deleting that many of the lowest
@@ -916,7 +935,7 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                       echo "WARNING: could not configure PG logging on $$INST"
                     fi
                   else
-                    echo "Query Logs (PostgreSQL) not installed on $$INST yet; technitium-blocking-sync installs it"
+                    echo "Query Logs (PostgreSQL) not installed on $$INST yet; the blocking-sync task installs it"
                   fi
                 done
 
@@ -966,41 +985,19 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                   echo "$$R_APPS" | grep -q 'Query Logs (Sqlite)' && curl -sf -X POST "$$INST/api/apps/uninstall?token=$$R_TOKEN&name=Query%20Logs%20(Sqlite)" && echo "SQLite uninstalled on $$INST"
                 done
                 echo "Password sync complete"
-              EOT
-              ]
-            }
-            # dns_logs is UNLOGGED (2026-12-27,
-            # docs/plans/2026-12-27-postgres-wal-reduction.md): it writes no
-            # WAL, so it is not in the WAL archive, the base backups or the
-            # replicas, and a crash or failover empties it. ClickHouse
-            # netsec.technitium is the query log of record; a failover loses at
-            # most the 15 minutes not yet copied. Its id sequence is detached and
-            # stays logged, so dlid keeps rising after a failover and the
-            # copy's dlid cursor never goes back. The app creates the table
-            # logged on a new or restored database; this sets it back within
-            # 6 hours. An unlogged table is left alone.
-            container {
-              name  = "dns-logs-unlogged"
-              image = "postgres:19.0-alpine"
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "32Mi"
-                }
-                limits = {
-                  memory = "64Mi"
-                }
-              }
-              env {
-                name = "PGPASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "technitium-db-creds"
-                    key  = "db_password"
-                  }
-                }
-              }
-              command = ["sh", "-c", <<-EOT
+  EOT
+
+  # dns_logs is UNLOGGED (2026-12-27,
+  # docs/plans/2026-12-27-postgres-wal-reduction.md): it writes no
+  # WAL, so it is not in the WAL archive, the base backups or the
+  # replicas, and a crash or failover empties it. ClickHouse
+  # netsec.technitium is the query log of record; a failover loses at
+  # most the 15 minutes not yet copied. Its id sequence is detached and
+  # stays logged, so dlid keeps rising after a failover and the
+  # copy's dlid cursor never goes back. The app creates the table
+  # logged on a new or restored database; this sets it back within
+  # 6 hours. An unlogged table is left alone.
+  dns_logs_unlogged_script = <<-EOT
                 set -eu
                 q() { psql -h ${var.postgresql_host} -U technitium -d technitium -v ON_ERROR_STOP=1 -Atc "$$1"; }
                 p=$$(q "SELECT relpersistence FROM pg_class WHERE oid = to_regclass('public.dns_logs')")
@@ -1011,69 +1008,14 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 else
                   echo "dns_logs persistence: $${p:-missing}"
                 fi
-              EOT
-              ]
-            }
-            restart_policy = "OnFailure"
-          }
-        }
-      }
-    }
-  }
-}
+  EOT
 
-# CronJob to configure Split Horizon AddressTranslation on all Technitium instances.
-# Translates 176.12.22.76 (public IP) → 10.0.20.203 (Traefik LB) in DNS responses
-# for 192.168.1.x clients, fixing hairpin NAT on the TP-Link router.
-# Also configures DNS Rebinding Protection to allow viktorbarzin.me to return private IPs
-# (otherwise the translated 10.0.20.203 gets stripped as a rebinding attack).
-resource "kubernetes_cron_job_v1" "technitium_split_horizon_sync" {
-  metadata {
-    name      = "technitium-split-horizon-sync"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  spec {
-    schedule                      = "15 */6 * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            container {
-              name  = "sync"
-              image = "curlimages/curl:8.24.0"
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "32Mi"
-                }
-                limits = {
-                  memory = "32Mi"
-                }
-              }
-              env {
-                name = "TECH_USER"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_USER"
-                  }
-                }
-              }
-              env {
-                name = "TECH_PASS"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_PASS"
-                  }
-                }
-              }
-              command = ["/bin/sh", "-c", <<-EOT
+  # split-horizon-sync configures Split Horizon AddressTranslation on all Technitium instances.
+  # Translates 176.12.22.76 (public IP) → 10.0.20.203 (Traefik LB) in DNS responses
+  # for 192.168.1.x clients, fixing hairpin NAT on the TP-Link router.
+  # Also configures DNS Rebinding Protection to allow viktorbarzin.me to return private IPs
+  # (otherwise the translated 10.0.20.203 gets stripped as a rebinding attack).
+  split_horizon_sync_script = <<-EOT
                 set -e
                 SPLIT_CONFIG='{"networks":{},"enableAddressTranslation":true,"domainGroupMap":{},"networkGroupMap":{"192.168.1.0/24":"sofia-lan"},"groups":[{"name":"sofia-lan","enabled":true,"translateReverseLookups":false,"externalToInternalTranslation":{"176.12.22.76":"10.0.20.203"}}]}'
                 REBINDING_CONFIG='{"enableProtection":true,"bypassNetworks":[],"privateNetworks":["10.0.0.0/8","127.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","fc00::/7","fe80::/10"],"privateDomains":["home.arpa","viktorbarzin.me"]}'
@@ -1095,67 +1037,12 @@ resource "kubernetes_cron_job_v1" "technitium_split_horizon_sync" {
                   echo "Done with $$INST"
                 done
                 echo "Split Horizon sync complete"
-              EOT
-              ]
-            }
-            restart_policy = "OnFailure"
-          }
-        }
-      }
-    }
-  }
-}
+  EOT
 
-# CronJob to apply DNS performance optimizations:
-# 1. Set minimum cache TTL to 60s (avoids frequent re-queries for short-TTL domains like headscale's 18s)
-# 2. Create emrsn.org stub zone → NXDOMAIN (avoids forwarding 27K+ daily corporate domain queries to Cloudflare)
-resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
-  metadata {
-    name      = "technitium-dns-optimization"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  spec {
-    schedule                      = "30 */6 * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            container {
-              name  = "sync"
-              image = "curlimages/curl:8.24.0"
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "32Mi"
-                }
-                limits = {
-                  memory = "32Mi"
-                }
-              }
-              env {
-                name = "TECH_USER"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_USER"
-                  }
-                }
-              }
-              env {
-                name = "TECH_PASS"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_PASS"
-                  }
-                }
-              }
-              command = ["/bin/sh", "-c", <<-EOT
+  # dns-optimization applies DNS performance optimizations:
+  # 1. Set minimum cache TTL to 60s (avoids frequent re-queries for short-TTL domains like headscale's 18s)
+  # 2. Create emrsn.org stub zone → NXDOMAIN (avoids forwarding 27K+ daily corporate domain queries to Cloudflare)
+  dns_optimization_script = <<-EOT
                 set -e
                 TOKEN=$$(curl -sf "http://technitium-web:5380/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
                 if [ -z "$$TOKEN" ]; then echo "Login failed"; exit 1; fi
@@ -1171,13 +1058,5 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
                 echo "emrsn.org stub zone configured"
 
                 echo "DNS optimization sync complete"
-              EOT
-              ]
-            }
-            restart_policy = "OnFailure"
-          }
-        }
-      }
-    }
-  }
+  EOT
 }

@@ -8,10 +8,11 @@
 # blocked on the primary and answered by both replicas).
 #
 # The primary stays the place to change blocking (web UI or API). Every 6 hours
-# this job copies its built-in blocking settings and the Advanced Blocking and
-# Drop Requests app configs to both replicas, installing any of those apps that
-# a replica is missing, and installs "Query Logs (PostgreSQL)" on the replicas
-# for technitium-password-sync to configure. Only the blocking keys are sent to
+# the Loop task blocking-sync (loop.tf; a CronJob until 2026-12-30) copies its
+# built-in blocking settings and the Advanced Blocking and Drop Requests app
+# configs to both replicas, installing any of those apps that a replica is
+# missing, and installs "Query Logs (PostgreSQL)" on the replicas
+# for the password-sync task to configure. Only the blocking keys are sent to
 # settings/set; the replicas' other settings (forwarders, recursion) are left
 # alone. App configs are copied as raw text because the Drop Requests config
 # carries // comments, which a JSON parser rejects.
@@ -20,7 +21,7 @@
 # TechnitiumBlockingSyncFailed / Stale (monitoring stack).
 
 # The Technitium admin login, from Vault (secret/platform technitium_username
-# and technitium_password). Every CronJob here and the replicas'
+# and technitium_password). The Loop tasks (loop.tf) and the replicas'
 # DNS_SERVER_ADMIN_PASSWORD read it.
 resource "kubernetes_manifest" "technitium_api" {
   field_manager {
@@ -51,42 +52,8 @@ resource "kubernetes_manifest" "technitium_api" {
   }
 }
 
-resource "kubernetes_cron_job_v1" "technitium_blocking_sync" {
-  metadata {
-    name      = "technitium-blocking-sync"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  spec {
-    schedule                      = "20 */6 * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    concurrency_policy            = "Forbid"
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit = 2
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            restart_policy      = "OnFailure"
-            container {
-              name = "blocking-sync"
-              # job-runtime has curl and jq baked in.
-              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
-              dynamic "env" {
-                for_each = toset(["TECH_USER", "TECH_PASS"])
-                content {
-                  name = env.value
-                  value_from {
-                    secret_key_ref {
-                      name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                      key  = env.value
-                    }
-                  }
-                }
-              }
-              command = ["/bin/sh", "-c", <<-EOT
+locals {
+  blocking_sync_script = <<-EOT
                 set -u
                 PRIMARY="http://technitium-web:5380"
                 REPLICAS="http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380"
@@ -173,31 +140,5 @@ resource "kubernetes_cron_job_v1" "technitium_blocking_sync" {
 
                 push
                 exit $$STATUS
-              EOT
-              ]
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "32Mi"
-                }
-                limits = {
-                  memory = "128Mi"
-                }
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
+  EOT
 }
