@@ -89,7 +89,7 @@ locals {
         GRAFANA_HA_WEBHOOK_PASSWORD = { key = "platform", property = "grafana_ha_webhook_password" }
       }
     }
-    # GitGuardian personal access token of the gitguardian CronJob
+    # GitGuardian personal access token of the gitguardian Loop task
     # (gitguardian.tf): incidents:read and incidents:write.
     gitguardian = {
       name = "gitguardian"

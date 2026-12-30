@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the pure helpers and the prune step of
 # stacks/immich/files/restore-test.sh (the Immich Postgres restore test):
-# which base and marker it restores, and that prune keeps the tested base and
+# which base and marker it restores (the newest base finished before the
+# marker), and that prune keeps the tested base and
 # the one before it, deletes nothing when it cannot find where the WAL to
 # keep starts, and never touches WAL newer than the oldest kept base.
 set -uo pipefail
@@ -22,6 +23,11 @@ mkbase "$B/20261231T130000Z.partial"
 mkdir -p "$B/20261231T130001Z"; echo x >"$B/20261231T130001Z/base.tar.gz"
 check "complete_bases: whole bases only, oldest first" \
   '[ "$(complete_bases "$B" | tr "\n" " ")" = "20261210T130000Z 20261217T130000Z 20261224T130000Z " ]'
+
+touch -d @1000 "$B/20261210T130000Z/meta"; touch -d @2000 "$B/20261217T130000Z/meta"; touch -d @3000 "$B/20261224T130000Z/meta"
+check "newest_base_before: the newest base finished before the marker" '[ "$(newest_base_before "$B" 2500)" = 20261217T130000Z ]'
+check "newest_base_before: the newest base when all finished before" '[ "$(newest_base_before "$B" 9999)" = 20261224T130000Z ]'
+check "newest_base_before: none before fails" '! newest_base_before "$B" 1000 >/dev/null'
 
 touch "$W/000000010000001000000030.zst"
 rows='9|300|10|000000010000001000000031

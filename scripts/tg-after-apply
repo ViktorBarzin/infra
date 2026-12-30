@@ -12,11 +12,18 @@ A sync job runs only when the apply changed something the job copies:
   uptime-kuma/external-monitor-sync  an Ingress, or the job's own resources
   uptime-kuma/internal-monitor-sync  a Service, or the job's own resources
 
-Each CronJob keeps a slow schedule as the safety net for what no apply
-changes (Helm-made Ingresses, a restored database).
+Each job keeps a slow schedule as the safety net for what no apply changes
+(Helm-made Ingresses, a restored database).
 
-Debounce: a run starts with an init container that sleeps
-TG_AFTER_APPLY_DEBOUNCE seconds (default 120) before the job reads anything.
+internal-view-sync is a task of the technitium Loop (ADR-0069,
+stacks/technitium/modules/technitium/loop.tf). For it this script only touches
+/tmp/internal-view-sync.requested in the Loop container; the Loop task
+internal-view-sync-requested starts the run once no apply has touched the file
+for 120 s, so repeated requests become one run.
+
+The uptime-kuma jobs are CronJobs. Debounce: a run starts with an init
+container that sleeps TG_AFTER_APPLY_DEBOUNCE seconds (default 120) before the
+job reads anything.
 A run created less than that long ago has therefore not read the cluster yet
 and will see this apply's changes, so no second run is started. A CI run that
 applies 100 stacks after a module change starts a few runs, not 100, and two
@@ -42,12 +49,13 @@ import sys
 import time
 from datetime import datetime, timezone
 
-# (namespace, cronjob, resource types whose change it copies, own resource-name prefix)
+# (namespace, job, resource types whose change it copies, own resource-name
+# prefix, the Deployment whose Loop runs the job or None for a CronJob)
 RULES = [
     ("technitium", "internal-view-sync",
-     {"cloudflare_dns_record", "cloudflare_record", "cloudflare_workers_route"}, "internal_view"),
-    ("uptime-kuma", "external-monitor-sync", {"kubernetes_ingress_v1", "kubernetes_ingress"}, "external_monitor"),
-    ("uptime-kuma", "internal-monitor-sync", {"kubernetes_service_v1", "kubernetes_service"}, "internal_monitor"),
+     {"cloudflare_dns_record", "cloudflare_record", "cloudflare_workers_route"}, "internal_view", "technitium"),
+    ("uptime-kuma", "external-monitor-sync", {"kubernetes_ingress_v1", "kubernetes_ingress"}, "external_monitor", None),
+    ("uptime-kuma", "internal-monitor-sync", {"kubernetes_service_v1", "kubernetes_service"}, "internal_monitor", None),
 ]
 
 LABEL = "tg.viktorbarzin.me/after-apply"
@@ -70,12 +78,12 @@ def changed_resources(lines: list[str]) -> list[tuple[str, str]]:
     return out
 
 
-def triggered(lines: list[str]) -> list[tuple[str, str]]:
-    """(namespace, cronjob) to run, in RULES order, each once."""
+def triggered(lines: list[str]) -> list[tuple[str, str, str | None]]:
+    """(namespace, job, Loop Deployment or None) to run, in RULES order, each once."""
     changed = changed_resources(lines)
     return [
-        (ns, cronjob)
-        for ns, cronjob, types, prefix in RULES
+        (ns, job, loop)
+        for ns, job, types, prefix, loop in RULES
         if any(t in types or n.startswith(prefix) for t, n in changed)
     ]
 
@@ -96,6 +104,14 @@ def newest_run_age(ns: str, cronjob: str) -> float | None:
     if not stamps:
         return None
     return time.time() - max(stamps).timestamp()
+
+
+def request(ns: str, deployment: str, job: str) -> None:
+    """Ask the Loop in deployment's pod for a run of job; the Loop debounces."""
+    kubectl("-n", ns, "exec", f"deploy/{deployment}", "-c", "loop", "--",
+            "touch", f"/tmp/{job}.requested")
+    print(f"[tg] asked {ns}/{deployment}'s Loop for a run of {job}: this apply changed what it copies",
+          file=sys.stderr)
 
 
 def start(ns: str, cronjob: str, debounce: int) -> None:
@@ -138,16 +154,19 @@ def main(argv: list[str]) -> int:
         return 0
     jobs = triggered(lines)
     if list_only:
-        for ns, cronjob in jobs:
-            print(f"{ns}/{cronjob}")
+        for ns, job, _ in jobs:
+            print(f"{ns}/{job}")
         return 0
     debounce = int(os.environ.get("TG_AFTER_APPLY_DEBOUNCE", "120"))
-    for ns, cronjob in jobs:
+    for ns, job, loop in jobs:
         try:
-            start(ns, cronjob, debounce)
+            if loop:
+                request(ns, loop, job)
+            else:
+                start(ns, job, debounce)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError) as exc:
             detail = getattr(exc, "stderr", "") or exc
-            print(f"[tg] WARN: could not start {ns}/{cronjob} ({str(detail).strip()[:200]}); "
+            print(f"[tg] WARN: could not start {ns}/{job} ({str(detail).strip()[:200]}); "
                   "its schedule will catch up", file=sys.stderr)
     return 0
 

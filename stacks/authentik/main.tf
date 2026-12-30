@@ -29,6 +29,7 @@ module "authentik" {
   tls_secret_name   = var.tls_secret_name
   postgresql_host   = var.postgresql_host
   postgres_password = sensitive(module.authentik_postgres_password.value)
+  extra_values      = [local.worker_loop_values]
 }
 
 # Authentik's own in-cluster address for Cloud's App pods (Cloud spec
