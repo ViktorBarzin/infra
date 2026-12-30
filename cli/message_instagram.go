@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -128,13 +127,13 @@ func igThreadSlug(name string) string {
 	return b.String()
 }
 
-var igThreadURL = regexp.MustCompile(`/direct/t/([0-9]+)`)
+var igThreadURL = lazyRegexp(`/direct/t/([0-9]+)`)
 
 // igThreadKeyArg returns the thread id when --to is one (digits, or a
 // /direct/t/<id> URL), so the read opens that thread without the inbox.
 func igThreadKeyArg(to string) string {
 	to = strings.TrimSpace(to)
-	if m := igThreadURL.FindStringSubmatch(to); m != nil {
+	if m := igThreadURL().FindStringSubmatch(to); m != nil {
 		return m[1]
 	}
 	if to != "" && strings.Trim(to, "0123456789") == "" {

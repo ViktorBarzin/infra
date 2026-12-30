@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,7 +68,7 @@ var amazonShops = map[string]dealsShop{
 		Headers: map[string]string{"User-Agent": dealsUserAgent, "Accept-Language": "en-GB", "Cookie": "i18n-prefs=EUR; lc-acbde=en_GB"}},
 }
 
-var asinRe = regexp.MustCompile(`/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:[/?#]|$)`)
+var asinRe = lazyRegexp(`/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:[/?#]|$)`)
 
 // dealsShopFor picks the shop profile and the URL to watch. Amazon URLs are
 // cut to /dp/<ASIN>, so two links to one product are the same watch.
@@ -80,7 +79,7 @@ func dealsShopFor(raw string) (dealsShop, string, error) {
 	}
 	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
 	if shop, ok := amazonShops[host]; ok {
-		m := asinRe.FindStringSubmatch(u.Path + "/")
+		m := asinRe().FindStringSubmatch(u.Path + "/")
 		if m == nil {
 			return dealsShop{}, "", fmt.Errorf("no product number (ASIN) in %s; use the product page link", raw)
 		}
@@ -91,7 +90,7 @@ func dealsShopFor(raw string) (dealsShop, string, error) {
 }
 
 func asinOf(canonical string) string {
-	if m := asinRe.FindStringSubmatch(canonical + "/"); m != nil {
+	if m := asinRe().FindStringSubmatch(canonical + "/"); m != nil {
 		return m[1]
 	}
 	return ""

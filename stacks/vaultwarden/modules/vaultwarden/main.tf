@@ -118,6 +118,18 @@ resource "kubernetes_deployment" "vaultwarden" {
       }
       spec {
         priority_class_name = var.restart_group.class
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
+        }
         container {
           image = "vaultwarden/server:1.38.0"
           name  = "vaultwarden"
@@ -200,6 +212,62 @@ resource "kubernetes_deployment" "vaultwarden" {
             mount_path = "/data"
           }
         }
+        # The backup Loop (bottom of this file). job-runtime has sqlite3 and curl.
+        container {
+          name    = module.loop.container_name
+          image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+          command = module.loop.command
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          # Backup peak working set 2.6Mi, integrity check 4.9Mi (7 days to
+          # 2026-12-30), plus 16Mi for supercronic.
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "64Mi"
+            }
+            limits = {
+              memory = "64Mi"
+            }
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "data"
+            mount_path = "/data"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "backup"
+            mount_path = "/backup"
+          }
+          volume_mount {
+            name       = "backup-script"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+        }
+        volume {
+          name = module.loop.volume
+          empty_dir {}
+        }
+        volume {
+          name = "backup"
+          persistent_volume_claim {
+            claim_name = module.nfs_vaultwarden_backup_host.claim_name
+          }
+        }
+        volume {
+          name = "backup-script"
+          config_map {
+            name = kubernetes_config_map.vaultwarden_backup_script.metadata[0].name
+          }
+        }
         volume {
           name = "data"
           persistent_volume_claim {
@@ -272,7 +340,12 @@ module "ingress" {
 }
 
 # -----------------------------------------------------------------------------
-# Backup — Every 6h SQLite + data files to NFS
+# Backup — a Loop in the vaultwarden pod (ADR-0069, docs/agents/loops.md).
+# Every 6h: sqlite .backup plus data files to NFS, then PRAGMA integrity_check
+# on the fresh copy. It pushes backup_* to job vaultwarden-backup and the
+# integrity result to job vaultwarden-integrity (VaultwardenSQLiteCorrupt).
+# The maintenance window's Twin leaves the Loop out (twin.no-loop), so the NFS
+# volume keeps vaultwarden movable.
 # -----------------------------------------------------------------------------
 
 module "nfs_vaultwarden_backup_host" {
@@ -284,213 +357,67 @@ module "nfs_vaultwarden_backup_host" {
   storage_class_name = "nfs-pve"
 }
 
-resource "kubernetes_cron_job_v1" "vaultwarden-backup" {
+# Read again at each run (no subPath), so a script change needs no restart.
+resource "kubernetes_config_map" "vaultwarden_backup_script" {
   metadata {
-    name      = "vaultwarden-backup"
+    name      = "vaultwarden-backup-script"
     namespace = kubernetes_namespace.vaultwarden.metadata[0].name
   }
-  spec {
-    concurrency_policy            = "Replace"
-    failed_jobs_history_limit     = 5
-    schedule                      = "0 */6 * * *"
-    starting_deadline_seconds     = 10
-    successful_jobs_history_limit = 10
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 3
-        ttl_seconds_after_finished = 10
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            affinity {
-              pod_affinity {
-                required_during_scheduling_ignored_during_execution {
-                  label_selector {
-                    match_labels = {
-                      app = "vaultwarden"
-                    }
-                  }
-                  topology_key = "kubernetes.io/hostname"
-                }
-              }
-            }
-            container {
-              name  = "vaultwarden-backup"
-              image = "docker.io/library/alpine:3.25"
-              command = ["/bin/sh", "-c", <<-EOT
-                set -euxo pipefail
-                apk add --no-cache sqlite
-                _t0=$(date +%s)
-                _rb0=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                _wb0=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
+  data = {
+    "backup.sh" = <<-EOT
+      #!/bin/sh
+      set -euxo pipefail
+      PUSHGW="http://prometheus-prometheus-pushgateway.monitoring.svc.cluster.local:9091"
+      _t0=$(date +%s)
+      _rb0=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
+      _wb0=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
 
-                now=$(date +"%Y_%m_%d_%H_%M")
-                # Pre-flight: verify source DB is healthy before backing up
-                if ! sqlite3 /data/db.sqlite3 "PRAGMA integrity_check;" | grep -q "^ok$"; then
-                  echo "ERROR: source database failed integrity check, skipping backup"
-                  exit 1
-                fi
-                mkdir -p /backup/$now
-                # Safe SQLite backup (handles WAL/locks)
-                sqlite3 /data/db.sqlite3 ".backup /backup/$now/db.sqlite3"
-                # Verify the backup copy is also healthy
-                if ! sqlite3 /backup/$now/db.sqlite3 "PRAGMA integrity_check;" | grep -q "^ok$"; then
-                  echo "ERROR: backup copy failed integrity check, removing"
-                  rm -rf /backup/$now
-                  exit 1
-                fi
-                # Copy RSA keys, attachments, sends, config
-                cp -a /data/rsa_key.pem /data/rsa_key.pub.pem /backup/$now/ 2>/dev/null || true
-                cp -a /data/attachments /backup/$now/ 2>/dev/null || true
-                cp -a /data/sends /backup/$now/ 2>/dev/null || true
-                cp -a /data/config.json /backup/$now/ 2>/dev/null || true
-                # Rotate — 30 day retention
-                find /backup -maxdepth 1 -mindepth 1 -type d -mtime +30 -exec rm -rf {} +
+      now=$(date +"%Y_%m_%d_%H_%M")
+      mkdir -p /backup/$now
+      # Safe SQLite backup (handles WAL/locks)
+      sqlite3 /data/db.sqlite3 ".backup /backup/$now/db.sqlite3"
+      # Integrity check on the fresh copy, not the live database
+      result=$(sqlite3 /backup/$now/db.sqlite3 "PRAGMA integrity_check;" 2>&1) || true
+      if [ "$result" != "ok" ]; then
+        echo "ERROR: backup copy failed integrity check, removing: $result"
+        rm -rf /backup/$now
+        printf 'vaultwarden_sqlite_integrity_ok 0\nvaultwarden_sqlite_integrity_check_timestamp %s\n' "$(date +%s)" |
+          curl -s --data-binary @- "$PUSHGW/metrics/job/vaultwarden-integrity/instance/vaultwarden"
+        exit 1
+      fi
+      printf 'vaultwarden_sqlite_integrity_ok 1\nvaultwarden_sqlite_integrity_check_timestamp %s\n' "$(date +%s)" |
+        curl -s --data-binary @- "$PUSHGW/metrics/job/vaultwarden-integrity/instance/vaultwarden"
+      # Copy RSA keys, attachments, sends, config
+      cp -a /data/rsa_key.pem /data/rsa_key.pub.pem /backup/$now/ 2>/dev/null || true
+      cp -a /data/attachments /backup/$now/ 2>/dev/null || true
+      cp -a /data/sends /backup/$now/ 2>/dev/null || true
+      cp -a /data/config.json /backup/$now/ 2>/dev/null || true
+      # Rotate — 30 day retention
+      find /backup -maxdepth 1 -mindepth 1 -type d -mtime +30 -exec rm -rf {} +
 
-                _dur=$(($(date +%s) - _t0))
-                _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                _wb1=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                echo "=== Backup IO Stats ==="
-                echo "duration: $${_dur}s"
-                echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
-                echo "written: $(( (_wb1 - _wb0) / 1048576 )) MiB"
-                echo "output:  $(du -sh /backup/$$now | awk '{print $$1}')"
+      _dur=$(($(date +%s) - _t0))
+      _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
+      _wb1=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
+      echo "=== Backup IO Stats ==="
+      echo "duration: $${_dur}s"
+      echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
+      echo "written: $(( (_wb1 - _wb0) / 1048576 )) MiB"
+      echo "output:  $(du -sh /backup/$now | awk '{print $1}')"
 
-                _out_bytes=$(du -sb /backup/$now | awk '{print $1}')
-                wget -qO- --post-data "backup_duration_seconds $${_dur}
-                backup_read_bytes $(( _rb1 - _rb0 ))
-                backup_written_bytes $(( _wb1 - _wb0 ))
-                backup_output_bytes $${_out_bytes}
-                backup_last_success_timestamp $(date +%s)
-                " "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/vaultwarden-backup" || true
-              EOT
-              ]
-              volume_mount {
-                name       = "data"
-                mount_path = "/data"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "backup"
-                mount_path = "/backup"
-              }
-            }
-            volume {
-              name = "data"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.vaultwarden_data_encrypted.metadata[0].name
-              }
-            }
-            volume {
-              name = "backup"
-              persistent_volume_claim {
-                claim_name = module.nfs_vaultwarden_backup_host.claim_name
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+      _out_bytes=$(du -sb /backup/$now | awk '{print $1}')
+      printf 'backup_duration_seconds %s\nbackup_read_bytes %s\nbackup_written_bytes %s\nbackup_output_bytes %s\nbackup_last_success_timestamp %s\n' \
+        "$_dur" "$((_rb1 - _rb0))" "$((_wb1 - _wb0))" "$_out_bytes" "$(date +%s)" |
+        curl -s --data-binary @- "$PUSHGW/metrics/job/vaultwarden-backup"
+    EOT
   }
 }
 
-# -----------------------------------------------------------------------------
-# Integrity Check — Hourly SQLite PRAGMA check, pushes metric to Prometheus
-# -----------------------------------------------------------------------------
-
-resource "kubernetes_cron_job_v1" "vaultwarden-integrity-check" {
-  metadata {
-    name      = "vaultwarden-integrity-check"
-    namespace = kubernetes_namespace.vaultwarden.metadata[0].name
-  }
-  spec {
-    concurrency_policy            = "Replace"
-    failed_jobs_history_limit     = 5
-    schedule                      = "30 * * * *"
-    starting_deadline_seconds     = 10
-    successful_jobs_history_limit = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 1
-        ttl_seconds_after_finished = 10
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            affinity {
-              pod_affinity {
-                required_during_scheduling_ignored_during_execution {
-                  label_selector {
-                    match_labels = {
-                      app = "vaultwarden"
-                    }
-                  }
-                  topology_key = "kubernetes.io/hostname"
-                }
-              }
-            }
-            container {
-              name = "integrity-check"
-              # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
-              command = ["/bin/sh", "-c", <<-EOT
-                set -euo pipefail
-                PUSHGW="http://prometheus-prometheus-pushgateway.monitoring.svc.cluster.local:9091"
-                result=$(sqlite3 /data/db.sqlite3 "PRAGMA integrity_check;" 2>&1)
-                if echo "$$result" | grep -q "^ok$$"; then
-                  echo "SQLite integrity check passed"
-                  cat <<METRICS | curl -s --data-binary @- "$$PUSHGW/metrics/job/vaultwarden-integrity/instance/vaultwarden"
-vaultwarden_sqlite_integrity_ok 1
-vaultwarden_sqlite_integrity_check_timestamp $(date +%s)
-METRICS
-                else
-                  echo "ERROR: SQLite integrity check FAILED: $$result"
-                  cat <<METRICS | curl -s --data-binary @- "$$PUSHGW/metrics/job/vaultwarden-integrity/instance/vaultwarden"
-vaultwarden_sqlite_integrity_ok 0
-vaultwarden_sqlite_integrity_check_timestamp $(date +%s)
-METRICS
-                  exit 1
-                fi
-              EOT
-              ]
-              volume_mount {
-                name       = "data"
-                mount_path = "/data"
-                read_only  = true
-              }
-            }
-            volume {
-              name = "data"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.vaultwarden_data_encrypted.metadata[0].name
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
+module "loop" {
+  source = "../../../../modules/kubernetes/loop"
+  tasks = {
+    backup = {
+      schedule = "0 */6 * * *"
+      command  = "sh /scripts/backup.sh"
     }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }

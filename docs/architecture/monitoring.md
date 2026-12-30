@@ -203,7 +203,7 @@ Query examples (Grafana → Loki): `{job="rpi-sofia-journal"}`, `{job="rpi-sofia
 
 **Recovery** — a systemd hardware watchdog (`RuntimeWatchdogSec=14s`, bcm2835 max ~15s) auto-reboots the Pi on a hard hang instead of leaving it dead for hours.
 
-> The cluster side (scrape job, alerts, Loki ingress, dashboard) is Terraform-managed in `stacks/monitoring/`. The **Pi-side** pieces (node_exporter, the textfile collector + timer, promtail and the watchdog config) are configured by hand on the Pi, which resolves through the Sofia Flint (192.168.1.1) and so gets Technitium's internal answer for the Loki ingress — it is not under Terraform; only its complex-network part (camera-net, the socat relays, vermont-netmap) is declared, in `playbooks/rpi-sofia-netmap.yml` — and are backed up off-box at `/home/wizard/rpi-sofia-backup/`. The real reliability fix (reflash/replace the SD card) needs on-site access.
+> The cluster side (scrape job, alerts, Loki ingress, dashboard) is Terraform-managed in `stacks/monitoring/`. The **Pi-side** pieces (node_exporter, the textfile collector + timer, promtail and the watchdog config) are configured by hand on the Pi, which resolves through the Sofia Flint (192.168.1.1) and so gets Technitium's internal answer for the Loki ingress — it is not under Terraform; only its complex-network part (camera-net, the socat relays, vermont-netmap) is declared, in `playbooks/rpi-sofia-netmap.yml`, and the R730's power watchdog (`powercheck.timer`) in `playbooks/rpi-sofia-watchdog.yml` — and are backed up off-box at `/home/wizard/rpi-sofia-backup/`. The real reliability fix (reflash/replace the SD card) needs on-site access.
 
 ### External host: pve (Proxmox hypervisor, 192.168.1.127)
 
@@ -939,12 +939,12 @@ to settle it with one query.
 - **MySQLBackupStale**: >36h since last backup
 - **EtcdBackupStale**: >8d since last backup
 - **VaultBackupStale**: >8d since last backup
-- **VaultwardenBackupStale**: >8d since last backup
+- **VaultwardenBackupStale**: >24h since the backup task of the vaultwarden Loop last pushed `backup_last_success_timestamp{job="vaultwarden-backup"}` (runs every 6h); **VaultwardenBackupNeverSucceeded** fires if that series has been absent for 24h
 - **RedisBackupStale**: >8d since last backup
 - **ClickHouseBackupStale** / **DoltBackupStale**: >36h since the last verified backup (`backup_last_success_timestamp` from Pushgateway, pushed only after the job's restore check passes); `...NeverRun` fires if the series has been absent for 48h
 - **PostgresBackupPushStale**: >8d (both dumps weekly since 2026-12-28) since `postgresql-backup` (which absorbed the per-db job on 2026-11-03) or `immich-postgresql-backup` last pushed `backup_last_success_timestamp` (one alert per job, warning); **PostgresBackupNeverPushed** fires if one of the two series has been absent for 48h
 - **PrometheusBackupStale**: >32d since last backup
-- **VaultwardenIntegrityFail**: Backup integrity check failed
+- **VaultwardenSQLiteCorrupt**: the newest backup copy failed `PRAGMA integrity_check` (`vaultwarden_sqlite_integrity_ok == 0`); **VaultwardenIntegrityCheckStale**: no check for 13h (one per backup, every 6h)
 
 ### Vault Paths
 

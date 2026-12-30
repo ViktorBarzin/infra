@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -131,14 +130,14 @@ const bridgeGuestPrefix = "guest-"
 // once and a guest who loses it needs it again.
 const bridgeGuestVault = "secret/browser-bridge/guests/"
 
-var bridgeGuestRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+var bridgeGuestRe = lazyRegexp(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
 // bridgeGuestName checks a name before it becomes a Vault path and an owner.
 func bridgeGuestName(name string) error {
 	if strings.HasPrefix(name, bridgeGuestPrefix) {
 		return fmt.Errorf("give the name without %q; it is added for you", bridgeGuestPrefix)
 	}
-	if !bridgeGuestRe.MatchString(name) {
+	if !bridgeGuestRe().MatchString(name) {
 		return fmt.Errorf("%q is not a guest name: 1 to 32 of a-z 0-9 . _ -, starting with a letter or digit", name)
 	}
 	return nil

@@ -37,7 +37,7 @@ MIN_REPLICASETS = 3
 # a rollback (see find_flipflops).
 MIN_RETURNS = 2
 # How recently the fight must have had a round to count as still running.
-# Sized against the CronJob's 6h period: a live fight always has a round
+# Sized against the Loop task's 6h period: a live fight always has a round
 # inside it, and a fixed one clears within one scan instead of a whole day.
 ACTIVE_WITHIN_HOURS = 6
 
