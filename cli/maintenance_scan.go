@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,11 +26,11 @@ type mtScanValue struct {
 }
 
 var (
-	mtHostToken  = regexp.MustCompile(`[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+`)
-	mtIPv4Token  = regexp.MustCompile(`(?:^|[^0-9.])((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?:$|[^0-9.])`)
-	mtIPv6Token  = regexp.MustCompile(`[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}`)
-	mtWholeEmail = regexp.MustCompile(`^[^@\s]+@[A-Za-z0-9.-]+\.[A-Za-z]+$`)
-	mtAlphaLabel = regexp.MustCompile(`\.[A-Za-z]+$`)
+	mtHostToken  = lazyRegexp(`[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+`)
+	mtIPv4Token  = lazyRegexp(`(?:^|[^0-9.])((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?:$|[^0-9.])`)
+	mtIPv6Token  = lazyRegexp(`[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}`)
+	mtWholeEmail = lazyRegexp(`^[^@\s]+@[A-Za-z0-9.-]+\.[A-Za-z]+$`)
+	mtAlphaLabel = lazyRegexp(`\.[A-Za-z]+$`)
 )
 
 // mtSofiaNets are the Sofia ranges. London (192.168.8.0/24) is not here.
@@ -141,9 +140,9 @@ func mtNewNameIndex(snap mtSnapshot) mtNameIndex {
 }
 
 var (
-	mtHTTPPrefix = regexp.MustCompile(`(?i)(?:^|[^a-z0-9+.-])(?:https?|wss?)://(?:[^/@\s]*@)?$`)
+	mtHTTPPrefix = lazyRegexp(`(?i)(?:^|[^a-z0-9+.-])(?:https?|wss?)://(?:[^/@\s]*@)?$`)
 	mtWordBreaks = " \t\r\n\"'`,;=()<>[]{}|"
-	mtPortDigits = regexp.MustCompile(`^:([0-9]{1,5})`)
+	mtPortDigits = lazyRegexp(`^:([0-9]{1,5})`)
 )
 
 // mtScan returns the Sofia names in vals that allowed does not accept, in
@@ -157,7 +156,7 @@ func mtScan(ctx context.Context, vals []mtScanValue, allowed func(string) bool, 
 	resolved := map[string]string{} // host -> Sofia address it resolves to, "" when none
 	var out []mtFinding
 	for _, v := range vals {
-		if mtWholeEmail.MatchString(strings.TrimSpace(v.Value)) {
+		if mtWholeEmail().MatchString(strings.TrimSpace(v.Value)) {
 			continue
 		}
 		seen := map[string]bool{}
@@ -174,10 +173,10 @@ func mtScan(ctx context.Context, vals []mtScanValue, allowed func(string) bool, 
 				add(mtFinding{Name: ipStr, Canonical: ipStr, Kind: mtNameIP, Why: "is a Sofia address"})
 			}
 		}
-		for _, loc := range mtHostToken.FindAllStringIndex(v.Value, -1) {
+		for _, loc := range mtHostToken().FindAllStringIndex(v.Value, -1) {
 			start, end := loc[0], loc[1]
 			host := strings.ToLower(v.Value[start:end])
-			if !mtAlphaLabel.MatchString(host) {
+			if !mtAlphaLabel().MatchString(host) {
 				continue
 			}
 			if end < len(v.Value) && v.Value[end] == '(' {
@@ -206,8 +205,8 @@ func mtScan(ctx context.Context, vals []mtScanValue, allowed func(string) bool, 
 				}
 				f = mtFinding{Name: host, Canonical: host, Kind: mtNameResolved, Why: "resolves to Sofia address " + addr}
 			}
-			f.HTTP = mtHTTPPrefix.MatchString(prefix)
-			if m := mtPortDigits.FindStringSubmatch(v.Value[end:]); m != nil {
+			f.HTTP = mtHTTPPrefix().MatchString(prefix)
+			if m := mtPortDigits().FindStringSubmatch(v.Value[end:]); m != nil {
 				if p, err := strconv.Atoi(m[1]); err == nil && p < 65536 {
 					f.Port = int32(p)
 				}
@@ -289,12 +288,12 @@ func mtResolveSofia(ctx context.Context, resolve mtResolver, host string) string
 // mtIPLiterals finds IPv4 and IPv6 literals in s.
 func mtIPLiterals(s string) []string {
 	var out []string
-	for _, m := range mtIPv4Token.FindAllStringSubmatch(s, -1) {
+	for _, m := range mtIPv4Token().FindAllStringSubmatch(s, -1) {
 		if net.ParseIP(m[1]) != nil {
 			out = append(out, m[1])
 		}
 	}
-	for _, m := range mtIPv6Token.FindAllString(s, -1) {
+	for _, m := range mtIPv6Token().FindAllString(s, -1) {
 		if ip := net.ParseIP(m); ip != nil && ip.To4() == nil {
 			out = append(out, m)
 		}

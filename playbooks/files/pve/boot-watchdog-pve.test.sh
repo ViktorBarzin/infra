@@ -88,7 +88,7 @@ chmod +x "$T/bin/pvesh"
 
 run() { # the command as ssh would deliver it
   : >"$T/calls"
-  SSH_ORIGINAL_COMMAND="$1" SSH_CLIENT="192.168.1.13 50000 22" BWP_CONF_DIR="$T/conf" BWP_LOG="$T/log" BWP_PROC="$T/proc" \
+  SSH_ORIGINAL_COMMAND="$1" SSH_CLIENT="192.168.1.10 50000 22" BWP_CONF_DIR="$T/conf" BWP_LOG="$T/log" BWP_PROC="$T/proc" \
     PATH="$T/bin:$PATH" bash "$WRAPPER" 2>"$T/stderr"
 }
 calls() { cat "$T/calls"; }

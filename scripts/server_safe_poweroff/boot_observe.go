@@ -42,7 +42,7 @@ func (s sshWrapper) call(args ...string) (string, error) {
 		"-o", "IdentitiesOnly=yes",
 		"-o", "UserKnownHostsFile="+s.knownHosts,
 		"-o", "GlobalKnownHostsFile=/dev/null",
-		"-o", "HostKeyAlgorithms=ssh-ed25519", // the pinned key's type; the NAS's ssh 8.2 would ask for ECDSA
+		"-o", "HostKeyAlgorithms=ssh-ed25519", // the pinned key's type; an older ssh asks for ECDSA first and then fails strict checking
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "ConnectTimeout=10",
 		"-o", "LogLevel=ERROR",

@@ -13,6 +13,12 @@
           },
           {
             "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/etcd-exec-guard.py ] || [ -f /usr/local/libexec/agent-hooks/etcd-exec-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/etcd-exec-guard.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
             "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/rm-guard.py ] || [ -f /usr/local/libexec/agent-hooks/rm-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/rm-guard.py",
             "timeout": 10,
             "onFailure": "continue"

@@ -20,7 +20,7 @@ sites. It also offers itself as an exit node.
 | Settings source | `playbooks/files/opnsense/tailscale.yml`, applied by `playbooks/tasks/opnsense/tailscale.yml` (`--tags tailscale`) |
 | Pre-auth key | Vault `secret/opnsense` `tailscale_preauth_key` (one-time) |
 | Policy source of truth | `stacks/headscale/acl.hujson` (**git-crypt**, edit only where it is decrypted) |
-| Probe | CronJob `tailscale-subnet-router-probe`, `headscale` ns, every 6 h, pings `100.64.0.17` (`stacks/headscale/subnet-router-probe.tf`) |
+| Probe | Deployment `tailscale-subnet-router-probe` (Loop task `probe`, stays joined as node `tailnet-probe`), `headscale` ns, every 6 h, pings `100.64.0.17` (`stacks/headscale/subnet-router-probe.tf`) |
 
 ---
 
@@ -81,8 +81,7 @@ ssh root@10.0.10.1 'pfctl -sn | grep 100.64'           # the two SNAT rules
 ssh root@10.0.10.1 'pfctl -sr | grep tailscale0'       # the two tailnet filter rules
 
 # Probe on demand (don't wait 6h)
-kubectl -n headscale create job --from=cronjob/tailscale-subnet-router-probe probe-adhoc-$(date +%s)
-kubectl -n headscale logs -l job-name=probe-adhoc-<ts> -c probe
+kubectl -n headscale exec deploy/tailscale-subnet-router-probe -c loop -- sh /scripts/probe.sh
 # healthy: enrolled=1 router_up=1 sofia=1 k8s=1 mgmt=1 apiserver=0 success=1
 # mgmt=1 is not tunnel proof: the mgmt check is not gated on the netmap yet,
 # so the pod can reach 10.0.10.10 directly

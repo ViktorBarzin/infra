@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/url"
 	"path"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,11 +43,11 @@ type remoteVideo struct {
 	Size           int64
 }
 
-var filenameIDRe = regexp.MustCompile(`\[([^\[\]]+)\]\.[A-Za-z0-9]+$`)
+var filenameIDRe = lazyRegexp(`\[([^\[\]]+)\]\.[A-Za-z0-9]+$`)
 
 // idFromFilename reads the "[id]" yt-dlp puts before the extension.
 func idFromFilename(name string) string {
-	if m := filenameIDRe.FindStringSubmatch(name); m != nil {
+	if m := filenameIDRe().FindStringSubmatch(name); m != nil {
 		return m[1]
 	}
 	return ""
@@ -129,7 +128,7 @@ var titleStopwords = map[string]bool{
 // dropping the extension, the "[id]", stopwords, one-letter words and the
 // uploader's own name, which two posts by one account share whatever they are.
 func videoTitleWords(title, uploader string) map[string]bool {
-	title = filenameIDRe.ReplaceAllString(title, "")
+	title = filenameIDRe().ReplaceAllString(title, "")
 	title = strings.TrimSuffix(title, ".mp4")
 	split := func(s string) []string {
 		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {

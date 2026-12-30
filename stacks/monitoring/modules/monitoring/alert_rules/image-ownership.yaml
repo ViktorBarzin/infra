@@ -1,7 +1,8 @@
 groups:
   - name: Image Ownership
-    # Metrics pushed by the image-flipflop-detect CronJob (image_flipflop.tf,
-    # every 6h). It finds Deployments whose image is being rewritten in a
+    # Metrics pushed by task image-flipflop-detect of the Loop in the
+    # Pushgateway's pod (image_flipflop.tf, every 6h). It finds Deployments
+    # whose image is being rewritten in a
     # loop by two owners — Keel versus a Terraform helm_release, a raw
     # kubernetes_deployment, or an operator like the authentik server.
     rules:
@@ -35,4 +36,4 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "image-flipflop-detect hasn't reported in {{ $value | humanizeDuration }} — the image-ownership signal is stale, check the CronJob in monitoring"
+          summary: "image-flipflop-detect hasn't reported in {{ $value | humanizeDuration }} — the image-ownership signal is stale, read the Loop task: kubectl -n monitoring logs deploy/prometheus-prometheus-pushgateway -c loop | grep image-flipflop-detect"

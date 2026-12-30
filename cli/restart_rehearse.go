@@ -43,7 +43,7 @@ type rsKube interface {
 
 type rsKubectl struct{ mtKubectl }
 
-func newRsKubectl() rsKubectl { return rsKubectl{mtKubectl{run: mtRunKubectl}} }
+func newRsKubectl() rsKubectl { return rsKubectl{mtKubectl{run: mtRunKubectl, api: kubeLive}} }
 
 func rsCreateRehearsalArgv(namespaces []string) []string {
 	argv := []string{"create", "configmap", rsTriggerConfigMap, "-n", rsControllerNamespace, "-o", "json"}

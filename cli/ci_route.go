@@ -215,6 +215,9 @@ func ciRouteVerdict(rec ciRouteRecord) (seen, done bool, summary string, err err
 	return true, true, strings.Join(lines, "\n"), nil
 }
 
+// ciRoutePoll is the pause between two reads of ci-route's record.
+var ciRoutePoll = 15 * time.Second
+
 // ciRouteWatch follows ci-route's record of a commit until its GitHub runs
 // finish. handled is false when ci-route does not build this repo yet (not
 // listed, or ci-route is in its dry run), so the caller watches Woodpecker
@@ -226,6 +229,7 @@ func ciRouteWatch(repo, sha string, policy ciWaitPolicy) (handled bool, err erro
 	}
 	start := time.Now()
 	seen, last := false, ""
+	failed := 0
 	for {
 		s, done, summary, verr := ciRouteVerdict(rec)
 		seen = seen || s
@@ -246,10 +250,20 @@ func ciRouteWatch(repo, sha string, policy ciWaitPolicy) (handled bool, err erro
 		case ciGiveUpTimeout:
 			return true, fmt.Errorf("%w: gave up after the requested --timeout %s; the build of %s was still running, not failing", errCIStillRunning, policy.runTimeout, short(sha))
 		}
-		time.Sleep(15 * time.Second)
-		if next, lerr := ciRouteLookup(repo, sha); lerr == nil {
-			rec = next
+		time.Sleep(ciRoutePoll)
+		next, lerr := ciRouteLookup(repo, sha)
+		if lerr != nil {
+			// Unbounded, this loop never ended once ci-route stopped answering.
+			failed++
+			fmt.Fprintf(os.Stderr, "homelab: ci-route did not answer (%d of %d): %v\n", failed, ciMaxFailedPolls, lerr)
+			if failed >= ciMaxFailedPolls {
+				return true, fmt.Errorf("%w: ci-route did not answer %d polls in a row, last: %v; the build of %s may still be running, not failing",
+					errCIUnreachable, failed, lerr, short(sha))
+			}
+			continue
 		}
+		failed = 0
+		rec = next
 	}
 }
 

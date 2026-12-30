@@ -278,6 +278,24 @@ resource "random_string" "api-key" {
   lower  = true
 }
 
+# The actual-http-api key, in Vault and copied into the Secret
+# budget-<name>-api-key, so the Deployment and the bank-sync CronJob read it by
+# secretKeyRef instead of carrying it in their pod specs. Seeded from the
+# random_string above so the value stays the same: datenight and payslip-ingest
+# hold hand copies of viktor's key in their own Vault paths.
+module "api_key" {
+  count      = var.enabled ? 1 : 0
+  source     = "../../../modules/vault/generated_secret"
+  path       = "generated/actualbudget/${var.name}/api-key"
+  keys       = { API_KEY = { length = 32, special = false } }
+  seed       = { API_KEY = random_string.api-key.result }
+  wo_version = 1
+  external_secret = {
+    namespace = "actualbudget"
+    name      = "budget-${var.name}-api-key"
+  }
+}
+
 resource "kubernetes_deployment" "actualbudget-http-api" {
   count = var.enabled && var.enable_http_api ? 1 : 0
   metadata {

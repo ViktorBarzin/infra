@@ -1,0 +1,53 @@
+# promtool unit tests for NASDisksNeverSleep (stacks/monitoring alert_rules/
+# nas-disks.yaml). tests/nas-disks-alerts.test.sh copies the rule file to
+# nas-disks.rules.yml and runs these. Samples are 1 hour apart; each value
+# holds for 24 samples, one nightly disk report a day.
+rule_files:
+  - nas-disks.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # The disk never hibernates: 4 fresh reports with the same count fire.
+  - interval: 1h
+    input_series:
+      - series: 'nas_disk_hibernations{job="offsite-backup-sync", disk="sata1", serial="V8GDV56R"}'
+        values: '23431x99'
+      - series: 'nas_disk_power_on_hours{job="offsite-backup-sync", disk="sata1", serial="V8GDV56R"}'
+        values: '60220x23 60244x23 60268x23 60292x27'
+    alert_rule_test:
+      - eval_time: 71h
+        alertname: NASDisksNeverSleep
+        exp_alerts: []
+      - eval_time: 74h
+        alertname: NASDisksNeverSleep
+        exp_alerts:
+          - exp_labels: {severity: warning, job: offsite-backup-sync, disk: sata1, serial: V8GDV56R}
+            exp_annotations:
+              summary: "NAS disk sata1 (V8GDV56R) has not hibernated once in 3 days"
+              description: "Something new keeps the NAS disks awake. Find it as in docs/runbooks/synology-storage.md, 'Disk hibernation': per-process /proc/*/io and /proc/diskstats diffs on the NAS."
+
+  # The disk sleeps every day: quiet.
+  - interval: 1h
+    input_series:
+      - series: 'nas_disk_hibernations{job="offsite-backup-sync", disk="sata1", serial="V8GDV56R"}'
+        values: '23431x23 23440x23 23452x23 23460x27'
+      - series: 'nas_disk_power_on_hours{job="offsite-backup-sync", disk="sata1", serial="V8GDV56R"}'
+        values: '60220x23 60244x23 60268x23 60292x27'
+    alert_rule_test:
+      - eval_time: 98h
+        alertname: NASDisksNeverSleep
+        exp_alerts: []
+
+  # The nightly read fails, so both values stand still: quiet, since a stale
+  # count proves nothing (NASDiskReportMissing covers a missing report).
+  - interval: 1h
+    input_series:
+      - series: 'nas_disk_hibernations{job="offsite-backup-sync", disk="sata1", serial="V8GDV56R"}'
+        values: '23431x99'
+      - series: 'nas_disk_power_on_hours{job="offsite-backup-sync", disk="sata1", serial="V8GDV56R"}'
+        values: '60220x99'
+    alert_rule_test:
+      - eval_time: 98h
+        alertname: NASDisksNeverSleep
+        exp_alerts: []

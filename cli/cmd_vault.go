@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"syscall"
 )
@@ -55,7 +54,7 @@ func vaultCommands() []Command {
 // token can read, so --as is an admin tool by construction.
 var vaultAs string
 
-var asUserRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+var asUserRe = lazyRegexp(`^[a-z_][a-z0-9_-]{0,31}$`)
 
 // splitAsFlag removes one `--as <user>` (or `--as=<user>`) from args.
 func splitAsFlag(args []string) (rest []string, as string, err error) {
@@ -79,7 +78,7 @@ func splitAsFlag(args []string) (rest []string, as string, err error) {
 		if seen {
 			return nil, "", fmt.Errorf("--as may be given only once")
 		}
-		if !asUserRe.MatchString(v) {
+		if !asUserRe().MatchString(v) {
 			return nil, "", fmt.Errorf("invalid --as %q: want a unix user name", v)
 		}
 		seen, as = true, v

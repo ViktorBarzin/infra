@@ -65,7 +65,7 @@ Ignition runs once, at a worker's first boot, so whatever it sets changes only w
 |---|---|
 | Kubernetes patch or minor version | In place: the k8s-version-upgrade chain swaps the kubernetes sysext and reboots the node |
 | Flatcar OS release | In place: `update-engine` writes the passive `/usr` partition, kured reboots the node |
-| kubelet configuration (`kubelet-config` ConfigMap) | At the next Kubernetes upgrade (`kubeadm upgrade node`), or a rebuild |
+| kubelet configuration (`kubelet-config` ConfigMap) | At the next Kubernetes upgrade (`kubeadm upgrade node`), or a rebuild. To apply it sooner, one worker at a time: `ssh core@<ip> 'sudo kubeadm upgrade node phase kubelet-config && sudo systemctl restart kubelet'`, then read `/api/v1/nodes/<node>/proxy/configz`. Running pods keep running. Add `--dry-run` first to see the file it would write |
 | CPU or memory | Terraform updates the VM; it takes effect at the next reboot |
 | Anything in the Butane config: network, sysctls, containerd config and mirrors, journald, `data_binds`, units, SSH keys, kubelet flags and labels, kernel arguments | Rebuild |
 | Disk size or storage (the VM ignores disk changes) | Rebuild |

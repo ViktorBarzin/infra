@@ -193,7 +193,7 @@ def test_codex_renders_nothing_without_codex_hooks():
 def test_pi_shell_lists_the_guards():
     r = run("pi-shell")
     assert r.returncode == 0
-    assert [h["name"] for h in json.loads(r.stdout)] == ["scan-guard", "rm-guard"]
+    assert [h["name"] for h in json.loads(r.stdout)] == ["scan-guard", "etcd-exec-guard", "rm-guard"]
 
 
 def test_pi_extension_lists_its_hooks():
