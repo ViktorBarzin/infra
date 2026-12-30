@@ -127,10 +127,13 @@ terraform {
     arguments = ["-backup=-"]
   }
 
+  # One token, "-var=name=value": on an apply of a saved plan terragrunt drops
+  # every argument that starts with -var, and a two-token -var pair
+  # would leave the value behind as a stray argument that OpenTofu rejects.
   extra_arguments "kube_config" {
     commands = get_terraform_commands_that_need_vars()
     arguments = [
-      "-var", "kube_config_path=${get_repo_root()}/config"
+      "-var=kube_config_path=${get_repo_root()}/config"
     ]
   }
 }
