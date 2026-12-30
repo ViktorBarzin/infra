@@ -110,7 +110,7 @@ func assertRenamed(t *testing.T, w *fleetWorld, box *fakeBox) {
 	if _, _, err := w.kv.Get(fleetRecoveryPrefix + "site-a"); !errors.Is(err, errFleetNotFound) {
 		t.Errorf("the old Recovery key path still exists")
 	}
-	if d, _, err := w.kv.Get(fleetRecoveryPrefix + "site-b"); err != nil || !fleetRecoveryKeyRe.MatchString(d[renameSerial]) {
+	if d, _, err := w.kv.Get(fleetRecoveryPrefix + "site-b"); err != nil || !fleetRecoveryKeyRe().MatchString(d[renameSerial]) {
 		t.Errorf("the new Recovery key path holds no key for %s: %v", renameSerial, err)
 	}
 	// The boot server entry, with its state kept.

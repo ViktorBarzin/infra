@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -16,12 +15,12 @@ import (
 // Secret values in memory and never prints them.
 
 var (
-	mtPostgresURLRe    = regexp.MustCompile(`postgres(?:ql)?(?:\+[A-Za-z0-9_]+)?://[^\s"',]+`)
-	mtMySQLNameRe      = regexp.MustCompile(`(?i)\bmysql\.dbaas(?:\.svc(?:\.cluster\.local)?)?\b`)
-	mtSplitHostRe      = regexp.MustCompile(`(?i)^(.*?)HOST$`)
-	mtURLVarRe         = regexp.MustCompile(`(?i)^(.*?)(?:URL|URI|DSN|CONNECTION_STRING|CONN_STRING)$`)
-	mtGarageKeyIDRe    = regexp.MustCompile(`^GK[0-9a-f]{24}$`)
-	mtGarageSecretRe   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	mtPostgresURLRe    = lazyRegexp(`postgres(?:ql)?(?:\+[A-Za-z0-9_]+)?://[^\s"',]+`)
+	mtMySQLNameRe      = lazyRegexp(`(?i)\bmysql\.dbaas(?:\.svc(?:\.cluster\.local)?)?\b`)
+	mtSplitHostRe      = lazyRegexp(`(?i)^(.*?)HOST$`)
+	mtURLVarRe         = lazyRegexp(`(?i)^(.*?)(?:URL|URI|DSN|CONNECTION_STRING|CONN_STRING)$`)
+	mtGarageKeyIDRe    = lazyRegexp(`^GK[0-9a-f]{24}$`)
+	mtGarageSecretRe   = lazyRegexp(`^[0-9a-f]{64}$`)
 	mtDBNameSuffixes   = []string{"NAME", "DATABASE", "DB", "DBNAME"}
 	mtDBUserSuffixes   = []string{"USER", "USERNAME"}
 	mtDBPassSuffixes   = []string{"PASSWORD", "PASS"}
@@ -179,15 +178,15 @@ func mtFindDatabases(src mtSource) ([]mtDatabase, []string) {
 				byName[strings.ToLower(e.Name)] = e
 			}
 			for _, e := range env {
-				if m := mtMySQLNameRe.FindString(e.Value); m != "" {
+				if m := mtMySQLNameRe().FindString(e.Value); m != "" {
 					f.problem("uses MySQL: %s names %s, and the Island runs no MySQL", e.Where, strings.ToLower(m))
 				}
-				for _, raw := range mtPostgresURLRe.FindAllString(e.Value, -1) {
+				for _, raw := range mtPostgresURLRe().FindAllString(e.Value, -1) {
 					f.fromURL(c, byName, e, raw)
 				}
 			}
 			for _, e := range env {
-				if m := mtSplitHostRe.FindStringSubmatch(e.Name); m != nil && mtIsIslandPostgres(strings.TrimSpace(e.Value)) {
+				if m := mtSplitHostRe().FindStringSubmatch(e.Name); m != nil && mtIsIslandPostgres(strings.TrimSpace(e.Value)) {
 					f.fromSplit(c, byName, e, m[1])
 				}
 			}
@@ -198,10 +197,10 @@ func mtFindDatabases(src mtSource) ([]mtDatabase, []string) {
 		s := src.Secrets[name]
 		for _, k := range sortedKeys(s.Data) {
 			v := string(s.Data[k])
-			if m := mtMySQLNameRe.FindString(v); m != "" {
+			if m := mtMySQLNameRe().FindString(v); m != "" {
 				f.problem("uses MySQL: secret %s key %s names %s, and the Island runs no MySQL", name, k, strings.ToLower(m))
 			}
-			for _, raw := range mtPostgresURLRe.FindAllString(v, -1) {
+			for _, raw := range mtPostgresURLRe().FindAllString(v, -1) {
 				u, ok := mtParsePostgresURL(raw)
 				if !ok || !mtIsIslandPostgres(u.Host) {
 					continue
@@ -220,10 +219,10 @@ func mtFindDatabases(src mtSource) ([]mtDatabase, []string) {
 		cm := src.ConfigMaps[name]
 		for _, k := range sortedKeys(cm.Data) {
 			v := cm.Data[k]
-			if m := mtMySQLNameRe.FindString(v); m != "" {
+			if m := mtMySQLNameRe().FindString(v); m != "" {
 				f.problem("uses MySQL: configmap %s key %s names %s, and the Island runs no MySQL", name, k, strings.ToLower(m))
 			}
-			for _, raw := range mtPostgresURLRe.FindAllString(v, -1) {
+			for _, raw := range mtPostgresURLRe().FindAllString(v, -1) {
 				u, ok := mtParsePostgresURL(raw)
 				if !ok || !mtIsIslandPostgres(u.Host) || f.seen[mtDBName(u)] {
 					continue
@@ -288,7 +287,7 @@ func (f *mtDBFinder) fromURL(c corev1.Container, env map[string]mtEnvVal, e mtEn
 		return
 	}
 	prefix := ""
-	if m := mtURLVarRe.FindStringSubmatch(e.Name); m != nil {
+	if m := mtURLVarRe().FindStringSubmatch(e.Name); m != nil {
 		prefix = m[1]
 	}
 	f.withPassword(c, env, db, prefix, e.Where)
@@ -439,12 +438,12 @@ func mtFindBucketKeys(src mtSource) ([]mtBucketKey, []string) {
 		s := src.Secrets[name]
 		for _, k := range sortedKeys(s.Data) {
 			id := string(s.Data[k])
-			if !mtGarageKeyIDRe.MatchString(id) {
+			if !mtGarageKeyIDRe().MatchString(id) {
 				continue
 			}
 			var siblings []string
 			for _, k2 := range sortedKeys(s.Data) {
-				if k2 != k && mtGarageSecretRe.Match(s.Data[k2]) {
+				if k2 != k && mtGarageSecretRe().Match(s.Data[k2]) {
 					siblings = append(siblings, k2)
 				}
 			}

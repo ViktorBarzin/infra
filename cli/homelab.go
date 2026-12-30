@@ -74,6 +74,9 @@ func dispatchTop(args []string) (handled bool, err error) {
 	case "version", "--version":
 		fmt.Println("homelab " + version)
 		return true, nil
+	case usagePushVerb:
+		usagePushMain(args[1:])
+		return true, nil
 	case "manifest":
 		reg := buildRegistry()
 		if containsArg(args[1:], "--json") {

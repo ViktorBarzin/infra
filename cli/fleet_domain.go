@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -33,9 +32,9 @@ const (
 )
 
 var (
-	fleetDomainRe    = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
-	fleetPrefixRe    = regexp.MustCompile(`^([a-z0-9][a-z0-9-]{0,29})?$`)
-	fleetCFIDRe      = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	fleetDomainRe    = lazyRegexp(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+	fleetPrefixRe    = lazyRegexp(`^([a-z0-9][a-z0-9-]{0,29})?$`)
+	fleetCFIDRe      = lazyRegexp(`^[0-9a-f]{32}$`)
 	fleetPlaceFields = []string{"domain", "host_prefix", "account_id", "zone_id"}
 )
 
@@ -61,13 +60,13 @@ func (p fleetPlace) data() map[string]string {
 }
 
 func (p fleetPlace) check() error {
-	if !fleetDomainRe.MatchString(p.Domain) {
+	if !fleetDomainRe().MatchString(p.Domain) {
 		return fmt.Errorf("domain %q is not a domain name", p.Domain)
 	}
-	if !fleetPrefixRe.MatchString(p.HostPrefix) {
+	if !fleetPrefixRe().MatchString(p.HostPrefix) {
 		return fmt.Errorf("host prefix %q must be letters, digits and dashes, with no dot", p.HostPrefix)
 	}
-	if !fleetCFIDRe.MatchString(p.AccountID) || !fleetCFIDRe.MatchString(p.ZoneID) {
+	if !fleetCFIDRe().MatchString(p.AccountID) || !fleetCFIDRe().MatchString(p.ZoneID) {
 		return fmt.Errorf("domain %s needs a 32-hex account_id and zone_id", p.Domain)
 	}
 	return nil
@@ -141,7 +140,7 @@ func (e fleetEnv) cfDomains(token string) ([]fleetDomain, error) {
 		}
 		for _, z := range out.Result {
 			name := strings.ToLower(z.Name)
-			if fleetCFIDRe.MatchString(z.ID) && fleetCFIDRe.MatchString(z.Account.ID) && fleetDomainRe.MatchString(name) {
+			if fleetCFIDRe().MatchString(z.ID) && fleetCFIDRe().MatchString(z.Account.ID) && fleetDomainRe().MatchString(name) {
 				ds = append(ds, fleetDomain{Domain: name, Status: strings.ToLower(z.Status), AccountID: z.Account.ID, ZoneID: z.ID})
 			}
 		}
@@ -163,10 +162,10 @@ type fleetPick struct {
 }
 
 func (p fleetPick) check() error {
-	if !fleetDomainRe.MatchString(p.Domain) {
+	if !fleetDomainRe().MatchString(p.Domain) {
 		return fmt.Errorf("%q is not a domain name", p.Domain)
 	}
-	if !fleetPrefixRe.MatchString(p.HostPrefix) {
+	if !fleetPrefixRe().MatchString(p.HostPrefix) {
 		return fmt.Errorf("--host-prefix %q must be letters, digits and dashes, with no dot", p.HostPrefix)
 	}
 	return nil
