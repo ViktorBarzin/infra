@@ -64,6 +64,15 @@ export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$HOME/.terraform.d/plugin-cac
 export TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=1
 mkdir -p "$TF_PLUGIN_CACHE_DIR"
 
+# Parse each terragrunt.hcl once per run. 170 stacks declare dependency
+# blocks (platform, vault, external-secrets, ...), and terragrunt re-parses
+# each dependency's config, and that dependency's dependencies, every time it
+# meets one: stacks/platform alone was parsed about 10 times per run. The
+# cache lives in the terragrunt process only, so an edit is always read by
+# the next run. Measured on stacks/datenight: terragrunt's own time 1.6 s ->
+# 0.9 s; the tofu command and generated files are byte-identical.
+export TG_USE_PARTIAL_PARSE_CONFIG_CACHE="${TG_USE_PARTIAL_PARSE_CONFIG_CACHE:-true}"
+
 # State-lock wait window. Tier-1 stacks lock their state via terraform's pg
 # backend (pg_advisory_lock); with no timeout an apply fails instantly
 # ("Error acquiring the state lock") the moment anything else holds the lock —
