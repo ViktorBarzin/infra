@@ -738,6 +738,28 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
             {
+              # CRI-O on a worker tried to delete a layer that lives in the
+              # read-only shared image store (/var/mnt/image-store over 9p).
+              # containers-storage resolves a layer dir that is missing from
+              # the node's own store to the shared store's copy, then renames
+              # it into a staging dir on local disk: EXDEV. While the broken
+              # layer record stays in the node's layers.json, loading the
+              # primary layer store fails and CRI-O creates no new sandbox.
+              # Seen on k8s-node2, 2026-12-31. Recovery is in
+              # docs/runbooks/flatcar-workers.md, "A worker's CRI-O cannot
+              # load its layer store".
+              alert = "CrioSharedStoreLayerDelete"
+              expr  = "sum by (node) (count_over_time({job=\"node-runtime-journal\", unit=\"crio.service\"} |= \"deleting layer\" |= \"invalid cross-device link\" [15m])) > 0"
+              for   = "0m"
+              labels = {
+                severity = "critical"
+              }
+              annotations = {
+                summary     = "CRI-O on {{ $labels.node }} cannot delete a layer that sits in the shared image store; no new pods start there"
+                description = "The node's /var/lib/containers/storage/overlay-layers/layers.json holds a layer record whose directory exists only in the shared store, so containers-storage targets the read-only 9p copy and the rename fails. Recovery: docs/runbooks/flatcar-workers.md, \"A worker's CRI-O cannot load its layer store\". Lines: homelab logs query '{job=\"node-runtime-journal\", unit=\"crio.service\"} |= \"invalid cross-device link\"' --since 1h."
+              }
+            },
+            {
               # Liveness guard for the three rules above. Without it they read
               # as green when alloy stops shipping the runtime journals, which
               # is the exact failure mode this phase exists to close — the
