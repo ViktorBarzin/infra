@@ -20,7 +20,7 @@ FROM ${BASE_IMAGE} AS release
 FROM node:20-bookworm@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5 AS sdkjs
 ARG BASE_IMAGE
 WORKDIR /src
-RUN set -e; tag=${BASE_IMAGE##*:}; \
+RUN set -e; image=${BASE_IMAGE%@*}; tag=${image##*:}; \
     git init -q ds && \
     git -C ds fetch -q --depth 1 --filter=blob:none https://github.com/Euro-Office/DocumentServer.git "refs/tags/$tag" && \
     for name in sdkjs sdkjs-forms; do \
