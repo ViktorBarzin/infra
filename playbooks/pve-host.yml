@@ -43,6 +43,9 @@
     # The workers with runtime = "crio" in stacks/k8s-flatcar-workers: each
     # gets the shared image store (tasks under "shared image store").
     image_store_vmids: [202, 203, 204, 205]
+    # SSD copies of the boot-critical images' layers (scripts/image-store-ssd):
+    # at most this many GB copied to the SSD in any 30 days.
+    image_store_ssd_budget_gb: 20
     # Outgoing mail relay (tasks under "outgoing mail"). Lazy: Vault is read
     # only when a task uses the password.
     pve_mail_relay_password: "{{ (lookup('pipe', 'vault kv get -field=mailserver_accounts secret/platform') | from_json)['info@viktorbarzin.me'] }}"
@@ -2066,11 +2069,14 @@
 
     # A VM that does not exist yet is skipped. The mount tag is what the
     # worker mounts (stacks/k8s-flatcar-workers, image_store_unit).
+    # multidevs=remap: the SSD copies below are a second filesystem under the
+    # export, and without it QEMU gives the guest a file's host inode number,
+    # which two files on two disks can share.
     - name: Image store | 9p device in each CRI-O worker's args
       ansible.builtin.shell: |
         set -euo pipefail
         qm status {{ item }} >/dev/null 2>&1 || exit 0
-        want="-fsdev local,id=image-store,path=/srv/image-store,security_model=passthrough,readonly=on -device virtio-9p-pci,fsdev=image-store,mount_tag=image-store"
+        want="-fsdev local,id=image-store,path=/srv/image-store,security_model=passthrough,readonly=on,multidevs=remap -device virtio-9p-pci,fsdev=image-store,mount_tag=image-store"
         have=$(qm config {{ item }} | sed -n 's/^args: //p')
         [ "$have" = "$want" ] && exit 0
         echo "VM {{ item }} args: '$have' -> '$want'"
@@ -2083,6 +2089,79 @@
       loop: "{{ image_store_vmids }}"
       register: image_store_args
       changed_when: image_store_args.stdout | length > 0
+      tags: image-store
+
+    # SSD copies of the layers of the images a cold start waits for, bind-
+    # mounted over their HDD paths (scripts/image-store-ssd). One copy serves
+    # every worker. scripts/image-store-fill picks the images and runs the
+    # sync; the unit below mounts the copies at boot, before the VMs start.
+    - name: Image store | SSD volume for the boot-critical layers
+      ansible.builtin.command: lvcreate -L 32G -n image-store-ssd ssd
+      args:
+        creates: /dev/ssd/image-store-ssd
+      register: image_store_ssd_lv
+      tags: image-store
+
+    - name: Image store | SSD filesystem
+      community.general.filesystem:
+        dev: /dev/ssd/image-store-ssd
+        fstype: ext4
+      when: not (ansible_check_mode and image_store_ssd_lv is changed)
+      tags: image-store
+
+    - name: Image store | SSD mount
+      ansible.posix.mount:
+        path: /srv/image-store-ssd
+        src: /dev/ssd/image-store-ssd
+        fstype: ext4
+        opts: noatime
+        state: mounted
+      when: not (ansible_check_mode and image_store_ssd_lv is changed)
+      tags: image-store
+
+    - name: Image store | SSD sync tool
+      ansible.builtin.copy:
+        src: ../scripts/image-store-ssd
+        dest: /usr/local/sbin/image-store-ssd
+        mode: "0755"
+        owner: root
+        group: root
+      tags: image-store
+
+    - name: Image store | SSD write budget
+      ansible.builtin.copy:
+        dest: /etc/image-store/ssd-budget-gb
+        content: "{{ image_store_ssd_budget_gb }}\n"
+        mode: "0644"
+      tags: image-store
+
+    - name: Image store | mount the SSD copies at boot
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/image-store-ssd-bind.service
+        mode: "0644"
+        content: |
+          # playbooks/pve-host.yml, tag image-store
+          [Unit]
+          Description=Mount the SSD copies of image-store layers over their HDD paths
+          RequiresMountsFor=/srv/image-store /srv/image-store-ssd
+          Before=pve-guests.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/local/sbin/image-store-ssd bind
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: reload systemd
+      tags: image-store
+
+    - name: Image store | SSD bind unit enabled
+      ansible.builtin.systemd_service:
+        name: image-store-ssd-bind
+        enabled: true
+        daemon_reload: true
+      when: not ansible_check_mode or image_store_ssd_lv is not changed
       tags: image-store
 
     # The first transport was a virtiofsd per VM; its units go. An instance

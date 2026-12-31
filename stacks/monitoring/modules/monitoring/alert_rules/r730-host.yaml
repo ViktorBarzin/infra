@@ -255,6 +255,24 @@ groups:
           severity: info
         annotations:
           summary: "host-patch-status has not run on the Proxmox host for 26 hours, so the two patching alerts cannot fire. It runs after apt-daily, apt-daily-upgrade and pve-daily-update. Check: systemctl list-dependencies --reverse host-patch-status.service and journalctl -u host-patch-status on 192.168.1.127"
+      # SSD copies of the boot-critical image layers (scripts/image-store-ssd,
+      # textfile metrics written at each sync and at boot). Runbook:
+      # docs/runbooks/flatcar-workers.md, "SSD copies of the boot-critical
+      # images".
+      - alert: ImageStoreSSDCopiesUnused
+        expr: image_store_ssd_layers{job="proxmox-host"} > image_store_ssd_layers_bound{job="proxmox-host"}
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} layer copies on the SSD are not mounted over the shared image store, so the workers read those layers from the HDD. On the host: image-store-ssd status, journalctl -u image-store-ssd-bind. Runbook: docs/runbooks/flatcar-workers.md"
+      - alert: ImageStoreSSDBudgetSpent
+        expr: image_store_ssd_images_over_budget{job="proxmox-host"} > 0
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} boot-critical images stayed on the HDD at the last image-store-fill because the 30-day SSD write budget is spent: those images change more often than planned. See which with image-store-ssd status on the host and consider leaving them out (ssd_exclude in scripts/image-store-fill). Runbook: docs/runbooks/flatcar-workers.md"
       - alert: FanFailure
         expr: r730_idrac_coolingDeviceStatus != 3
         for: 5m
