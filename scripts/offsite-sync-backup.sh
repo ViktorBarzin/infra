@@ -144,7 +144,24 @@ if ! mountpoint -q "${BACKUP_ROOT}"; then
     exit 1
 fi
 
-if ! timeout 10 ssh -o BatchMode=yes -o ConnectTimeout=5 "${SYNOLOGY}" true 2>/dev/null; then
+# The Synology's disks hibernate after 30 min idle (synology-storage.md, "Disk
+# hibernation"), and DSM's sshd sends no banner until they have spun up:
+# ~10-15 s, ~22 s if deep sleep is ever turned back on. ssh's ConnectTimeout
+# also bounds the banner exchange, so the old 5 s probe failed the first night
+# the disks slept (2026-12-31, OffsiteBackupSyncFailing). Give one attempt 45 s
+# and try 3 times, so a sleeping NAS wakes and a NAS that is really down still
+# fails within ~2.5 min.
+syno_reachable() {
+    local i
+    for (( i = 1; i <= ${SYNO_PROBE_TRIES:-3}; i++ )); do
+        timeout 50 ssh -o BatchMode=yes -o ConnectTimeout=45 "${SYNOLOGY}" true 2>/dev/null && return 0
+        [ "$i" -lt "${SYNO_PROBE_TRIES:-3}" ] || break
+        warn "Synology did not answer SSH (try ${i}), retrying in ${SYNO_PROBE_PAUSE:-10}s"
+        sleep "${SYNO_PROBE_PAUSE:-10}"
+    done
+    return 1
+}
+if ! syno_reachable; then
     log "FATAL: Cannot SSH to Synology"
     push_metrics "offsite_sync_last_status 1"
     exit 1

@@ -121,6 +121,11 @@ not the bytes written, so the goal is a few spin-ups a day and sleep the rest.
   Until 2021-02-26 it was on: each wake took ~22 s, the two disks spinning up
   one after the other, long enough for a Windows SMB client to hang or show the
   mapped drive as disconnected. Plain hibernation wakes in ~10-15 s.
+- **Anything that SSHes in must wait out a spin-up.** DSM's sshd sends no
+  banner until the disks have spun up, and ssh's `ConnectTimeout` also bounds
+  the banner, so a short timeout fails on a sleeping NAS. The nightly copy's
+  reachability check gives each try 45 s and tries 3 times
+  (`scripts/offsite-sync-backup.sh`).
 - **Expected wakes**: the nightly backup copy (about 02:20 local) and
   ha-sofia's daily backup, set to 02:20 local in Settings > System > Backups so
   both share one wake, DSM's own jobs at 00:00 (share snapshots, the disk report),
