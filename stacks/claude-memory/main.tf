@@ -5,9 +5,12 @@ variable "tls_secret_name" {
 variable "postgresql_host" { type = string }
 
 locals {
-  # User-facing since 2026-12-26: every agent session recalls from it,
-  # and as nice-to-have it was released 55 min after the host power cycle.
-  rg = local.restart_groups.user_facing
+  # Critical: every agent session recalls from it, so after a Cold start it
+  # comes up with the core services instead of waiting for the Release. It
+  # needs only Postgres (critical) and a GPU. As nice-to-have it was released
+  # 55 min after the host power cycle; as user-facing it waited for the whole
+  # critical group (2026-12-31 guest restart).
+  rg = local.restart_groups.critical
 }
 
 resource "kubernetes_namespace" "claude-memory" {
