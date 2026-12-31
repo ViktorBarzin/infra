@@ -50,6 +50,7 @@ A household member opens docs.viktorbarzin.me (or sheets.viktorbarzin.me) and se
 2. **Given** a file in the folder, **When** they open its menu, **Then** they can rename, move or copy, delete, share and download it.
 5. **Given** an old bookmark, **When** they open docs.viktorbarzin.me/home, **Then** they see the same folder.
 3. **Given** the folder, **When** they click a file, **Then** it opens in the editor and the address bar stays on the same office host.
+6. **Given** a desktop Files tab with a prepared editor, **When** the user clicks a file, **Then** the current permissions, file type and editor settings decide whether it can reuse that editor. An early click or a different file type still opens normally.
 4. **Given** any page of the household Nextcloud on an office host, **When** they click its logo or menu entries, **Then** no new file is created.
 
 ---
@@ -114,6 +115,7 @@ On the sign-in page, a household member chooses "Log in with Authentik" and arri
 - **new.documents-folder**: Each linked account MUST have a Documents folder.
 - **new.no-stray-links**: Following a link inside Nextcloud on an office host, such as the logo or a menu entry, MUST NOT create a file.
 - **list.documents-folder**: The bare docs.viktorbarzin.me and sheets.viktorbarzin.me, and their /home, MUST open the person's Documents folder in Nextcloud Files, and MUST NOT create a file.
+- **list.prepare-editor**: The Documents folder on a signed-in desktop may load one empty DOCX editor on docs or one empty XLSX editor on sheets. A browser requesting reduced data use skips preparation. It MUST wait for a click before requesting file configuration, opening the file or starting an editing session. Public shares, mobile and the main Nextcloud host keep their normal startup.
 - **list.file-menu**: Each file in that view MUST have a menu with rename, move or copy, delete, share and download.
 - **share.link-carries-host**: A share link made on an office host MUST use that host.
 - **share.edit-without-account**: An edit link MUST let a person without an account open and edit the file on a computer and a phone.
@@ -135,6 +137,7 @@ On the sign-in page, a household member chooses "Log in with Authentik" and arri
 
 ### Measurable Outcomes
 
+- **outcome.existing-document**: With the Documents list at rest, median time from click to `onDocumentReady` for a small DOCX on docs must be below 2.5 seconds over seven opens on the devvm at load below 10. The prepared editor can have a viewer before it has a document, so viewer presence cannot measure readiness.
 - **outcome.new-doc-one-step**: From a signed-in browser, typing one address gives a ready-to-type blank document or spreadsheet in under 5 seconds.
 - **outcome.three-accounts-sso**: All 3 linked people sign in with Authentik into their existing account on the first try.
 - **outcome.outsider-edits**: A person without an account edits a shared document through an edit link on both a computer and a phone.
