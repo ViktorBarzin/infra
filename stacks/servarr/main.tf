@@ -89,6 +89,14 @@ module "flaresolverr" {
   restart_group   = local.rg
 }
 
+# Byparr: the Cloudflare solver that still passes Turnstile while FlareSolverr
+# does not (infra#401). See byparr/main.tf for why both run.
+module "byparr" {
+  source        = "./byparr"
+  tier          = local.tiers.aux
+  restart_group = local.rg
+}
+
 # module "lidarr" {
 #   source          = "./lidarr"
 #   tls_secret_name = var.tls_secret_name
