@@ -745,7 +745,10 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # it into a staging dir on local disk: EXDEV. While the broken
               # layer record stays in the node's layers.json, loading the
               # primary layer store fails and CRI-O creates no new sandbox.
-              # Seen on k8s-node2, 2026-12-31. Recovery is in
+              # Seen on k8s-node2, 2026-12-31. Upstream issue:
+              # github.com/podman-container-tools/container-libs/issues/1496;
+              # drop this rule once a fixed containers-storage ships in the
+              # bakery's CRI-O sysext. Recovery is in
               # docs/runbooks/flatcar-workers.md, "A worker's CRI-O cannot
               # load its layer store".
               alert = "CrioSharedStoreLayerDelete"
