@@ -28,9 +28,10 @@ precision:
   ssh: wizard@192.168.8.20
   ha_url: https://ha-london.viktorbarzin.me
   ha_instance: london
-  # Empty until build step 0 picks the HA London plug. check reports it as a
-  # blocker and start refuses until it is set.
-  plug_entity: ""
+  # The Tapo P100 "Laptop dock" plug on the Precision's dock (2026-12-31).
+  # HA London reaches it only through a python-kasa TPAP build: see
+  # docs/runbooks/maintenance-window.md, "Name the plug".
+  plug_entity: switch.laptop_dock
   resolvers:
     - 1.1.1.1
     - 8.8.8.8

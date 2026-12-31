@@ -22,7 +22,7 @@ Run every verb from a checkout of the infra repo whose `config.tfvars` is plaint
    ```
 
    You need it only if the State volume of `dell-worker` closes during the window. `docs/runbooks/physical-node.md`, "Open the volume without Tang", has the steps.
-3. **Name the plug.** `precision.plug_entity` in `maintenance-apps.yaml` must name the HA London switch that powers the Precision. It is empty until the London visit. `start` refuses while it is empty.
+3. **Name the plug.** `precision.plug_entity` in `maintenance-apps.yaml` names the HA London switch that powers the Precision's dock: `switch.laptop_dock`, a Tapo P100 at 192.168.8.203 (since 2026-12-31). `start` refuses while it is empty or missing in HA. The plug's firmware offers only TP-Link's TPAP login, so HA London runs its `tplink` integration as an override in `custom_components/tplink` (ha-london-config), with python-kasa built from PR #1592; its `TPAP-OVERRIDE.md` says when to remove it and what to check before each HA Core upgrade. If the plug goes unavailable after an upgrade, look there first. Power-cycling the dock plug wakes the Precision (BIOS WakeOnAc), so do not switch it outside a window.
 4. **Log in to Vault:** `vault login -method=oidc`.
 5. **Run the check.**
 

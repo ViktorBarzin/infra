@@ -406,7 +406,7 @@ Advanced SSH, File Editor, Studio Code Server, InfluxDB, Mosquitto, Node-RED, Fr
 ## ha-london Knowledge Map
 
 ### Overview
-- **HA Version**: 2026.11.2 on **Home Assistant OS** (HAOS — managed appliance, NOT a `docker run` container); 2026.11.3 available (checked 2026-11-24).
+- **HA Version**: 2026.12.4 on **Home Assistant OS** (HAOS — managed appliance, NOT a `docker run` container), since 2026-12-31. Its `tplink` integration is a custom override (see Custom Components): check it before any Core upgrade.
 - **Location**: London, UK
 - **Platform**: Raspberry Pi 4, HA OS
 - **Access from the Sofia devvm**: london is **remote**, over the site-to-site WireGuard tunnel. `homelab ha ssh --instance london` connects (verified 2026-11-13; ADR-0012 expected it not to). The API is still the main way to drive it: `homelab ha token --instance london` + `https://ha-london.viktorbarzin.me/api/...`, and the WebSocket API `wss://ha-london.viktorbarzin.me/api/websocket` for dashboards / config-entries / HACS installs.
@@ -446,7 +446,7 @@ Each plug's device and entity IDs say what it powers (renamed 2026-12-31, Viktor
 | Livia lights | `switch.livia_lights_plug` (was `livia`) | KP115, living room | 5 V supply of the Livia LED strip (`light.livia`) | polled every 5 s; `scene.night` turns it off |
 | Jinx | `switch.jinx` | KP115, bedroom | bedroom light | used by Alexa |
 | projector plug | `switch.tapo_p100` | Tapo P100, no meter; Tapo app name "pi living room" | not confirmed: the Flint 2 or the Raspberry Pi. Never switch it off: either cuts HA London off | none |
-| Laptop dock (planned) | not in HA | Tapo P100 at 192.168.8.203, added 2026-12-31 | the Precision's dock, `precision.plug_entity` for the Maintenance window | HA refuses it: firmware speaks TPAP, which python-kasa 0.13 lacks (python-kasa #1590/#1592) |
+| Laptop dock | `switch.laptop_dock` | Tapo P100 at 192.168.8.203, living room, Tapo app name "docking station" | the Precision's dock; `precision.plug_entity` for the Maintenance window | switching it on wakes the Precision (BIOS WakeOnAc), so only `homelab maintenance` switches it. Firmware offers only TPAP, which works through the `tplink` override |
 
 Power history: Kasa plugs have power and energy sensors (`sensor.<name>_current_consumption`, `_today_s_consumption`, `_this_month_s_consumption`); four of them are polled once a minute by `packages/plug_polling.yaml`.
 
@@ -525,6 +525,7 @@ homelab ha yiko stop                        # stop the wheels
   `docs/runbooks/london-yiko.md`, "Send Yiko to one room".
 
 ### Custom Components (HACS integrations)
+- **tplink** (override of the core integration since 2026-12-31): Core 2026.12.4's `tplink` code with python-kasa built from PR #1592 (TPAP support) at commit ab5540fa, as the wheel `python_kasa-0.13.0+tpap.ab5540fa` in `custom_components/tplink/wheels/`. Force-added to ha-london-config although `custom_components/` is ignored. `TPAP-OVERRIDE.md` there says how to rebuild it and when to remove it (a released python-kasa with TPAP in our HA release). It needs `translations/` copied from the installed Core: without them every TP-Link entity loses its name. Before a Core upgrade, re-copy the new release's `tplink` code with this manifest, or the plugs keep running the old copy.
 - **cowboy** (`elsbrock/cowboy-ha` v1.2.0): Cowboy e-bike — revived 2026-06-24. The old `jdejaegh/home-assistant-cowboy` repo is **dead (404)**; don't chase it.
 - **hildebrandglow_dcc** (since 2026-11-25: jonandel fork v1.4.3 + PR #89 hourly statistics + our PR #91 HandyHat migration, built from branch `local/ha-london` of `~/code/ha-hildebrandglow-dcc` and copied into `/config/custom_components/`; HACS still lists the dead HandyHat repo, so do not let HACS reinstall it. HandyHat v1.0.3 backup: `/config/backups/hildebrandglow_dcc-handyhat-1.0.3.tgz`). UK smart meter data from the DCC through Hildebrand Glowmarkt (Bright account, login stored only in this config entry). Glowmarkt delivers each day's half-hours after the day ends, so the "Usage (today)" sensors are mostly empty; the **Energy dashboard uses the external hourly statistics** `hildebrandglow_dcc:electricity_consumption_<resource>` and `hildebrandglow_dcc:electricity_consumption_cost_<resource>`, which the integration rewrites hourly over a 72 h window, back-dated to the hour of use. Options: backfill 400 days. Cost comes from the tariff on the meter (19.68p/kWh + 38.29p/day on 2026-11-25, not 100Green's contract rate). The previous flat's meter is device "Old meter (Spenlow, moved out 2024)", disabled, sensors `sensor.old_meter_spenlow_*`. Install a new build: copy `custom_components/hildebrandglow_dcc` to the Pi, then restart Core as in `docs/runbooks/london-alexa.md` step 4 (pause the presence automations).
 
@@ -534,7 +535,7 @@ homelab ha yiko stop                        # stop the wheels
 ### Integrations
 ESPHome, TP-Link Kasa, Tapo, UptimeRobot, **Cowboy** (elsbrock), Oral-B BLE, Ookla Speedtest (exposes only an `update` entity, no live speed sensors), HACS, OpenRouter (free LLMs), Piper (TTS), Whisper (STT), Android TV/ADB, Google Cast (projector, 2026-11-22), VLC (`core_vlc` add-on), Radio Browser (radio, 2026-11-22) and **ZHA** (Zigbee, SONOFF Dongle Plus MG24 stick, 2026-12-02; details in `docs/architecture/london-site.md`, "Zigbee").
 - **Disabled by user (NOT broken)**: `met` + `metoffice` (weather — so `weather.*` entities are ABSENT), `roomba` (Rumi vacuum).
-- **Tapo P100s**: the projector plug (192.168.8.108) is loaded since 2026-12; the Laptop dock plug (192.168.8.203) is refused as TPAP, see Smart plugs.
+- **Tapo P100s**: the projector plug (192.168.8.108) uses the KLAP login; the Laptop dock plug (192.168.8.203) uses TPAP, which only the `tplink` override supports.
 
 ### AI / Voice Assistants
 - 5 free LLM conversation agents: Google Gemma 3 27B, Meta Llama 3.2 3B, Mistral Devstral 2, OpenAI GPT-OSS-20B, Z.AI GLM 4.5 Air
