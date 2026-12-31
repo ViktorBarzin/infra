@@ -113,6 +113,10 @@ nextcloud:
       <?php
       $CONFIG = array(
         'trusted_domains' => array(${join(", ", [for d in trusted_domains : "'${d}'"])}),
+        // Empty editor only. The connector requests a file's config on click.
+        'eurooffice' => array(
+          'prepareHosts' => array(${join(", ", [for host, kind in prepare_hosts : "'${host}' => '${kind}'"])}),
+        ),
         'user_oidc' => array(
           'auto_provision' => false,
         ),

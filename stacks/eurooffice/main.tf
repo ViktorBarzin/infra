@@ -1,9 +1,9 @@
 locals {
   # One place for the image, so its digest also names the editor's cache tag
-  # (env HASH below). Our build of the official release with sdkjs patches
-  # upstream has not merged yet (images/eurooffice). Renovate moves the digest
+  # (env HASH below). Our build of the official release with the early open
+  # and empty editor patches (images/eurooffice). Renovate moves the digest
   # after each build; a new release arrives as a BASE_IMAGE bump there.
-  image = "ghcr.io/viktorbarzin/eurooffice:latest@sha256:8d8d0ba5649a275fcc0c93b096f325decc164d71501c02fee017db9315534603"
+  image = "ghcr.io/viktorbarzin/eurooffice:latest@sha256:d1030834954e466aef2c9b442190a8c43d162ed3584cb4fc336e14d8d8424807"
 }
 
 variable "tls_secret_name" {
