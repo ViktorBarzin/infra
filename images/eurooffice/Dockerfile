@@ -11,6 +11,8 @@
 #         interface (saves about 0.4 s when the server must convert).
 #   patches/0002: overlap common font downloads with toolbar setup in
 #         prepared editors. Depends on web-apps/0001 and patches/0001.
+#   patches/0003: resolve mapped numbering symbols after reading the
+#         level font. Remove when Euro-Office/sdkjs#480 ships.
 #
 # A release bump only moves BASE_IMAGE (Renovate does it): the build reads
 # the sdkjs and sdkjs-forms commits that release pins from its tag in
@@ -36,6 +38,8 @@ RUN set -e; image=${BASE_IMAGE%@*}; tag=${image##*:}; \
 RUN cd sdkjs/build && npm ci --no-audit --no-fund
 COPY patches/ /patches/
 RUN cd sdkjs && for p in /patches/*.patch; do [ -e "$p" ] || continue; git apply "$p" || exit 1; done
+COPY test-bullets.cjs /test-bullets.cjs
+RUN cd sdkjs && node /test-bullets.cjs
 RUN cd sdkjs/build && \
     export BUILD_ROOT=/out SDK_ADDONS=/src/sdkjs-forms PRODUCT_VERSION=$(cat /src/VERSION) && \
     for editor in word cell slide visio; do npm run build:$editor || exit 1; done

@@ -1,0 +1,78 @@
+--- a/word/Editor/Numbering/NumberingLvl.js
++++ b/word/Editor/Numbering/NumberingLvl.js
+@@ -1632,14 +1632,14 @@
+ 	return arrSymbols.join('') + AscWord.GetNumberingSymbolsByFormat(this.Format);
+ };
+ 
+-function CNumberingLvlTextString(Val)
++function CNumberingLvlTextString(Val, deferFontCheck)
+ {
+ 	if ("string" == typeof(Val))
+ 		this.Value = Val;
+ 	else
+ 		this.Value = "";
+ 
+-	if (AscFonts.IsCheckSymbols)
++	if (AscFonts.IsCheckSymbols && !deferFontCheck)
+ 		AscFonts.FontPickerByCharacter.getFontsByString(this.Value);
+ 
+ 	this.Type = numbering_lvltext_Text;
+--- a/word/Editor/Serialize2.js
++++ b/word/Editor/Serialize2.js
+@@ -11137,6 +11137,7 @@
+ 			res = this.bcr.Read2(length, function(t, l){
+ 				return oThis.ReadLevel(t, l, lvlOverride.Lvl, tmp);
+ 			});
++			checkLevelFonts(lvlOverride.Lvl);
+ 		} else {
+ 			res = c_oSerConstants.ReadUnknown;
+ 		}
+@@ -11198,6 +11199,7 @@
+ 				res = this.bcr.Read2(length, function(t, l){
+ 					return oThis.ReadLevel(t, l, oNewLvl, tmp);
+ 				});
++				checkLevelFonts(oNewLvl);
+ 				oNewNum.SetLvl(tmp.nLevelNum, oNewLvl);
+ 			}
+ 			else
+@@ -11207,6 +11209,31 @@
+             res = c_oSerConstants.ReadUnknown;
+         return res;
+     }
++    // Level text can precede its font. A private-use bullet that the
++    // renderer explicitly remaps already has a glyph in the symbol face.
++    function checkLevelFonts(level)
++    {
++        if (!AscFonts.IsCheckSymbols)
++            return;
++        const fonts = level.TextPr.RFonts;
++        const symbol = {};
++        if (level.Format === Asc.c_oAscNumberingFormat.Bullet && fonts && fonts.Ascii && fonts.HAnsi &&
++            fonts.Ascii.Name && fonts.Ascii.Name === fonts.HAnsi.Name && !fonts.AsciiTheme && !fonts.HAnsiTheme)
++            g_fontApplication.GetFontInfoName(fonts.Ascii.Name, symbol);
++
++        for (const item of level.LvlText)
++        {
++            if (!item.IsText())
++                continue;
++            const text = item.GetValue();
++            const code = text.charCodeAt(0);
++            const map = symbol.Replace;
++            if (text.length === 1 && code >= 0xf000 && code <= 0xf0ff && map && map.IsSymbolSrc &&
++                !map.IsSymbolDst && g_fontApplication.GetReplaceGlyph(code, map) !== code)
++                continue;
++            AscFonts.FontPickerByCharacter.getFontsByString(text);
++        }
++    }
+     this.ReadLevel = function(type, length, oNewLvl, tmp)
+     {
+         var oThis = this;
+@@ -11330,7 +11357,7 @@
+         var res = c_oSerConstants.ReadOk;
+         if ( c_oSerNumTypes.lvl_LvlTextItemText === type )
+         {
+-            var oNewTextItem = new CNumberingLvlTextString( this.stream.GetString2LE(length) );
++            var oNewTextItem = new CNumberingLvlTextString(this.stream.GetString2LE(length), true);
+             aNewText.push(oNewTextItem);
+         }
+         else if ( c_oSerNumTypes.lvl_LvlTextItemNum === type )
