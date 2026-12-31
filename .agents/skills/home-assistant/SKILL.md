@@ -422,7 +422,7 @@ Advanced SSH, File Editor, Studio Code Server, InfluxDB, Mosquitto, Node-RED, Fr
 - **Card** = a widget inside a view.
 
 - **Overview** (`lovelace`, the default): two **sections** views, styled with Mushroom + mini-graph-card. Home holds ONLY the five things Viktor asked for on 2026-11-24; put anything else on its topic dashboard and ask before adding it here.
-  - **Home** tab: *Who's been home* (history-graph of the 3 `person.*`, 48 h, title links to Location) · *Controls* (Radio & lights = `script.radio_and_lights`, hold opens Radio; Water cooler = `switch.pikkachu` toggle with its watts) · *Bedroom air* (Apollo AIR-1 is in the Bedroom area: CO₂/PM2.5/temperature/humidity needle gauges in a 2x2 grid, same thresholds as the Air Quality page, + CO₂ and temp/humidity 24 h trends, title links to Air Quality) · *Bike* (Cowboy remaining battery, 7-day mini-graph).
+  - **Home** tab: *Who's been home* (history-graph of the 3 `person.*`, 48 h, title links to Location) · *Controls* (Radio & lights = `script.radio_and_lights`, hold opens Radio; Water cooler = `switch.water_cooler` toggle with its watts) · *Bedroom air* (Apollo AIR-1 is in the Bedroom area: CO₂/PM2.5/temperature/humidity needle gauges in a 2x2 grid, same thresholds as the Air Quality page, + CO₂ and temp/humidity 24 h trends, title links to Air Quality) · *Bike* (Cowboy remaining battery, 7-day mini-graph).
   - **System** tab: *Router health* (GL-iNet MT6000 chips + CPU temp/load/memory tiles with trend graphs) · *Home Assistant* (installed version from `update.home_assistant_core_update`, last backup, RPi power, HA started) · *Batteries* (iPhone 17, Anca's Xiaomi, London tablet).
 - **Location** (`location-map`): map, Who's where, per-person cards, plus the 24 h "Who's been home" timeline and "Recent changes" logbook moved off the old Overview Router tab. Its **Day** tab (`/location-map/day`, since 2026-12-05) shows Viktor's Day timeline: steps recorded by package `day_timeline` (source `scripts/ha-london/day_timeline/`, table `day_step` in `ha_london` Postgres, kitchen step from Frigate face `Viktor` on camera `london_kitchen`). It only records; add actions only when Viktor asks. Details: `docs/architecture/london-site.md`, "Day timeline".
 - **Air Quality** (`air-quality`): deep-dive (views: Home, Detailed).
@@ -435,17 +435,20 @@ Advanced SSH, File Editor, Studio Code Server, InfluxDB, Mosquitto, Node-RED, Fr
 
 ### Key Systems
 
-#### 1. Smart Plugs (TP-Link Kasa) — Energy Monitoring
-Named plugs with power/energy tracking:
+#### 1. Smart plugs (TP-Link), named after what they power
+Each plug's device and entity IDs say what it powers (renamed 2026-12-31, Viktor). Ask before renaming one; Jinx keeps its name because an Alexa routine uses it.
 
-| Name | Entity | Usage/month | Purpose |
-|------|--------|-------------|---------|
-| Thor | `switch.thor` | 6.4 kWh | Server/NAS |
-| Pikkachu | `switch.pikkachu` | 4.8 kWh | Water cooler |
-| Michelle | `switch.emeter_plug` | 0.3 kWh | — |
-| Livia | `switch.livia` | 0.07 kWh | — |
-| Jinx | `switch.jinx` | 0.02 kWh | — |
-| Projector plug | `switch.tapo_p100` | unavailable | Tapo P100 |
+| Name | Entity | Model, room | Powers | Rules |
+|------|--------|-------------|--------|-------|
+| Water cooler | `switch.water_cooler` (was `pikkachu`) | KP115, living room | water cooler | on 07:00, off 00:30 |
+| Makeup fridge | `switch.makeup_fridge` (was `thor`) | KP115, bedroom | Anca's makeup fridge | `automation.makeup_fridge`: on only while Viktor and Anca are both out |
+| Bike charger | `switch.bike_charger` (was `emeter_plug`, Michelle) | KP115 | Cowboy bike charger | off once under 140 W for a minute (charge done); `scene.night` turns it off |
+| Livia lights | `switch.livia_lights_plug` (was `livia`) | KP115, living room | 5 V supply of the Livia LED strip (`light.livia`) | polled every 5 s; `scene.night` turns it off |
+| Jinx | `switch.jinx` | KP115, bedroom | bedroom light | used by Alexa |
+| projector plug | `switch.tapo_p100` | Tapo P100, no meter; Tapo app name "pi living room" | not confirmed: the Flint 2 or the Raspberry Pi. Never switch it off: either cuts HA London off | none |
+| Laptop dock (planned) | not in HA | Tapo P100 at 192.168.8.203, added 2026-12-31 | the Precision's dock, `precision.plug_entity` for the Maintenance window | HA refuses it: firmware speaks TPAP, which python-kasa 0.13 lacks (python-kasa #1590/#1592) |
+
+Power history: Kasa plugs have power and energy sensors (`sensor.<name>_current_consumption`, `_today_s_consumption`, `_this_month_s_consumption`); four of them are polled once a minute by `packages/plug_polling.yaml`.
 
 #### 2. Air Quality (Apollo AIR-1 via ESPHome)
 - `sensor.apollo_air_1_fa2d34_co2`: CO2 level
@@ -479,7 +482,7 @@ Bike named **"Classic Performance"** → entities are `sensor.classic_performanc
 #### 7. Media & Entertainment
 - Projector + debug bridge: unavailable (Tapo plug off)
 - Scripts: `script.start_netflix`, `script.start_stremio`
-- Scene: `scene.night` (turns off Livia + Michelle plugs)
+- Scene: `scene.night` (turns off the Livia lights and bike charger plugs)
 - Radio: `script.radio_play` (field `station`, e.g. "Radio Swiss Jazz") plays a station on the Logitech Z537 through the VLC add-on (`media_player.vlc_telnet`) over the Pi's Bluetooth; `script.radio_stop`. Volume: set `input_number.radio_volume` (0-100, 100 = the stream untouched), never `media_player.volume_set` on VLC above 0.512 (that is a clipping boost; an automation pulls it back). Dashboard `london-radio`. Details: `docs/architecture/london-site.md`, "Radio"
 
 #### 8. Yiko robot vacuum (Ecovacs X8 Pro Omni) and its camera
@@ -531,7 +534,7 @@ homelab ha yiko stop                        # stop the wheels
 ### Integrations
 ESPHome, TP-Link Kasa, Tapo, UptimeRobot, **Cowboy** (elsbrock), Oral-B BLE, Ookla Speedtest (exposes only an `update` entity, no live speed sensors), HACS, OpenRouter (free LLMs), Piper (TTS), Whisper (STT), Android TV/ADB, Google Cast (projector, 2026-11-22), VLC (`core_vlc` add-on), Radio Browser (radio, 2026-11-22) and **ZHA** (Zigbee, SONOFF Dongle Plus MG24 stick, 2026-12-02; details in `docs/architecture/london-site.md`, "Zigbee").
 - **Disabled by user (NOT broken)**: `met` + `metoffice` (weather — so `weather.*` entities are ABSENT), `roomba` (Rumi vacuum).
-- **Failing**: `tplink` **Tapo P100** projector plug — `setup_retry`, 403 KLAP handshake from 192.168.8.108 (plug off / firmware). Left as-is.
+- **Tapo P100s**: the projector plug (192.168.8.108) is loaded since 2026-12; the Laptop dock plug (192.168.8.203) is refused as TPAP, see Smart plugs.
 
 ### AI / Voice Assistants
 - 5 free LLM conversation agents: Google Gemma 3 27B, Meta Llama 3.2 3B, Mistral Devstral 2, OpenAI GPT-OSS-20B, Z.AI GLM 4.5 Air
@@ -540,11 +543,12 @@ ESPHome, TP-Link Kasa, Tapo, UptimeRobot, **Cowboy** (elsbrock), Oral-B BLE, Ook
 
 ### Automations (10)
 - Water cooler on/off scheduling (07:00 on, 00:30 off)
-- Michelle plug auto-off when idle (<70W)
+- Bike charger off when charging ends (under 140 W for a minute)
 - Apollo AIR-1 RGB LED: CO2 indicator (on in morning, off at 22:00)
 - Cowboy e-bike low battery notification (ntfy + iPhone push)
 - Anca arrival/departure notifications
-- Night scene: turns off Livia + Michelle
+- Night scene: turns off the Livia lights and bike charger plugs
+- Makeup fridge: on only while Viktor and Anca are both out
 
 ### Platform (HAOS — ignore any legacy `docker run` snippet)
 ha-london runs **Home Assistant OS** (managed appliance), NOT a hand-run Docker container. There is no `docker run homeassistant/home-assistant` to manage. Install HACS components over the WebSocket API (`hacs/repository/download` with the repo's HACS id), then restart via `POST /api/services/homeassistant/restart` — a HAOS restart drops automations for ~1–2 min and resets `sensor.uptime` (use that as the "back up" marker).
