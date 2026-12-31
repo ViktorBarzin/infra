@@ -255,8 +255,8 @@ released and Ready counts, and the next namespaces in the queue.
    group 1 is Ready, or 30 min after the hold.
 3. **Release.** Phase `releasing`. It releases group 2, then group 3,
    each namespace after the namespaces it depends on are Ready, or after
-   30 min. The budget caps namespaces in flight: it grows by one for each
-   released namespace that becomes Ready, at most doubling per tick, and
+   30 min. The budget caps namespaces in flight: it grows by one at most every
+   30 s while namespaces become Ready and the disk is calm, up to 10, and
    halves when etcd or the host disk is busy. A namespace released on the 30 min deadline
    fires `ColdStartDeadlineRelease` once monitoring is back.
 4. **Idle.** Every held namespace is released.

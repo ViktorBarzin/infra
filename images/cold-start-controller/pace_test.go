@@ -94,46 +94,92 @@ func TestHistogramQuantile(t *testing.T) {
 	}
 }
 
-// US2.6 and US2.7, pace.budget: halve after a busy tick, double after a
-// quiet one, keep it when a signal is unknown; 0 is the one-a-minute floor.
-func TestBudgetHalvesAndDoubles_US2_6_US2_7(t *testing.T) {
-	if got := diskVerdict(0.6, true, 0, true); got != -1 {
-		t.Errorf("fsync p99 600 ms: verdict %d", got)
-	}
-	if got := diskVerdict(0.01, true, 0.7, true); got != -1 {
-		t.Errorf("HDD stalled: verdict %d", got)
-	}
-	if got := diskVerdict(0.6, true, 0, false); got != -1 {
-		t.Errorf("busy etcd with host unknown: verdict %d", got)
-	}
-	if got := diskVerdict(0.01, true, 0.1, true); got != 1 {
-		t.Errorf("quiet: verdict %d", got)
-	}
-	if got := diskVerdict(0.01, true, 0, false); got != 0 {
-		t.Errorf("host unknown: verdict %d", got)
-	}
-	steps := []struct {
-		cur, verdict int
-		limited      bool
-		readied      int
-		want         int
+// US2.6 and US2.7, pace.signal: the two signals read into a disk state.
+func TestDiskVerdict_US2_6(t *testing.T) {
+	cases := []struct {
+		fsync   float64
+		fsyncOK bool
+		stall   float64
+		stallOK bool
+		want    disk
+		name    string
 	}{
-		// Grow by the namespaces that became Ready, at most doubling.
-		{1, 1, true, 1, 2}, {2, 1, true, 5, 4}, {4, 1, true, 1, 5}, {64, 1, true, 9, 64},
-		{0, 1, true, 3, 1}, {0, 1, true, 0, 0},
-		// Nothing Ready: no growth, however quiet the disk (r1-13).
-		{4, 1, true, 0, 4},
-		// An unknown signal still grows on readiness (r1-3).
-		{3, 0, true, 2, 5},
-		{4, -1, true, 3, 2}, {1, -1, true, 0, 0}, {0, -1, true, 0, 0},
-		// Grow only on a tick where the cap held a releasable namespace
-		// back (RFC 7661); halving does not depend on it.
-		{4, 1, false, 3, 4}, {0, 1, false, 1, 0}, {4, -1, false, 0, 2}, {3, 0, false, 2, 3},
+		{0.6, true, 0, true, diskBusy, "fsync p99 600 ms"},
+		{0.01, true, 0.7, true, diskBusy, "HDD stalled"},
+		{0.6, true, 0, false, diskBusy, "busy etcd, host unknown"},
+		{0.3, true, 0.1, true, diskWarm, "fsync p99 300 ms"},
+		{0.01, true, 0.3, true, diskWarm, "HDD a third stalled"},
+		{0.3, true, 0, false, diskWarm, "warm etcd, host unknown"},
+		{0.01, true, 0.1, true, diskCalm, "calm"},
+		{0.01, true, 0, false, diskUnknown, "host unknown"},
+		{0, false, 0, false, diskUnknown, "both unknown"},
+	}
+	for _, c := range cases {
+		if got := diskVerdict(c.fsync, c.fsyncOK, c.stall, c.stallOK); got != c.want {
+			t.Errorf("%s: disk %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// US2.6 and US2.7, pace.budget: halve when busy, keep when warm, otherwise
+// grow by 1 at most once per 30 s, only when the cap held a namespace back
+// and one became Ready, never past 10.
+func TestNextBudget_US2_6_US2_7(t *testing.T) {
+	long := time.Hour
+	steps := []struct {
+		cur       int
+		d         disk
+		limited   bool
+		readied   int
+		sinceGrow time.Duration
+		want      int
+		grew      bool
+	}{
+		{1, diskCalm, true, 1, long, 2, true},
+		{2, diskCalm, true, 5, long, 3, true}, // by 1, however many became Ready
+		{0, diskCalm, true, 3, long, 1, true},
+		{9, diskCalm, true, 1, long, 10, true},
+		{10, diskCalm, true, 9, long, 10, false},           // the cap
+		{4, diskCalm, true, 3, 20 * time.Second, 4, false}, // grew under 30 s ago
+		{4, diskCalm, true, 3, 30 * time.Second, 5, true},
+		{4, diskCalm, true, 0, long, 4, false},   // nothing Ready (r1-13)
+		{3, diskUnknown, true, 2, long, 4, true}, // unknown still grows on readiness (r1-3)
+		{4, diskWarm, true, 3, long, 4, false},   // warm: keep
+		{4, diskBusy, true, 3, long, 2, false},
+		{1, diskBusy, true, 0, long, 0, false},
+		{0, diskBusy, true, 0, long, 0, false},
+		// Grow only when the cap held a releasable namespace back (RFC 7661);
+		// halving does not depend on it.
+		{4, diskCalm, false, 3, long, 4, false},
+		{4, diskBusy, false, 0, long, 2, false},
 	}
 	for _, s := range steps {
-		if got := nextBudget(s.cur, s.verdict, s.limited, s.readied); got != s.want {
-			t.Errorf("nextBudget(%d, %d, %v, %d) = %d, want %d", s.cur, s.verdict, s.limited, s.readied, got, s.want)
+		got, grew := nextBudget(s.cur, s.d, s.limited, s.readied, s.sinceGrow)
+		if got != s.want || grew != s.grew {
+			t.Errorf("nextBudget(%d, %d, %v, %d, %v) = %d, %v; want %d, %v", s.cur, s.d, s.limited, s.readied, s.sinceGrow, got, grew, s.want, s.grew)
 		}
+	}
+}
+
+// pace.budget, replay of 2026-12-31 08:36-08:39: a calm disk, the budget the
+// limit, and 1 to 8 small namespaces Ready every 10 s tick. The old rule
+// went from 2 to 29 in two minutes and stalled etcd for 11 min; the budget
+// now rises by at most 2 a minute.
+func TestBudgetBurstReplay(t *testing.T) {
+	b, last := 2, time.Time{}
+	start := time.Date(2026, 12, 31, 8, 36, 0, 0, time.UTC)
+	for i, r := range []int{1, 3, 5, 8, 8, 6, 5, 4, 6, 8, 7, 5} {
+		now := start.Add(time.Duration(i) * tickEvery)
+		var grew bool
+		if b, grew = nextBudget(b, diskCalm, true, r, now.Sub(last)); grew {
+			last = now
+		}
+		if i == 5 && b > 4 {
+			t.Fatalf("budget %d after 1 min, want at most 4", b)
+		}
+	}
+	if b > 6 {
+		t.Fatalf("budget %d after 2 min, want at most 6", b)
 	}
 }
 
@@ -208,7 +254,7 @@ func TestBusyDiskReleasesOneAMinute_US2_6(t *testing.T) {
 
 // US2.7, pace.budget, end to end: on a quiet disk the budget doubles once
 // per round of starts, each released namespace that becomes Ready adding one.
-func TestQuietDiskDoublesBudget_US2_7(t *testing.T) {
+func TestQuietDiskGrowsBudget_US2_7(t *testing.T) {
 	var apps []string
 	for i := range 40 {
 		apps = append(apps, fmt.Sprintf("app%02d", i), groupNiceToHave)
@@ -231,9 +277,9 @@ func TestQuietDiskDoublesBudget_US2_7(t *testing.T) {
 		e.advance(10 * time.Second)
 		budgets = append(budgets, e.c.state.Budget)
 	}
-	// Each tick the namespaces released the tick before become Ready and
-	// each adds one, never more than doubling.
-	want := []int{2, 3, 5, 8, 13, 21}
+	// Namespaces become Ready every tick, but the budget grows by 1 at most
+	// once per 30 s.
+	want := []int{2, 2, 2, 3, 3, 3}
 	for i := range want {
 		if budgets[i] != want[i] {
 			t.Fatalf("budgets = %v, want %v", budgets, want)
@@ -285,13 +331,14 @@ func TestUnknownSignalStillGrowsOnReadiness(t *testing.T) {
 	}
 	feed()
 	e.coldStart()
-	for range 6 {
+	for range 18 {
 		e.operator(true)
 		feed()
 		e.advance(10 * time.Second)
 	}
-	if e.c.state.Budget < 16 {
-		t.Fatalf("budget %d after 6 ticks of starts with the host signal unknown, want at least 16", e.c.state.Budget)
+	// It keeps growing, by at most 1 per 30 s: from 1 to 5 in 3 min.
+	if e.c.state.Budget < 5 {
+		t.Fatalf("budget %d after 3 min of starts with the host signal unknown, want at least 5", e.c.state.Budget)
 	}
 }
 

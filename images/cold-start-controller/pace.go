@@ -190,37 +190,46 @@ func (p *pacer) stallRatio(now time.Time) (float64, bool) {
 	return (cur.v - old.v) / cur.at.Sub(old.at).Seconds(), true
 }
 
-// diskVerdict is +1 when the disk is quiet (fsync p99 under 500 ms and no
-// HDD stall), -1 when either signal is over its limit, 0 when a signal is
-// unknown and the other does not say busy.
-func diskVerdict(fsync float64, fsyncOK bool, stall float64, stallOK bool) int {
-	if (fsyncOK && fsync >= fsyncLimit) || (stallOK && stall > stallLimit) {
-		return -1
+// disk is the etcd and HDD state one tick of pace.signal reads.
+type disk int
+
+const (
+	diskBusy    disk = iota // fsync p99 at or over 500 ms, or an HDD stall: halve
+	diskWarm                // fsync p99 at or over 250 ms, or half an HDD stall: keep
+	diskUnknown             // a signal unread and the other not warm: grow on readiness
+	diskCalm                // both signals read and under the warm limits: grow
+)
+
+// diskVerdict reads the two pace.signal values into a disk state.
+func diskVerdict(fsync float64, fsyncOK bool, stall float64, stallOK bool) disk {
+	switch {
+	case (fsyncOK && fsync >= fsyncLimit) || (stallOK && stall > stallLimit):
+		return diskBusy
+	case (fsyncOK && fsync >= fsyncCalm) || (stallOK && stall > stallCalm):
+		return diskWarm
+	case fsyncOK && stallOK:
+		return diskCalm
 	}
-	if fsyncOK && stallOK {
-		return 1
-	}
-	return 0
+	return diskUnknown
 }
 
-// nextBudget sets the next tick's budget (pace.budget). After a busy tick it
-// halves. After any other tick on which the cap held a releasable namespace
-// back, it grows by the namespaces that became Ready that tick, at most
-// doubling: slow start clocked on completions, as TCP grows per ACK and not
-// per timer, so the budget doubles at most once per real start time instead
-// of once per tick. Otherwise it keeps its value. Growing only when the
-// budget was the limit (cwnd validation, RFC 7661) stops it climbing while
-// namespaces wait on their dependencies. An unknown signal (verdict 0) does
-// not stop growth: readiness is itself the feedback, and it slows when the
-// disk does.
-func nextBudget(cur, verdict int, limited bool, readied int) int {
+// nextBudget sets the next tick's budget (pace.budget) and says whether it
+// grew. A busy disk halves it and a warm one keeps it. Otherwise it grows
+// by 1, at most once per growEvery and never past maxBudget, on a tick when
+// the cap held a releasable namespace back (cwnd validation, RFC 7661) and
+// a namespace became Ready. Growth is additive and slow because the disk
+// load of a start arrives 1 to 3 min after its release: on 2026-12-31 a
+// budget that doubled per tick of Ready namespaces went from 2 to 29 in two
+// minutes, released 53 namespaces, and stalled etcd for 11 min. An unknown
+// signal does not stop growth: readiness is itself the feedback.
+func nextBudget(cur int, d disk, limited bool, readied int, sinceGrow time.Duration) (int, bool) {
 	switch {
-	case verdict == -1:
-		return cur / 2
-	case limited:
-		return min(cur+readied, max(2*cur, 1), maxBudget)
+	case d == diskBusy:
+		return cur / 2, false
+	case d == diskWarm, !limited, readied == 0, sinceGrow < growEvery, cur >= maxBudget:
+		return cur, false
 	}
-	return cur
+	return cur + 1, true
 }
 
 // allowance is how many namespaces this tick may release: the slots the

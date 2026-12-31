@@ -45,10 +45,13 @@ const (
 	readyGrace        = 30 * time.Minute // a released namespace not Ready after this no longer keeps the Release open
 	tickEvery         = 10 * time.Second // pace.signal, pace.budget
 	paceWindow        = 30 * time.Second // pace.signal
-	fsyncLimit        = 0.5              // pace.budget: seconds, etcd WAL fsync p99
+	fsyncLimit        = 0.5              // pace.budget: seconds, etcd WAL fsync p99; at or over it the budget halves
 	stallLimit        = 0.5              // pace.signal: seconds of full IO stall per second
+	fsyncCalm         = 0.25             // pace.budget: at or over it the budget stops growing
+	stallCalm         = 0.25             // pace.budget: over it the budget stops growing
+	growEvery         = 30 * time.Second // pace.budget: the budget grows by at most 1 per this
 	minReleaseEvery   = time.Minute      // pace.budget
-	maxBudget         = 64               // pace.budget: most namespaces starting at once; growth stops here
+	maxBudget         = 10               // pace.budget: most namespaces starting at once; growth stops here
 	hubThreshold      = 20               // priority.hub
 	graphEvery        = time.Hour        // graph.cache
 	graphRetry        = 5 * time.Minute  // graph.cache: next try after a failed copy
