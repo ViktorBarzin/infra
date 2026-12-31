@@ -353,7 +353,9 @@ from start to finish, so it also counts:
   `traefik_router_requests_total` only and none of the service-based rules
   above see it. **`IngressRouteNoBackend`** reports it, per service: at least
   5 answers of 502-504 and no success on its routes over 30 minutes, with no
-  request reaching the service, held 15 minutes. A backend that answers, even
+  request reaching the service, and a 502-504 within the last 15 minutes
+  (so it drops when the failures stop, not 30 minutes later), held 15
+  minutes. A backend that answers, even
   with errors, has service requests and belongs to `IngressUpstreamDown`. Until
   2026-12-27 the errors Middleware carried this signal on the error-pages
   service's series; the error-page plugin answers inside Traefik (spec 009).
