@@ -688,33 +688,23 @@ locals {
             }
           },
           {
-            # The pull-through caches and the Forgejo shortcut, as containerd's
-            # hosts.toml files below. A mirror that fails falls back to the
-            # registry itself.
+            # The pull-through caches, as containerd's hosts.toml files below.
+            # A mirror that fails falls back to the registry itself. No
+            # Forgejo shortcut as containerd has: containers/image sends the
+            # mirror's address as the Host header, and Traefik answers 404
+            # for a bare IP, so each Forgejo pull failed there first.
             path = "/etc/containers/registries.conf.d/50-mirrors.conf"
             mode = 420
-            contents = { inline = join("\n", concat(
-              [for registry, m in local.registry_mirrors : <<-EOT
-                [[registry]]
-                prefix = "${registry}"
-                location = "${registry}"
+            contents = { inline = join("\n", [for registry, m in local.registry_mirrors : <<-EOT
+              [[registry]]
+              prefix = "${registry}"
+              location = "${registry}"
 
-                [[registry.mirror]]
-                location = "${local.registry_cache_host}:${m.port}"
-                insecure = true
-              EOT
-              ],
-              [<<-EOT
-                [[registry]]
-                prefix = "forgejo.viktorbarzin.me"
-                location = "forgejo.viktorbarzin.me"
-
-                [[registry.mirror]]
-                location = "${local.traefik_lb_ip}"
-                insecure = true
-              EOT
-              ],
-            )) }
+              [[registry.mirror]]
+              location = "${local.registry_cache_host}:${m.port}"
+              insecure = true
+            EOT
+            ]) }
           },
         ] : f if w.runtime == "crio"],
         [
