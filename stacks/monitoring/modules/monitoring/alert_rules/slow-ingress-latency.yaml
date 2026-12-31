@@ -349,14 +349,26 @@ groups:
         # service, so one app with several routes fires once. A Deployment
         # scaled to 0 on purpose behind a live route (anisette) fires only
         # when 5 requests arrive in 30 min with none succeeding.
+        # The last clause needs a 502-504 in the last 15 min, so the rule
+        # drops once the failures stop instead of holding for the whole
+        # 30 min window. Without it, a backend that came back inside the
+        # RecentNodeReboot hour still fired after that inhibit ended, from
+        # its 30 min tail alone: rybbit's /_t/e/ route after the cold-start
+        # drill of 2026-12-31 (503s 08:35-08:50, inhibit ended ~09:12,
+        # fired until ~09:20). Over the 14 days to 2026-12-31 the clause
+        # removes 61 of 1,020 two-minute samples (6%), all such tails.
         expr: |
           (
-            sum by (service) (increase(traefik_router_requests_total{code=~"50[234]"}[30m])) >= 5
+            (
+              sum by (service) (increase(traefik_router_requests_total{code=~"50[234]"}[30m])) >= 5
+              unless on(service)
+              sum by (service) (increase(traefik_router_requests_total{code=~"2..|3.."}[30m])) > 0
+            )
             unless on(service)
-            sum by (service) (increase(traefik_router_requests_total{code=~"2..|3.."}[30m])) > 0
+            sum by (service) (increase(traefik_service_requests_total[30m])) > 0
           )
-          unless on(service)
-          sum by (service) (increase(traefik_service_requests_total[30m])) > 0
+          and on(service)
+          sum by (service) (increase(traefik_router_requests_total{code=~"50[234]"}[15m])) > 0
         for: 15m
         labels:
           severity: warning
