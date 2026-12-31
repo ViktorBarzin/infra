@@ -133,6 +133,10 @@ resource "kubernetes_deployment" "android-emulator" {
     labels = {
       app = "android-emulator"
     }
+    annotations = {
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "readiness is an exec check that Android finished booting (adb sys.boot_completed)"
+    }
   }
   spec {
     # Scaled to 0 (2026-06-12): the emulator's ~4.7-core swiftshader CPU burn

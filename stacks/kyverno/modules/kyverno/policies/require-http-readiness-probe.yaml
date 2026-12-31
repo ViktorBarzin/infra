@@ -1,0 +1,37 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-http-readiness-probe
+  annotations:
+    policies.kyverno.io/title: Require an HTTP readiness probe
+    policies.kyverno.io/severity: low
+    policies.kyverno.io/description: "A Deployment or StatefulSet should have a container with readinessProbe.httpGet, or say why not in the monitoring.viktorbarzin.me/no-http-readiness annotation. Never blocks."
+spec:
+  # Audit and Warn, never Deny. Policy reports are off in this cluster
+  # (main.tf, etcd load), so Audit records nothing today; Warn returns the
+  # message to the client, so `tofu apply` and kubectl print it.
+  validationActions: [Audit, Warn]
+  failurePolicy: Ignore
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ${exclude}
+  matchConditions:
+    # Cloud owns every p-* namespace and its workloads.
+    - name: not-cloud-project
+      expression: "!object.metadata.namespace.startsWith('p-')"
+  validations:
+    - message: 'No container has an HTTP readiness probe, so the pod is Ready whether or not the app answers, and PodStuckNotReady cannot see it fail. Add readiness_probe { http_get { ... } } on a path that answers 200 without a login, or annotate the workload with monitoring.viktorbarzin.me/no-http-readiness: "<reason>". Ingress-backed workloads without one raise IngressBackendWithoutHttpReadiness.'
+      expression: >-
+        object.spec.template.spec.containers.exists(c, has(c.readinessProbe) && has(c.readinessProbe.httpGet)) ||
+        'monitoring.viktorbarzin.me/no-http-readiness' in object.metadata.?annotations.orValue({})

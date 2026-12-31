@@ -29,7 +29,7 @@ Cloudflare ─► Traefik  "/"        ─► wardrobe-frontend :3000 (Turnstile)
 | Redis | db 6 on the shared instance, as ACL user `wardrobe` (Vault `secret/redis/users#wardrobe`). Holds the arq queues `arq:tagging` and `arq:images` and caches |
 | Files | NFS `/srv/nfs/wardrobe` (PV and PVC `wardrobe-uploads`, `nfs-pve`, 20Gi) at `/data/uploads` in all three backend containers: originals, cut-outs, thumbnails. The directory is owned by uid 1000 |
 | Secrets | Vault `secret/generated/wardrobe/app`: `secret_key` (signs Wardrowbe's own JWTs) and `nextauth_secret`. Vault `secret/generated/wardrobe/oidc`: `client_secret` of the web client. Vault `secret/claude-agent-service#api_bearer_token`: the AI key, one key copied by an ExternalSecret |
-| Monitoring | The Uptime Kuma external monitor that `ingress_factory` makes for a proxied host. `stacks/wardrobe/verify.sh` checks the rollout, `/api/v1/health/ready` and the issuer in `/api/v1/auth/config`. Wardrowbe has no metrics endpoint |
+| Monitoring | The cluster-wide alerts on pod readiness and on the 5xx ratio through Traefik; no Uptime Kuma monitor. `stacks/wardrobe/verify.sh` checks the rollout, `/api/v1/health/ready` and the issuer in `/api/v1/auth/config`. Wardrowbe has no metrics endpoint |
 
 Probes: liveness `GET /api/v1/health`, readiness `GET /api/v1/health/ready` (runs `SELECT 1`). `/api/v1/health/ai` is not a probe: it calls `GET /v1/models`, which claude-agent-service does not serve, so it always reports the AI endpoint unhealthy. That check only logs and gates nothing.
 

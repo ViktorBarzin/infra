@@ -658,7 +658,6 @@ module "anubis_ingress" {
   turnstile        = false # it is the fallback; gating it would loop
   anti_ai_scraping = false
   homepage_enabled = false
-  external_monitor = false
 }
 
 # challenge.viktorbarzin.me: POST /verify from the challenge page
@@ -678,7 +677,6 @@ module "challenge_ingress" {
   turnstile         = false
   anti_ai_scraping  = false
   homepage_enabled  = false
-  external_monitor  = false
 }
 
 # /_gate/verify on forgejo, for challenge pages the canary
@@ -699,7 +697,6 @@ module "ingress" {
   tls_secret_name   = var.tls_secret_name
   extra_middlewares = ["traefik-real-ip@kubernetescrd"]
   homepage_enabled  = false
-  external_monitor  = false
 }
 
 # The canary's single "auth" middleware became the strict entry of gate_auth.

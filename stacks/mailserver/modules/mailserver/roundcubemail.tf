@@ -288,6 +288,17 @@ resource "kubernetes_deployment" "roundcubemail" {
             container_port = 80
             protocol       = "TCP"
           }
+          # /: the Roundcube login page, served before any sign-in.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 80
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           volume_mount {
             name       = "html"
             mount_path = "/var/www/html"

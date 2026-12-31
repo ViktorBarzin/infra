@@ -53,6 +53,17 @@ resource "kubernetes_deployment" "echo" {
           port {
             container_port = 8443
           }
+          # Readiness: GET / echoes the request back with 200; the app has no auth.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 8080
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "10m"
@@ -275,6 +286,5 @@ module "failover_canary_ingress" {
   dns_type         = "proxied"
   turnstile        = false
   anti_ai_scraping = false
-  external_monitor = false
   homepage_enabled = false
 }

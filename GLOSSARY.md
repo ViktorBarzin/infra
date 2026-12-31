@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load, periodic work, router configuration, office documents, repositories, and people and their access; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load, periodic work, router configuration, office documents, repositories, people and their access, and web traffic through Cloudflare; add other areas as their terms settle.
 
 ## Language
 
@@ -685,3 +685,17 @@ _Avoid_: service (a Property may span several services), resource, app
 **Grant**:
 One **Person**'s use of one **Property**, with that Property's settings for them.
 _Avoid_: access, permission, membership
+
+### Web traffic and Cloudflare
+
+**Cloudflare request**:
+A request Cloudflare receives for one of our domains, whether its cache answers it or it goes on to Traefik.
+_Avoid_: edge request (edge is a **Dependency edge**), CDN hit
+
+**Origin request**:
+A request that Traefik serves, whether it came through Cloudflare, straight from the internet, from a home network or from inside the cluster.
+_Avoid_: backend request, origin pull
+
+**Probe**:
+A request our own monitoring sends to check that a site answers through Traefik or Cloudflare, from Gatus, HetrixTools, Uptime Kuma or Prometheus. A Kubernetes readiness probe, which goes straight to the pod, is not a Probe.
+_Avoid_: health check (that is the app's own endpoint), ping, monitor traffic

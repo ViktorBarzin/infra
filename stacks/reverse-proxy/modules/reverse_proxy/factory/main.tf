@@ -104,20 +104,6 @@ variable "dns_type" {
   }
 }
 
-# Uptime Kuma external monitor: when true, annotate the ingress so the
-# external-monitor-sync CronJob creates a `[External] <name>` monitor pointing
-# at https://<host>. Null means "follow dns_type" — enabled when proxied.
-variable "external_monitor" {
-  type        = bool
-  default     = null
-  description = "Enable Uptime Kuma external monitor. null = auto (enabled when dns_type == 'proxied')."
-}
-
-variable "external_monitor_name" {
-  type        = string
-  default     = null
-  description = "Override the monitor label. Defaults to the ingress hostname label."
-}
 variable "cloudflare_zone_id" {
   type    = string
   default = "fd2c5dd4efe8fe38958944e74d0ced6d"
@@ -281,23 +267,6 @@ resource "kubernetes_service" "lean" {
   }
 }
 
-locals {
-  # External monitor defaults: on when proxied, off otherwise. Explicit bool overrides.
-  effective_external_monitor = var.external_monitor != null ? var.external_monitor : (var.dns_type == "proxied")
-
-  # Emit the annotation when effective is true (positive signal), or when the
-  # caller explicitly set external_monitor=false (opt-out). When the caller
-  # leaves it null AND dns_type != "proxied", emit nothing — the sync script's
-  # default opt-in (any *.viktorbarzin.me ingress) keeps monitoring services
-  # that are publicly reachable via routes we don't manage here.
-  external_monitor_annotations = local.effective_external_monitor ? merge(
-    { "uptime.viktorbarzin.me/external-monitor" = "true" },
-    var.external_monitor_name != null ? { "uptime.viktorbarzin.me/external-monitor-name" = var.external_monitor_name } : {},
-    ) : (var.external_monitor == false ?
-    { "uptime.viktorbarzin.me/external-monitor" = "false" } : {}
-  )
-}
-
 resource "kubernetes_ingress_v1" "proxied-ingress" {
   metadata {
     name      = var.name
@@ -321,7 +290,6 @@ resource "kubernetes_ingress_v1" "proxied-ingress" {
       "traefik.ingress.kubernetes.io/service.serverstransport" = !local.lean && var.backend_protocol == "HTTPS" ? "traefik-insecure-skip-verify@kubernetescrd" : null
       }, var.extra_annotations,
       var.dns_type != "none" ? { "cloudflare.viktorbarzin.me/dns-type" = var.dns_type } : {},
-      local.external_monitor_annotations,
     )
   }
 
@@ -379,7 +347,7 @@ resource "kubernetes_manifest" "custom_csp" {
 # Cloudflare DNS records — created automatically when dns_type is set.
 # Proxied hostnames create NO record: they ride the zone-wide * wildcard
 # CNAME (ADR-0021, stacks/cloudflared). dns_type = "proxied" still records
-# intent and drives the external-monitor annotation. (This factory never
+# intent. (This factory never
 # serves the apex, so unlike modules/kubernetes/ingress_factory there is no
 # "@" carve-out.)
 

@@ -94,6 +94,17 @@ resource "kubernetes_deployment" "qbittorrent" {
           port {
             container_port = 8080
           }
+          # /: the WebUI login page, served without a session.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 8080
+            }
+            initial_delay_seconds = 15
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "PUID"
             value = 1000

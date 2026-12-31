@@ -197,10 +197,15 @@ module "ingress" {
   # call this with SERVICE_API_KEY in headers. Programmatic clients can't
   # follow Authentik 302s.
   # auth = "none": Smart-home automation API — SERVICE_API_KEY in headers; programmatic clients cannot follow Authentik redirects.
-  auth      = "none"
-  dns_type  = "proxied"
-  namespace = kubernetes_namespace.tuya-bridge.metadata[0].name
-  name      = "tuya-bridge"
+  auth = "none"
+  # Home-only: the only clients are Home Assistant instances on the home
+  # LANs. The public A record points at the internal Traefik LB, and
+  # home-lans-only drops any other source at Traefik, so the polls never
+  # take the Cloudflare tunnel.
+  dns_type          = "internal"
+  extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
+  namespace         = kubernetes_namespace.tuya-bridge.metadata[0].name
+  name              = "tuya-bridge"
   # No Turnstile gate: machine-only API (docs/plans/2026-10-16-turnstile-sitewide-design.md).
   turnstile       = false
   tls_secret_name = var.tls_secret_name

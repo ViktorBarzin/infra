@@ -90,6 +90,17 @@ resource "kubernetes_deployment" "excalidraw" {
           port {
             container_port = 8080
           }
+          # Readiness: GET / is the drawing list page; the Go server reads the user from Authentik headers set at the ingress and needs none to serve it.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 8080
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "DATA_DIR"
             value = "/data"

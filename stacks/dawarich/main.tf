@@ -161,6 +161,17 @@ resource "kubernetes_deployment" "dawarich" {
             name           = "http"
             container_port = 3000
           }
+          # /api/v1/health is Dawarich's unauthenticated health endpoint ({"status":"ok"}). Puma listens about 65 s after start.
+          readiness_probe {
+            http_get {
+              path = "/api/v1/health"
+              port = 3000
+            }
+            initial_delay_seconds = 30
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           command = ["web-entrypoint.sh"]
           args    = ["bin/rails", "server", "-p", "3000", "-b", "::"]
           env {

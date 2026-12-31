@@ -85,21 +85,64 @@ groups:
             -p '[{"op":"replace","path":"/spec/ports/2/targetPort","value":"websecure"}]'`
             after confirming the index, then re-check the mapping.
 
+      # One check that Traefik serves (job traefik-path). Per-app health is
+      # each pod's readiness probe plus PodStuckNotReady; this probe proves
+      # the shared layer in front of them. It connects to the LB IP
+      # 10.0.20.203 and asks for failover-canary.viktorbarzin.me/healthz by
+      # SNI and Host, an nginx answer with no app behind it, so a failure is
+      # the LB, Traefik or its routing, not an app, DNS or Cloudflare.
+      # Probed every 30s; 2m is 4 failed rounds in a row.
+      - alert: TraefikPathDown
+        expr: probe_success{job="traefik-path"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Traefik does not serve through its LB IP 10.0.20.203"
+          description: >-
+            The traefik-path probe of https://10.0.20.203/healthz with Host and
+            SNI failover-canary.viktorbarzin.me has failed for 2m. Every
+            ingress on the internal path is likely down. Test by hand:
+            `curl --resolve failover-canary.viktorbarzin.me:443:10.0.20.203
+            https://failover-canary.viktorbarzin.me/healthz` (expects `ok`).
+            Connection refused: check the Service ports as in
+            IngressAllTargetsUnreachable. TLS error: check the wildcard
+            certificate. 404: Traefik lost its routers (TraefikReplicaConfigStale).
+            Other status: check the failover-canary pod in namespace echo.
+
+      # Ingress backends outside the cluster (job external-backends, targets
+      # in authentik_walloff_probe.tf) have no pod, so no readiness probe.
+      # This probes each one directly, not through Traefik. Probed every 2m.
+      - alert: ExternalBackendDown
+        expr: probe_success{job="external-backends"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outside-cluster ingress backend {{ $labels.backend }} is down"
+          description: >-
+            The direct probe of {{ $labels.instance }} has failed for 10m, so
+            https://{{ $labels.backend }}.viktorbarzin.me cannot work either.
+            The backend is a LAN host, not a pod: check the host itself.
+            `probe_http_status_code{job="external-backends"}` tells a refused
+            connection (0) from an error answer.
+
       # The detector going away must not read as healthy. max() over an empty
       # selector returns NO series, so the rule above evaluates to nothing and
       # goes silent — the same absence trap the Loki rules hit needing
       # `or vector(0)`. If the probe job is renamed or its targets removed,
       # this fires instead of leaving a comfortable silence.
       - alert: IngressReachabilityProbesAbsent
-        expr: absent(up{job="blackbox-authentik-walloff"})
+        expr: absent(up{job="blackbox-authentik-walloff"}) or absent(up{job="traefik-path"})
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "Ingress reachability probes are gone — IngressAllTargetsUnreachable cannot fire"
           description: >-
-            The blackbox-authentik-walloff scrape job has no series, so the
-            total-ingress-outage detector has nothing to evaluate. Restore
+            The blackbox-authentik-walloff or traefik-path scrape job has no
+            series, so the total-ingress-outage detectors have nothing to
+            evaluate. Restore
             the job or repoint the alert at whatever replaced it.
       # Detects a Traefik replica whose K8s Ingress informer cache has gone
       # stale — pod reloads at a fraction of the rate of peers, returns 404

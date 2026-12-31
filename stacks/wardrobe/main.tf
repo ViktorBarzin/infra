@@ -668,7 +668,5 @@ module "ingress_api" {
     "traefik-real-ip@kubernetescrd",
     "wardrobe-wardrobe-rate-limit@kubernetescrd",
   ]
-  # The "/" ingress above already carries the host's Uptime Kuma monitor.
-  external_monitor = false
   homepage_enabled = false
 }

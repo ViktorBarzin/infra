@@ -133,6 +133,17 @@ resource "kubernetes_deployment" "prowlarr" {
           port {
             container_port = 9696
           }
+          # /ping: the *arr unauthenticated health route.
+          readiness_probe {
+            http_get {
+              path = "/ping"
+              port = 9696
+            }
+            initial_delay_seconds = 15
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "PUID"
             value = 1000

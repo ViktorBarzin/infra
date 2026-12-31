@@ -234,7 +234,7 @@ alertmanager:
       - source_matchers:
           - alertname = TraefikReplicaConfigStale
         target_matchers:
-          - alertname =~ "HighServiceErrorRate|HighService4xxRate|HighServiceLatency|TraefikHighOpenConnections|IngressTTFBHigh|IngressTTFBCritical|TvIngressStalled|IngressErrorRate5xxHigh|ForwardAuthFallbackActive|AnubisChallengeStoreErrors|ExternalAccessDivergence"
+          - alertname =~ "HighServiceErrorRate|HighService4xxRate|HighServiceLatency|TraefikHighOpenConnections|IngressTTFBHigh|IngressTTFBCritical|TvIngressStalled|IngressErrorRate5xxHigh|ForwardAuthFallbackActive|AnubisChallengeStoreErrors"
       # HA down → every sensor goes unavailable. One root-cause alert is enough.
       # HomeAssistantMassUnavailable is listed for a flapping scrape rather than
       # a clean outage: a fully-down HA takes haos_entity_available with it, and
@@ -372,7 +372,7 @@ alertmanager:
       - source_matchers:
           - alertname =~ "WANGatewayUnreachable|InternetEgressDown"
         target_matchers:
-          - alertname =~ "ExternalDNSResolutionDown|EgressOnlyDivergence|CloudflaredTunnelConnLoss|EmailRoundtripFailing|EmailRoundtripStale|ExternalAccessDivergence"
+          - alertname =~ "ExternalDNSResolutionDown|EgressOnlyDivergence|CloudflaredTunnelConnLoss|EmailRoundtripFailing|EmailRoundtripStale"
       # Tailscale subnet-router cascade. The router IS pfSense and its clients
       # reach it over DERP/WAN, so a dead pfSense VM, a dead WAN, or a dead
       # Headscale control plane all take the tailnet path down as a SYMPTOM.
@@ -1814,6 +1814,55 @@ extraScrapeConfigs: |
       - targets: ["https://headscale.viktorbarzin.me/health"]
         labels:
           service: 'traefik'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 'blackbox-exporter.monitoring.svc.cluster.local:9115'
+  # --- Traefik path: one check that Traefik serves ---------------------------
+  # Per-app health is each pod's readiness probe; this single probe proves
+  # the shared path in front of them: the LB IP 10.0.20.203, Traefik and its
+  # routing. It connects to the LB IP and asks for failover-canary by SNI and
+  # Host (module http_traefik_path, authentik_walloff_probe.tf), so neither
+  # DNS nor Cloudflare is in the path. Alert: TraefikPathDown
+  # (alert_rules/traefik-ingress.yaml).
+  - job_name: 'traefik-path'
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    metrics_path: /probe
+    params:
+      module: [http_traefik_path]
+    static_configs:
+      - targets: ["https://10.0.20.203/healthz"]
+        labels:
+          service: 'traefik'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 'blackbox-exporter.monitoring.svc.cluster.local:9115'
+  # --- Outside-cluster ingress backends --------------------------------------
+  # Ingress backends that live outside the cluster (Services with manual
+  # Endpoints, ExternalName Services, stacks/reverse-proxy) have no pod and
+  # so no readiness probe. Each one that Traefik served in the last 7 days is
+  # probed here straight at the backend address, not through Traefik.
+  # Targets: external_backend_targets in authentik_walloff_probe.tf.
+  # Alert: ExternalBackendDown (alert_rules/traefik-ingress.yaml).
+  - job_name: 'external-backends'
+    scrape_interval: 2m
+    scrape_timeout: 15s
+    metrics_path: /probe
+    static_configs:
+%{ for name, t in external_backend_targets ~}
+      - targets: ["${t.target}"]
+        labels:
+          backend: "${name}"
+          __param_module: "${t.module}"
+%{ endfor ~}
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target

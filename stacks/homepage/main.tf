@@ -213,6 +213,21 @@ resource "kubernetes_deployment" "cache_proxy" {
           port {
             container_port = 80
           }
+          # /api/healthcheck is Homepage's login-free health endpoint, proxied by nginx; Homepage answers 400 unless Host is in HOMEPAGE_ALLOWED_HOSTS.
+          readiness_probe {
+            http_get {
+              path = "/api/healthcheck"
+              port = 80
+              http_header {
+                name  = "Host"
+                value = "home.viktorbarzin.me"
+              }
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = { cpu = "10m", memory = "64Mi" }
             limits   = { memory = "64Mi" }

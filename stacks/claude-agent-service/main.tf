@@ -1327,8 +1327,7 @@ resource "kubernetes_service" "claude_agent" {
     namespace = kubernetes_namespace.claude_agent.metadata[0].name
     labels    = local.labels
     annotations = {
-      # This service has no ingress, so external-monitor-sync never sees it and
-      # nothing in Uptime Kuma watched it. These annotations make
+      # This service has no ingress. These annotations make
       # internal-monitor-sync create `[Internal] claude-agent-service`, probing
       # http://claude-agent-service.claude-agent.svc.cluster.local:8080/health
       # every 5 minutes. Same endpoint the kubelet probes, so a monitor going

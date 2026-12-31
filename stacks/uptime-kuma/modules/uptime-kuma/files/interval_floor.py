@@ -8,7 +8,7 @@ Left alone:
 - paused monitors (an edit would restart them);
 - push monitors (their interval is the expected push period);
 - monitors a sync owns: the names in local.internal_monitors and anything
-  prefixed "[External] " or "[Internal] ";
+  prefixed "[Internal] ";
 - names on the allowlist (local.fast_monitor_names), the monitors that are
   deliberately faster.
 Monitors at or above FLOOR are never changed. Only `interval` is edited.
@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Protocol
 
 FLOOR = 600
-OWNED_PREFIXES = ("[External] ", "[Internal] ")
+OWNED_PREFIXES = ("[Internal] ",)
 
 
 class KumaApi(Protocol):

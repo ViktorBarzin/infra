@@ -90,6 +90,17 @@ resource "kubernetes_deployment" "k8s_portal" {
           port {
             container_port = 3000
           }
+          # / is the portal's landing page; it renders without a login.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 3000
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
 
           volume_mount {
             name       = "config"

@@ -59,6 +59,22 @@ resource "kubernetes_deployment" "blog" {
           port {
             container_port = 80
           }
+          # "/" is the static site, no login. The Host header picks the
+          # viktorbarzin.me server block; the default block only 301s.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 80
+              http_header {
+                name  = "Host"
+                value = "viktorbarzin.me"
+              }
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
         }
 
         container {

@@ -264,23 +264,6 @@ variable "dns_type" {
   }
 }
 
-# Uptime Kuma external monitor: when true, annotate the ingress so the
-# external-monitor-sync CronJob creates a `[External] <name>` monitor pointing
-# at https://<host>. Null means "follow dns_type" — enabled when the ingress
-# has a PUBLIC DNS record (proxied or non-proxied; 'internal' records are not
-# externally reachable, so no external monitor).
-variable "external_monitor" {
-  type        = bool
-  default     = null
-  description = "Enable Uptime Kuma external monitor. null = auto (enabled when dns_type is 'proxied' or 'non-proxied')."
-}
-
-variable "external_monitor_name" {
-  type        = string
-  default     = null
-  description = "Override the monitor label. Defaults to the ingress hostname label (e.g. 'dawarich' for dawarich.viktorbarzin.me)."
-}
-
 # Cloudflare config defaults — override via variables if these change.
 # Source of truth: config.tfvars (cloudflare_zone_id, cloudflare_tunnel_id, public_ip, public_ipv6)
 variable "cloudflare_zone_id" {
@@ -372,26 +355,6 @@ locals {
   allowed_groups_annotations = var.auth == "required" ? {
     "authentik.viktorbarzin.me/allowed-groups" = join(",", var.allowed_groups)
   } : {}
-
-  # External monitor enabled by default when the ingress has a public DNS
-  # record (either CF-proxied or direct A/AAAA). 'internal' records resolve
-  # publicly but are unroutable from outside, so they get no external monitor.
-  # Explicit bool overrides.
-  effective_external_monitor = var.external_monitor != null ? var.external_monitor : (var.dns_type == "proxied" || var.dns_type == "non-proxied")
-
-  # Emit the annotation when effective is true (positive signal), or when the
-  # caller explicitly set external_monitor=false (opt-out). When the caller
-  # leaves it null AND dns_type="none", emit nothing — the sync script's
-  # default opt-in (any *.viktorbarzin.me ingress) keeps monitoring services
-  # that are publicly reachable via routes we don't manage here (e.g.
-  # helm-provisioned ingresses, services behind cloudflared tunnel with DNS
-  # set elsewhere).
-  external_monitor_annotations = local.effective_external_monitor ? merge(
-    { "uptime.viktorbarzin.me/external-monitor" = "true" },
-    var.external_monitor_name != null ? { "uptime.viktorbarzin.me/external-monitor-name" = var.external_monitor_name } : {},
-    ) : (var.external_monitor == false ?
-    { "uptime.viktorbarzin.me/external-monitor" = "false" } : {}
-  )
 
   ns_to_group = {
     monitoring      = "Infrastructure"
@@ -508,7 +471,6 @@ resource "kubernetes_ingress_v1" "proxied-ingress" {
       "traefik.ingress.kubernetes.io/router.entrypoints" = "websecure"
       }, local.homepage_defaults, var.extra_annotations,
       var.dns_type != "none" ? { "cloudflare.viktorbarzin.me/dns-type" = var.dns_type } : {},
-      local.external_monitor_annotations,
       local.allowed_groups_annotations,
     )
   }
@@ -637,7 +599,7 @@ resource "kubectl_manifest" "sablier" {
             failOpen        = true
             # Monitors must never wake a parked workload NOR refresh its
             # session: matching UAs get an immediate 200 (Go regexps).
-            # Uptime-Kuma = external monitors; Go-http-client = blackbox-
+            # Uptime-Kuma = Kuma monitors; Go-http-client = blackbox-
             # exporter's default UA (and stray Go probes — enrolled apps have
             # no legit Go-client consumers; revisit if one appears).
             ignoreUserAgent = [
@@ -669,8 +631,7 @@ resource "kubectl_manifest" "sablier" {
 #
 # Proxied hostnames ride the zone-wide * wildcard CNAME (ADR-0021, declared
 # in stacks/cloudflared) — dns_type = "proxied" still means "publicly served
-# via the Cloudflare tunnel" and still drives the external-monitor
-# annotation, but creates NO per-name record (the free plan caps the zone at
+# via the Cloudflare tunnel", but creates NO per-name record (the free plan caps the zone at
 # 200 records; per-name CNAMEs duplicated the tunnel's *.viktorbarzin.me
 # catch-all). ONE exception: a DNS wildcard never matches the zone apex, so
 # the root-domain ingress (stacks/blog, effective host == root_domain →

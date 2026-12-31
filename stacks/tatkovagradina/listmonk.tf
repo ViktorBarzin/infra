@@ -487,8 +487,6 @@ module "listmonk_ingress" {
   # Listmonk's own login. The shop reaches the API inside the cluster.
   auth     = "required"
   dns_type = "proxied"
-  # The public ingress below carries the /health monitor.
-  external_monitor = false
   extra_annotations = {
     "gethomepage.dev/enabled"     = "true"
     "gethomepage.dev/name"        = "Tatkova Gradina Newsletter"
@@ -511,12 +509,10 @@ module "listmonk_public_ingress" {
   auth     = "none"
   dns_type = "proxied"
   # Mail clients and image proxies fetch these paths and solve no challenge.
-  anti_ai_scraping      = false
-  turnstile             = false
-  external_monitor_name = "newsletter-tatkovagradina"
-  extra_middlewares     = ["traefik-strip-auth-headers@kubernetescrd"]
+  anti_ai_scraping  = false
+  turnstile         = false
+  extra_middlewares = ["traefik-strip-auth-headers@kubernetescrd"]
   extra_annotations = {
-    "uptime.viktorbarzin.me/external-monitor-path" = "/health"
-    "gethomepage.dev/enabled"                      = "false"
+    "gethomepage.dev/enabled" = "false"
   }
 }

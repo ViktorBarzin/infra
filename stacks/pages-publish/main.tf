@@ -419,7 +419,6 @@ module "ingress_state" {
   # A JSON endpoint, not a page: the anti-AI middleware inspects user agents.
   anti_ai_scraping = false
   dns_type         = "none"
-  external_monitor = false
   # A value is at most 4096 bytes; the app checks exactly, this stops a flood early.
   max_body_size = "16k"
   extra_annotations = {

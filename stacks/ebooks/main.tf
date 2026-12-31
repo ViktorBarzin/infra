@@ -483,6 +483,17 @@ resource "kubernetes_deployment" "calibre-web-automated" {
             period_seconds    = 30
             failure_threshold = 6
           }
+          # Readiness: GET / is the calibre-web login page, served with 200 to anonymous clients. The startup probe already gates the slow cwa-init.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 8083
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "50m"
@@ -1008,6 +1019,17 @@ resource "kubernetes_deployment" "book_search" {
             }
             initial_delay_seconds = 10
             period_seconds        = 30
+          }
+          # Readiness: GET /health returns {"status":"ok"} with no login. The startup probe already gates the slow cold start.
+          readiness_probe {
+            http_get {
+              path = "/health"
+              port = 8000
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
           }
           volume_mount {
             name       = "cwa-ingest"

@@ -1699,7 +1699,6 @@ module "ingress-immich-shares" {
   extra_middlewares       = ["traefik-immich-rate-limit@kubernetescrd"]
   anti_ai_scraping        = false
   homepage_enabled        = false
-  external_monitor        = false
 }
 
 module "ingress-immich" {

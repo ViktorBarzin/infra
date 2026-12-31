@@ -512,6 +512,17 @@ resource "kubernetes_deployment" "forgejo" {
             container_port = 2222
             protocol       = "TCP"
           }
+          # Readiness: GET /api/healthz is the Forgejo health endpoint (checks the database and cache), no login.
+          readiness_probe {
+            http_get {
+              path = "/api/healthz"
+              port = 3000
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
         }
         volume {
           name = "data"
@@ -717,12 +728,11 @@ module "ingress" {
   # robots.txt open: Google has to fetch a page to see its noindex.
   search_noindex = true
   extra_annotations = {
-    "gethomepage.dev/enabled"                      = "true"
-    "gethomepage.dev/name"                         = "Forgejo"
-    "gethomepage.dev/description"                  = "Git hosting"
-    "gethomepage.dev/icon"                         = "forgejo.png"
-    "gethomepage.dev/group"                        = "Development & CI"
-    "gethomepage.dev/pod-selector"                 = ""
-    "uptime.viktorbarzin.me/external-monitor-path" = "/api/healthz"
+    "gethomepage.dev/enabled"      = "true"
+    "gethomepage.dev/name"         = "Forgejo"
+    "gethomepage.dev/description"  = "Git hosting"
+    "gethomepage.dev/icon"         = "forgejo.png"
+    "gethomepage.dev/group"        = "Development & CI"
+    "gethomepage.dev/pod-selector" = ""
   }
 }

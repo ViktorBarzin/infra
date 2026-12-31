@@ -93,6 +93,17 @@ resource "kubernetes_deployment" "priority-pass" {
           port {
             container_port = 3000
           }
+          # /: the public landing page, served without login by the frontend the Service targets.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 3000
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "BACKEND_URL"
             value = "http://127.0.0.1:8000"

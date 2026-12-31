@@ -40,9 +40,9 @@ groups:
         # traefik_service_request_duration_seconds_bucket carries no path
         # label (code, instance, job, method, protocol, service), so the
         # camera route cannot be dropped on its own. What still covers
-        # ha-sofia: four active uptime-kuma monitors (ha-sofia-public,
-        # ha-sofia-internal and ha-sofia-direct on /manifest.json, and
-        # [External] ha-sofia) plus healthcheck checks 26-29 and 45. Those
+        # ha-sofia: three active uptime-kuma monitors (ha-sofia-public,
+        # ha-sofia-internal and ha-sofia-direct on /manifest.json) plus
+        # healthcheck checks 26-29 and 45. Those
         # are availability, not latency, which is the signal given up here.
         #
         # 2026-09-28: 5xx responses left out, and five more services excluded,
@@ -467,6 +467,29 @@ groups:
           severity: critical
         annotations:
           summary: "5xx rate on {{ $labels.service }}: {{ $value | printf \"%.1f\" }}% (threshold: 5% for 10m)"
+      - alert: ServiceMostly5xx
+        # The low-traffic case IngressErrorRate5xxHigh and HighServiceErrorRate
+        # cannot see: their 0.1 req/s floor (90 requests in 15m) hides an app
+        # that answers few requests and fails most of them. This one needs
+        # only 5 5xx answers in 15m, and fires when they are more than half of
+        # the service's answers. Left out: load-test routes, as above;
+        # traefik-error-pages, which renders the error page for other
+        # services' 5xx and so is mostly 5xx by design; and
+        # echo-failover-canary, which answers 502 on request for the outage
+        # Worker check (stacks/echo).
+        expr: |
+          (
+            sum by (service) (increase(traefik_service_requests_total{code=~"5..", service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m]))
+            / sum by (service) (increase(traefik_service_requests_total{service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m]))
+          ) > 0.5
+          and sum by (service) (increase(traefik_service_requests_total{code=~"5..", service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m])) >= 5
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: {{ $value | humanizePercentage }} of its answers in 15m are 5xx"
+          description: "More than half of this Traefik service's answers over the last 15 minutes were 5xx, with at least 5 of them. The backend pod is answering but failing: read its logs. A 502 or 504 means Traefik could not reach it; a 500 or 503 came from the app."
       - alert: AnubisChallengeStoreErrors
         # Anubis exposes only Go-runtime metrics on :9090 (no anubis_* /
         # challenge_* counters), so we proxy via Traefik on services whose

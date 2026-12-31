@@ -369,7 +369,6 @@ module "ingress" {
   auth             = "none"
   anti_ai_scraping = false
   dns_type         = "proxied"
-  external_monitor = false
   namespace        = kubernetes_namespace.nextcloud_todos.metadata[0].name
   name             = "nextcloud-todos"
   homepage_group   = "Automation"

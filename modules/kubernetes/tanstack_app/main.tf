@@ -546,7 +546,6 @@ module "ingress_extra" {
 
   auth                           = "app"
   dns_type                       = "none"
-  external_monitor               = false
   homepage_enabled               = false
   namespace                      = kubernetes_namespace.this.metadata[0].name
   name                           = "${var.name}-${replace(each.value, ".", "-")}"

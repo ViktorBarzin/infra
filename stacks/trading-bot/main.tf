@@ -379,6 +379,17 @@ resource "kubernetes_deployment" "trading-bot-frontend" {
             container_port = 80
             protocol       = "TCP"
           }
+          # /health is proxied by the dashboard nginx to api-gateway's login-free /health, so it checks both containers.
+          readiness_probe {
+            http_get {
+              path = "/health"
+              port = 80
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "10m"

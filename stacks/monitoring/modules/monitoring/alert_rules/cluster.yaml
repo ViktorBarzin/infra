@@ -77,15 +77,36 @@ groups:
           severity: info
         annotations:
           summary: "CPU usage on {{ $labels.node }}: {{ $value | printf \"%.0f\" }}% (threshold: 60%)"
-      # - name: PodStuckNotReady
-      #   rules:
-      #   - alert: PodStuckNotReady
-      #     expr: kube_pod_status_ready{condition="true"} == 0
-      #     for: 5m
-      #     labels:
-      #       severity: page
-      #     annotations:
-      #       summary: Pod stuck not ready.
+      # Per-app health: a pod that should be serving has failed its
+      # readiness probe for 10m. Most ingress-backed apps have an HTTP
+      # readiness probe, so this is the app-layer check that replaced one
+      # outside probe per app. Left out: finished pods (Succeeded, Failed),
+      # Pending pods (PodStuckPending), Job pods, Cloud's p-* namespaces, and
+      # pods of Sablier-enrolled Deployments, whose wake and park
+      # SablierWakeFailed reports. kube_pod_owner and kube_pod_labels are
+      # dropped at scrape, so the owner comes from kube_pod_info's
+      # created_by_* labels and the Deployment from the ReplicaSet name
+      # without its hash. `for: 10m`: some apps take ~100 s to start.
+      - alert: PodStuckNotReady
+        expr: |
+          max by (namespace, pod) (kube_pod_status_ready{condition="true", namespace!~"p-.*"}) == 0
+          unless on (namespace, pod) (kube_pod_status_phase{phase=~"Succeeded|Failed|Pending"} == 1)
+          unless on (namespace, pod) kube_pod_info{created_by_kind="Job"}
+          unless on (namespace, pod) (
+            label_replace(kube_pod_info{created_by_kind="ReplicaSet"}, "deployment", "$1", "created_by_name", "(.+)-[a-z0-9]+")
+            * on (namespace, deployment) group_left ()
+            (kube_deployment_labels{label_sablier_enable="true"} == 1)
+          )
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is running but not Ready for 10m"
+          description: >-
+            Its readiness probe keeps failing, so Kubernetes sends it no
+            traffic. `kubectl -n {{ $labels.namespace }} describe pod
+            {{ $labels.pod }}` shows the probe and its last failure; then
+            read the container logs.
       - alert: DeploymentReplicasMismatch
         # Sablier-enrolled deployments excluded (ADR-0022): their wake
         # transients would double-fire alongside SablierWakeFailed, which

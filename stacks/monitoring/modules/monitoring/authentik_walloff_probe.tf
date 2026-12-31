@@ -127,6 +127,29 @@ locals {
     "pages-bundle"       = { module = "http_pages_public", url = "https://pages.viktorbarzin.me/c/${local.pages_canary_cap}/canary.json" }
   }
 
+  # Outside-cluster ingress backends that Traefik served in the 7 days to
+  # 2026-12-31 (traefik_service_requests_total and Loki, user agents other
+  # than uptime probes). Each is probed straight at the address the
+  # reverse-proxy ExternalName Service names, so a failure means the backend,
+  # not Traefik. Job external-backends, alert ExternalBackendDown.
+  # Left out on purpose:
+  # - reverse-proxy backends with no traffic in 7 days (nas, files, idrac,
+  #   docker, london, mbp14, mladost3, valchedrym, pi, opnsense, gw);
+  # - t3-windows-wizard/-emo: probed already by job vm300-endpoints;
+  # - the devvm backends at 10.0.10.10 (terminal, t3code, agentmd, ac): the
+  #   devvm firewall and ClusterNetworkPolicy devvm-lobby-ports-monitoring
+  #   admit only 7684 and 8710 from monitoring, both scraped already by jobs
+  #   terminal-lobby and agent-api, and node_exporter covers the host.
+  # Add one by checking it answers from the blackbox pod first:
+  #   kubectl -n monitoring exec deploy/blackbox-exporter -- wget -qO- \
+  #     'http://localhost:9115/probe?module=http_external_backend&target=<url>'
+  external_backend_targets = {
+    "ha-london"       = { module = "http_external_backend", target = "http://ha-london.viktorbarzin.lan:8123/" }
+    "ha-sofia"        = { module = "http_external_backend", target = "http://ha-sofia.viktorbarzin.lan:8123/" }
+    "music-assistant" = { module = "http_external_backend", target = "http://ha-sofia.viktorbarzin.lan:8095/" }
+    "proxmox"         = { module = "http_external_backend", target = "https://proxmox.viktorbarzin.lan:8006/" }
+  }
+
   authentik_walloff_options_targets = {
     # T3 native-client CORS preflight (rule 4 of stacks/t3code
     # kubernetes_manifest.t3_native_ingressroute): T3 desktop's renderer
@@ -269,6 +292,55 @@ resource "kubernetes_config_map" "blackbox_exporter_config" {
             valid_http_versions             = ["HTTP/1.1", "HTTP/2.0"]
             valid_status_codes              = [200]
             fail_if_body_not_matches_regexp = ["SANDBOX ="]
+          }
+        }
+        # Traefik path (job traefik-path, alert TraefikPathDown). Connects to
+        # the Traefik LB IP itself (the target URL) and asks for the
+        # failover-canary host by SNI and Host header, so DNS and Cloudflare
+        # are out of the path and only the LB, Traefik and its routing are in
+        # it. failover-canary (stacks/echo) is used rather than echo because
+        # echo sits behind the public-auth outpost and answers a 302 to
+        # Authentik, which would tie this check to Authentik. /healthz is an
+        # nginx `return 200 "ok"` with no backend of its own.
+        http_traefik_path = {
+          prober  = "http"
+          timeout = "10s"
+          http = {
+            method = "GET"
+            headers = {
+              Host = "failover-canary.viktorbarzin.me"
+            }
+            tls_config = {
+              server_name = "failover-canary.viktorbarzin.me"
+            }
+            no_follow_redirects             = true
+            preferred_ip_protocol           = "ip4"
+            ip_protocol_fallback            = false
+            fail_if_not_ssl                 = true
+            valid_http_versions             = ["HTTP/1.1", "HTTP/2.0"]
+            valid_status_codes              = [200]
+            fail_if_body_not_matches_regexp = ["^ok$"]
+          }
+        }
+        # Outside-cluster ingress backends (job external-backends, alert
+        # ExternalBackendDown). Any HTTP answer below 500 means the backend
+        # is up: a LAN appliance may answer 401/403 or redirect to its login
+        # page. Redirects are not followed, so a redirect to another host is
+        # not probed. TLS is not verified: these backends use self-signed
+        # certificates.
+        http_external_backend = {
+          prober  = "http"
+          timeout = "10s"
+          http = {
+            method                = "GET"
+            no_follow_redirects   = true
+            preferred_ip_protocol = "ip4"
+            ip_protocol_fallback  = false
+            valid_http_versions   = ["HTTP/1.0", "HTTP/1.1", "HTTP/2.0"]
+            valid_status_codes    = [200, 201, 204, 301, 302, 303, 307, 308, 400, 401, 403, 404, 405]
+            tls_config = {
+              insecure_skip_verify = true
+            }
           }
         }
         # ICMP egress probes (added 2026-06-28 after the 2026-06-27 pfSense

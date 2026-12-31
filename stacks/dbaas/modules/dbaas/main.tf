@@ -1039,6 +1039,17 @@ resource "kubernetes_deployment" "phpmyadmin" {
           port {
             container_port = 80
           }
+          # "/" is phpMyAdmin's login page: it answers 200 without a session and runs PHP.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 80
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "PMA_HOST"
             value = var.cluster_master_service
@@ -2496,6 +2507,17 @@ resource "kubernetes_deployment" "pgadmin" {
           port {
             container_port = 80
             name           = "web"
+          }
+          # /misc/ping is pgAdmin's unauthenticated health endpoint (answers PING). First start takes about 85 s.
+          readiness_probe {
+            http_get {
+              path = "/misc/ping"
+              port = 80
+            }
+            initial_delay_seconds = 30
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
           }
           volume_mount {
             name       = "pgadmin"

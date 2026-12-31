@@ -2,8 +2,7 @@
 # Checks scripts/tg-after-apply, which scripts/tg runs after an apply: it reads
 # the apply's output and starts a run of a sync job only when the apply
 # changed something that job copies (a Cloudflare record for
-# internal-view-sync, an Ingress for external-monitor-sync, a Service for
-# internal-monitor-sync, or the job's own resources). A fake kubectl records
+# internal-view-sync, a Service for internal-monitor-sync, or the job's own resources). A fake kubectl records
 # each call.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,7 +29,7 @@ check "a record that was only planned or still creating starts nothing" '[ -z "$
   ci "module.ingress.kubernetes_deployment.app: Modifications complete after 3s [id=a/app]"
   ci "kubernetes_cron_job_v1.backup: Modifications complete after 0s [id=a/backup]"
 } > "$T/unrelated.log"
-check "an apply that changed no DNS, Ingress or Service starts nothing" '[ -z "$(list "$T/unrelated.log")" ]'
+check "an apply that changed no DNS or Service starts nothing" '[ -z "$(list "$T/unrelated.log")" ]'
 
 ci "module.ingress.cloudflare_dns_record.proxied[0]: Creation complete after 1s [id=abc]" > "$T/dns.log"
 check "a created Cloudflare record starts internal-view-sync" '[ "$(list "$T/dns.log")" = "technitium/internal-view-sync" ]'
@@ -42,7 +41,10 @@ ci "module.technitium.kubernetes_config_map.internal_view: Modifications complet
 check "a change to internal-view-sync itself starts it" '[ "$(list "$T/ivs.log")" = "technitium/internal-view-sync" ]'
 
 ci 'module.app["a.b c"].module.ingress.kubernetes_ingress_v1.proxied-ingress: Modifications complete after 0s [id=a/b]' > "$T/ing.log"
-check "a changed Ingress (key with dots and spaces) starts external-monitor-sync" '[ "$(list "$T/ing.log")" = "uptime-kuma/external-monitor-sync" ]'
+check "a changed Ingress starts nothing" '[ -z "$(list "$T/ing.log")" ]'
+
+ci 'module.app["a.b c"].module.ingress.kubernetes_service_v1.svc: Modifications complete after 0s [id=a/b]' > "$T/svc-key.log"
+check "a changed Service (key with dots and spaces) starts internal-monitor-sync" '[ "$(list "$T/svc-key.log")" = "uptime-kuma/internal-monitor-sync" ]'
 
 {
   ci "module.ingress.kubernetes_service.proxied-service[0]: Destruction complete after 0s"
@@ -56,7 +58,7 @@ check "a replaced Service starts internal-monitor-sync once" '[ "$(list "$T/svc.
   ci "module.ingress.kubernetes_ingress_v1.proxied-ingress: Creation complete after 0s [id=a/b]"
   ci "module.ingress.kubernetes_service_v1.svc: Creation complete after 0s [id=a/b]"
 } > "$T/new-app.log"
-check "a new public app starts all three, in a fixed order" '[ "$(list "$T/new-app.log" | tr "\n" " ")" = "technitium/internal-view-sync uptime-kuma/external-monitor-sync uptime-kuma/internal-monitor-sync " ]'
+check "a new public app starts both, in a fixed order" '[ "$(list "$T/new-app.log" | tr "\n" " ")" = "technitium/internal-view-sync uptime-kuma/internal-monitor-sync " ]'
 
 : > "$T/empty.log"
 check "a missing or empty log starts nothing" '[ -z "$(list "$T/empty.log")" ] && [ -z "$(list "$T/nope.log")" ]'
@@ -79,14 +81,14 @@ chmod +x "$T/bin/kubectl"
 start() {
   rm -f "$T/kube.log" "$T/created.json"
   env PATH="$T/bin:$PATH" FAKE_LOG="$T/kube.log" FAKE_JOBS="$T/jobs.json" FAKE_CREATED="$T/created.json" \
-    TG_AFTER_APPLY_DEBOUNCE=120 "$@" python3 "$HERE/scripts/tg-after-apply" "${APPLY_LOG:-$T/ing.log}" > "$T/out" 2>&1
+    TG_AFTER_APPLY_DEBOUNCE=120 "$@" python3 "$HERE/scripts/tg-after-apply" "${APPLY_LOG:-$T/svc-key.log}" > "$T/out" 2>&1
   echo $? > "$T/rc"
 }
 iso() { date -u -d "@$(( $(date +%s) - $1 ))" +%Y-%m-%dT%H:%M:%SZ; }
 
 echo '{"items":[]}' > "$T/jobs.json"
 start
-check "no recent run: creates one" '[ -s "$T/created.json" ] && grep -q "external-monitor-sync" "$T/out"'
+check "no recent run: creates one" '[ -s "$T/created.json" ] && grep -q "internal-monitor-sync" "$T/out"'
 check "the run waits out the debounce before it reads anything" \
   'jq -e ".spec.template.spec.initContainers[0].command == [\"sleep\", \"120\"]" "$T/created.json" >/dev/null'
 check "the wait uses the job's own image" \
@@ -94,8 +96,8 @@ check "the wait uses the job's own image" \
 check "the wait never pulls: a :latest@sha256 image would default an init container to Always" \
   'jq -e ".spec.template.spec.initContainers[0].imagePullPolicy == \"IfNotPresent\"" "$T/created.json" >/dev/null'
 check "the run is labelled for the next apply to find" \
-  'jq -e ".metadata.labels[\"tg.viktorbarzin.me/after-apply\"] == \"external-monitor-sync\"" "$T/created.json" >/dev/null'
-check "the run is named after the CronJob" 'grep -q "create job --from=cronjob/external-monitor-sync external-monitor-sync-apply-" "$T/kube.log"'
+  'jq -e ".metadata.labels[\"tg.viktorbarzin.me/after-apply\"] == \"internal-monitor-sync\"" "$T/created.json" >/dev/null'
+check "the run is named after the CronJob" 'grep -q "create job --from=cronjob/internal-monitor-sync internal-monitor-sync-apply-" "$T/kube.log"'
 
 printf '{"items":[{"metadata":{"creationTimestamp":"%s"}},{"metadata":{"creationTimestamp":"%s"}}]}\n' "$(iso 3000)" "$(iso 30)" > "$T/jobs.json"
 start

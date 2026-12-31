@@ -806,11 +806,6 @@ module "ingress_pages" {
   # Caddy sets the CSP per path (the sandbox on raw pages, frame-ancestors on
   # the shell and assets); Traefik's shared CSP middleware would replace it.
   skip_default_csp = true
-  # No Uptime Kuma [External] monitor (Viktor, 2026-11-12): it followed the
-  # redirect to the Authentik login page, so it watched Authentik, not pages.
-  # The pages paths are watched by job blackbox-pages-public (stacks/monitoring)
-  # and by gatus on mx2 through Cloudflare (stacks/backup-mx).
-  external_monitor = false
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Pages"
@@ -1052,7 +1047,6 @@ module "ingress_prep" {
   # estate-wide 2026-09-03), and not a posture the offline file:// copy can sync from.
   auth              = "none"
   dns_type          = "none"
-  external_monitor  = false
   anti_ai_scraping  = true
   extra_middlewares = ["learn-strip-authentik-headers@kubernetescrd"]
   extra_annotations = {
@@ -1083,7 +1077,6 @@ module "ingress_pe_summit_trip" {
   # auth = "none": a static trip page meant for people without an account; nothing else on pages is reachable through it (Caddy pins the root).
   auth              = "none"
   dns_type          = "none"
-  external_monitor  = false
   anti_ai_scraping  = true
   extra_middlewares = ["learn-strip-authentik-headers@kubernetescrd"]
   extra_annotations = {
@@ -1109,7 +1102,6 @@ module "ingress_vietnam_guide" {
   # auth = "none": a static page meant for people without an account; nothing else on pages is reachable through it (Caddy pins the root).
   auth              = "none"
   dns_type          = "none"
-  external_monitor  = false
   anti_ai_scraping  = true
   extra_middlewares = ["learn-strip-authentik-headers@kubernetescrd"]
   extra_annotations = {
@@ -1135,7 +1127,6 @@ module "ingress_thailand_guide" {
   # auth = "none": a static page meant for people without an account; nothing else on pages is reachable through it (Caddy pins the root).
   auth              = "none"
   dns_type          = "none"
-  external_monitor  = false
   anti_ai_scraping  = true
   extra_middlewares = ["learn-strip-authentik-headers@kubernetescrd"]
   extra_annotations = {
@@ -1165,7 +1156,6 @@ module "ingress_prep_api" {
   # non-browser caller, which stacks/insta2spotify already warns about.
   auth             = "none"
   dns_type         = "none"
-  external_monitor = false
   anti_ai_scraping = false
   max_body_size    = "512k"
   extra_annotations = {
@@ -1228,7 +1218,6 @@ module "ingress_pages_assets" {
   # Subresources: a browser never asks for an HTML page here, and a challenge would only break the page that loads them.
   turnstile         = false
   dns_type          = "none"
-  external_monitor  = false
   anti_ai_scraping  = true
   extra_middlewares = ["learn-strip-authentik-headers@kubernetescrd"]
   extra_annotations = {
@@ -1255,7 +1244,6 @@ module "ingress_pages_bundles" {
   anti_ai_scraping  = true
   skip_default_csp  = true
   dns_type          = "none"
-  external_monitor  = false
   extra_middlewares = ["learn-strip-authentik-headers@kubernetescrd"]
   extra_annotations = {
     "traefik.ingress.kubernetes.io/router.priority" = "150"
@@ -1281,7 +1269,6 @@ module "ingress_pages_public" {
   anti_ai_scraping  = true
   skip_default_csp  = true
   dns_type          = "none"
-  external_monitor  = false
   extra_middlewares = ["learn-strip-authentik-headers@kubernetescrd"]
   extra_annotations = {
     "traefik.ingress.kubernetes.io/router.priority" = "150"

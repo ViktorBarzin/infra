@@ -15,15 +15,19 @@ separate monitoring lane.)
 **Internal monitor** — probes a service on its in-cluster address
 (`*.svc.cluster.local`). Answers "is the service itself healthy?"
 
-**`[External]` monitor** — probes a service via its full public path
-(DNS → Cloudflare → cloudflared tunnel → Traefik). Answers "is the service
-reachable the way users reach it?" Maintained one-per-externally-reachable-service
-by deliberate choice (see ADR-0001).
+**`[Internal]` monitor** — an internal monitor that `internal-monitor-sync`
+discovered from a Service annotated `uptime.viktorbarzin.me/internal-monitor`.
+
+Kuma has no per-ingress (`[External]`) monitors since 2026-12-31 (ADR-0001,
+amendment). Reachability from the internet is tested only from outside the
+cluster: gatus on mx2 and HetrixTools.
+
+**Notifier** — Kuma's Slack notification, posting to #alerts. Linked only to
+monitors whose failure no Prometheus alert reports.
 
 **Heartbeat** — one recorded check result (up/down + latency), persisted to the
 datastore.
 
 **External-access divergence** — the condition where a service is healthy
-*internally* but its `[External]` path is down — i.e. the shared
-Cloudflare/tunnel/Traefik path is broken while the service itself is fine.
-Surfaced by the `ExternalAccessDivergence` alert.
+*internally* but unreachable from the internet. Outside probes (gatus on mx2)
+report it (ADR-0070).

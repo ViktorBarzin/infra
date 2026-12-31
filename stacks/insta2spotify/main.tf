@@ -102,6 +102,17 @@ resource "kubernetes_deployment" "insta2spotify" {
           port {
             container_port = 3000
           }
+          # / is the public SvelteKit landing page; it needs no login.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 3000
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "BACKEND_URL"
             value = "http://127.0.0.1:8000"
@@ -125,6 +136,17 @@ resource "kubernetes_deployment" "insta2spotify" {
           image = "viktorbarzin/insta2spotify-backend:latest"
           port {
             container_port = 8000
+          }
+          # /api/health is the backend's health endpoint; it does not check API_KEY.
+          readiness_probe {
+            http_get {
+              path = "/api/health"
+              port = 8000
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
           }
           env {
             name  = "DATABASE_PATH"

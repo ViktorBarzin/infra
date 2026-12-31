@@ -200,16 +200,15 @@ resource "kubernetes_service" "vpn_portal" {
 # the explicit non-proxied A shadows the wildcard and NATs :443 → Traefik, which
 # routes by Host to this ingress.
 module "ingress" {
-  source           = "../../modules/kubernetes/ingress_factory"
-  auth             = "required"
-  dns_type         = "none"
-  external_monitor = false
-  namespace        = kubernetes_namespace.vpn_portal.metadata[0].name
-  name             = "vpn-portal"
-  full_host        = "vpn.viktorbarzin.me"
-  service_name     = kubernetes_service.vpn_portal.metadata[0].name
-  port             = 80
-  tls_secret_name  = var.tls_secret_name
+  source          = "../../modules/kubernetes/ingress_factory"
+  auth            = "required"
+  dns_type        = "none"
+  namespace       = kubernetes_namespace.vpn_portal.metadata[0].name
+  name            = "vpn-portal"
+  full_host       = "vpn.viktorbarzin.me"
+  service_name    = kubernetes_service.vpn_portal.metadata[0].name
+  port            = 80
+  tls_secret_name = var.tls_secret_name
   extra_annotations = {
     "gethomepage.dev/description" = "Self-service VPN config portal"
     "gethomepage.dev/icon"        = "wireguard.png"
@@ -226,7 +225,6 @@ module "ingress_sub" {
   # auth = "none": token-authed subscription API for VPN client apps (no OIDC possible); token checked in-app.
   auth             = "none"
   dns_type         = "none"
-  external_monitor = false
   anti_ai_scraping = false
   namespace        = kubernetes_namespace.vpn_portal.metadata[0].name
   name             = "vpn-portal-sub"

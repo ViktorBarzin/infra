@@ -236,6 +236,10 @@ resource "kubernetes_deployment" "technitium" {
       app  = "technitium"
       tier = var.tier
     }
+    annotations = {
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "DNS server; readiness is TCP 53, the port the cluster depends on"
+    }
   }
   spec {
     strategy {

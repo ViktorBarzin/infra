@@ -137,6 +137,8 @@ resource "kubernetes_deployment" "paperless-mcp" {
     }
     annotations = {
       "reloader.stakater.com/auto" = "true"
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "MCP server with no HTTP health endpoint; /mcp is JSON-RPC, upstream uses a TCP probe"
     }
   }
   spec {

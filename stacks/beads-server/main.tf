@@ -1079,18 +1079,16 @@ module "ingress" {
 # follow; reloading the page signs in again. Nothing but the open page calls
 # this path (Traefik logs, 30 days to 2026-12-27).
 module "ingress_graphql" {
-  source          = "../../modules/kubernetes/ingress_factory"
-  dns_type        = "proxied"
-  namespace       = kubernetes_namespace.beads.metadata[0].name
-  name            = "dolt-workbench-graphql"
-  host            = "dolt-workbench"
-  service_name    = kubernetes_service.workbench.metadata[0].name
-  port            = 9002
-  ingress_path    = ["/graphql"]
-  tls_secret_name = var.tls_secret_name
-  auth            = "required"
-  # The page's ingress carries the host's monitor and dashboard tile.
-  external_monitor = false
+  source           = "../../modules/kubernetes/ingress_factory"
+  dns_type         = "proxied"
+  namespace        = kubernetes_namespace.beads.metadata[0].name
+  name             = "dolt-workbench-graphql"
+  host             = "dolt-workbench"
+  service_name     = kubernetes_service.workbench.metadata[0].name
+  port             = 9002
+  ingress_path     = ["/graphql"]
+  tls_secret_name  = var.tls_secret_name
+  auth             = "required"
   homepage_enabled = false
   # The page's Sablier middleware (module.ingress), after the auth gate, so the
   # GraphQL calls the open page makes keep the 3h session alive. While the

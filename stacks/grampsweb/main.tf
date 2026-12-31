@@ -260,6 +260,17 @@ resource "kubernetes_deployment" "grampsweb" {
           port {
             container_port = 5000
           }
+          # Readiness: GET /ready is the Gramps Web API readiness endpoint ({"status":"ready"}), no login. Startup with migrations took ~20 s.
+          readiness_probe {
+            http_get {
+              path = "/ready"
+              port = 5000
+            }
+            initial_delay_seconds = 20
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
 
           dynamic "env" {
             for_each = local.common_env
@@ -470,7 +481,6 @@ module "ingress" {
   # unroutable); home-lans-only enforces the same boundary at Traefik.
   dns_type          = "internal"
   extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
-  external_monitor  = false
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "GrampsWeb"

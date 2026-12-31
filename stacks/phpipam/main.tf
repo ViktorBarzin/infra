@@ -291,6 +291,17 @@ resource "kubernetes_deployment" "phpipam_web" {
           port {
             container_port = 80
           }
+          # /index.php?page=login: the login page renders 200 without a session and reads settings from MySQL.
+          readiness_probe {
+            http_get {
+              path = "/index.php?page=login"
+              port = 80
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "TZ"
             value = "Europe/Sofia"
@@ -437,7 +448,6 @@ module "ingress_api" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   dns_type                = "internal"
-  external_monitor        = false
   # Machine clients only: no AI-crawler filter, no browser-sized rate limit.
   anti_ai_scraping        = false
   skip_default_rate_limit = true

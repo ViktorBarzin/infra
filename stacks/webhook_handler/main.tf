@@ -108,6 +108,8 @@ resource "kubernetes_deployment" "webhook_handler" {
     }
     annotations = {
       "reloader.stakater.com/auto" = "true"
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "the image has no health endpoint; its /health probe stays commented out"
     }
   }
   spec {

@@ -148,6 +148,17 @@ resource "kubernetes_deployment" "changedetection" {
             container_port = 5000
             protocol       = "TCP"
           }
+          # "/" answers 200 in the pod: no app password is set, Authentik guards the ingress.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 5000
+            }
+            initial_delay_seconds = 15
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "15m"
@@ -237,7 +248,6 @@ module "ingress_api" {
   auth              = "app"
   dns_type          = "internal"
   extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
-  external_monitor  = false
   anti_ai_scraping  = false
   homepage_enabled  = false
 }

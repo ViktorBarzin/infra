@@ -53,8 +53,8 @@ flowchart LR
 | Alerts | group `Cloud` | `stacks/monitoring/modules/monitoring/alert_rules/cloud.yaml` |
 | App hosts in internal DNS | No per-App record. Publicly the hosts ride the Cloudflare wildcard, and the internal `viktorbarzin.me` zone carries the same wildcard to Traefik, so a new App resolves on the LAN at once (ADR-0047). See `docs/architecture/dns.md` | `stacks/technitium` `internal_view.tf` |
 
-The console's ingress is proxied, so `external-monitor-sync` adds the Uptime
-Kuma monitor `[External] cloud` by itself.
+The console has no Uptime Kuma monitor: the cluster-wide alerts (pod
+readiness, the 5xx ratio through Traefik) report its health.
 
 ## Credentials
 

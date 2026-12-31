@@ -647,7 +647,6 @@ module "service_graph_ingress" {
   auth              = "none"
   dns_type          = "internal"
   extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
-  external_monitor  = false
   anti_ai_scraping  = false # a JSON API for agents
   homepage_enabled  = false
   namespace         = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name

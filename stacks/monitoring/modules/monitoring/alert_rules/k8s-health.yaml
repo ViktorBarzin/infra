@@ -707,3 +707,30 @@ groups:
             owning stack (stacks/<stack>/) above its peak usage with margin;
             the request can stay. Usage against the limit:
             `homelab metrics query 'container_memory_usage_bytes{namespace="{{ $labels.namespace }}",container="{{ $labels.container }}"}'`.
+      # An ingress-backed workload with no HTTP readiness probe has no
+      # app-layer health check: PodStuckNotReady relies on that probe.
+      # Pushed every 6h by task ingress-readiness-audit of the Loop in the
+      # Pushgateway's pod (ingress_readiness_audit.tf). `for: 30m` only
+      # guards against reading a half-written push.
+      - alert: IngressBackendWithoutHttpReadiness
+        expr: ingress_backend_without_http_readiness == 1
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.kind }} {{ $labels.namespace }}/{{ $labels.workload }} serves an ingress but has no HTTP readiness probe"
+          description: >-
+            Add a readiness_probe with http_get on a path that answers 200
+            without a login and touches the app (not a static file) to the
+            workload in its stack. When no such path exists, annotate the
+            workload or its Service with
+            monitoring.viktorbarzin.me/no-http-readiness: "<reason>".
+      # The audit runs every 6h; 14h means two runs missed, and the gauge
+      # above would freeze at its last value.
+      - alert: IngressReadinessAuditStale
+        expr: time() - ingress_readiness_audit_last_run_timestamp > 14 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ingress-readiness-audit has not reported in {{ $value | humanizeDuration }}; read the Loop task: kubectl -n monitoring logs deploy/prometheus-prometheus-pushgateway -c loop | grep ingress-readiness-audit"

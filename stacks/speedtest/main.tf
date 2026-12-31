@@ -131,6 +131,17 @@ resource "kubernetes_deployment" "speedtest" {
           port {
             container_port = 80
           }
+          # /api/healthcheck is speedtest-tracker's own health endpoint; it answers 200 without a login.
+          readiness_probe {
+            http_get {
+              path = "/api/healthcheck"
+              port = 80
+            }
+            initial_delay_seconds = 20
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "PUID"
             value = 1000

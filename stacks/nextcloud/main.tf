@@ -369,7 +369,6 @@ module "ingress_shares" {
   extra_middlewares       = ["traefik-nextcloud-rate-limit@kubernetescrd"]
   skip_default_rate_limit = true
   homepage_enabled        = false
-  external_monitor        = false
 }
 
 module "ingress" {
@@ -523,7 +522,6 @@ module "office_ingress_shares" {
   extra_middlewares       = ["traefik-nextcloud-rate-limit@kubernetescrd"]
   skip_default_rate_limit = true
   homepage_enabled        = false
-  external_monitor        = false
 }
 
 # /new opens a blank file: the office_hosts app (office_hosts_app/,

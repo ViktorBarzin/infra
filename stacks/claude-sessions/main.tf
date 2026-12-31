@@ -568,7 +568,6 @@ module "ingress" {
   allow_local_access_only = true
   ssl_redirect            = false
   dns_type                = "internal"
-  external_monitor        = false
   # Ingest bursts several 8 MB inserts in a row; the default limit is sized
   # for browsers.
   skip_default_rate_limit = true

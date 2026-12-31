@@ -137,6 +137,10 @@ resource "kubernetes_deployment" "dashboard_injector" {
       "sablier.ready-after"     = "5s"
       "sablier.active.replicas" = "2"
     }
+    annotations = {
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "nginx token injector in front of the Sablier-parked dashboard; an HTTP probe would test the dashboard, not the proxy"
+    }
   }
   spec {
     replicas = 2

@@ -121,7 +121,7 @@ The events live in Postgres, and the nightly `postgresql-backup` job dumps every
 
 ## Monitoring
 
-- Uptime Kuma: `[External] glitchtip` is created by `external-monitor-sync`, because the ingress is `dns_type = "proxied"`.
+- No Uptime Kuma monitor: the cluster-wide alerts on pod readiness and on the 5xx ratio through Traefik report its health.
 - Kubernetes: pod restarts, OOM kills and replica mismatch come from the cluster-wide alerts.
 - GlitchTip's Prometheus endpoint (`ENABLE_OBSERVABILITY_API`) stays off. It serves `/metrics` without authentication on the same port as the dashboard, so it would be public on `glitchtip.viktorbarzin.me` and on every app host through the Ingest path.
 

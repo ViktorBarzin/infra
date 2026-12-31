@@ -52,12 +52,27 @@ kept faster on purpose: Mail SMTP at 60 s and eight mail, exporter and app
 checks at 120 s. To keep a new monitor fast, add its exact name there.
 Monitors above 600 s and push monitors keep their intervals.
 
+## Amendment (2026-12-31): the `[External]` monitors are removed
+Decision 2 is reversed. The 154 `[External]` monitors resolved
+`*.viktorbarzin.me` through split-horizon DNS to the internal Traefik LB
+10.0.20.203, so they never tested Cloudflare or the tunnel, they had no
+notification, and they made about 50k requests a day. Viktor removed them with
+`external-monitor-sync`, its ConfigMap and RBAC, and the `ingress_factory`
+`external_monitor` variables and annotations. Per-service health now comes from
+readiness probes and Prometheus (`PodStuckNotReady`, the 5xx ratio per
+service), the shared Traefik layer from the `traefik-path` probe, and the
+internet path only from outside probes (gatus on mx2, HetrixTools).
+
+The Slack notifier, which lives in Kuma's database, moved from
+#downtime-alerts to #alerts, and stays linked only to monitors no Prometheus
+alert covers: `Prometheus` and the Valchedrym device checks.
+
 ## Consequences
 - All three decisions are **cheap to reverse**; revisit if measured load on
   `mysql.dbaas` or Cloudflare ever becomes a real (not gut-feel) problem. This
   ADR exists mainly so that review isn't re-run from scratch.
 - **Known gap:** the *internal* monitor-sync creates/updates monitors but does
-  **not** prune orphans (the external sync does). Internal monitors for deleted
+  **not** prune orphans. Internal monitors for deleted
   services linger and need periodic manual cleanup — e.g. the stale
   "Goldilocks (VPA)" monitor (target removed with VPA on 2026-06-12) was deleted
   by hand on 2026-06-13. A *scoped* internal-prune (only deleting monitors the

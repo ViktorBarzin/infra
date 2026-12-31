@@ -173,8 +173,7 @@ resource "kubernetes_deployment" "trek" {
             name       = "uploads"
             mount_path = "/app/uploads"
           }
-          # TCP probes — TREK requires login so an HTTP path would 302; a socket
-          # check is the robust signal. A generous startup probe protects the
+          # Startup and liveness are TCP. A generous startup probe protects the
           # first-boot SQLite migration from a premature liveness kill.
           startup_probe {
             tcp_socket {
@@ -183,12 +182,17 @@ resource "kubernetes_deployment" "trek" {
             period_seconds    = 5
             failure_threshold = 30
           }
+          # /api/health/ready is TREK's readiness endpoint; it answers 200
+          # without a login (the app's pages redirect, this route does not).
           readiness_probe {
-            tcp_socket {
+            http_get {
+              path = "/api/health/ready"
               port = 3000
             }
-            initial_delay_seconds = 5
+            initial_delay_seconds = 25
             period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
           }
           liveness_probe {
             tcp_socket {

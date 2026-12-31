@@ -199,6 +199,17 @@ resource "kubernetes_deployment" "novelapp" {
           port {
             container_port = 3000
           }
+          # /login: the sign-in page itself renders 200 without a session (every other path redirects to it).
+          readiness_probe {
+            http_get {
+              path = "/login"
+              port = 3000
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             # 640Mi (reverted from the 2026-07-14 320Mi right-size). The 320Mi
             # was sized from the IDLE working set (~156Mi, 2x) with no headroom

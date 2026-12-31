@@ -57,6 +57,17 @@ resource "kubernetes_deployment" "networking-toolbox" {
           port {
             container_port = 3000
           }
+          # /health: the app's own JSON health route, no login.
+          readiness_probe {
+            http_get {
+              path = "/health"
+              port = 3000
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "10m"
