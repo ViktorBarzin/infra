@@ -393,10 +393,35 @@ run_pod() {
     echo "could not create pod $name"
     return 1
   fi
-  local deadline phase
+  local deadline phase out recreated=0
   deadline=$(($(date +%s) + timeout))
   while :; do
-    phase=$(k get pod -n "$VERIFY_OWN_NS" "$name" -o jsonpath='{.status.phase}' 2>/dev/null)
+    if out=$(k get pod -n "$VERIFY_OWN_NS" "$name" -o jsonpath='{.status.phase}' 2>&1); then
+      phase=$out
+    else
+      phase=""
+      # Verify pods run at nice-to-have priority, and preemption or eviction
+      # deletes them; the phase then reads empty until the timeout (dbaas
+      # mysql probe preempted on k8s-node4, pipeline #9397, infra#403).
+      # Create the pod again, twice at most, with a fresh timeout.
+      case "$out" in
+        *NotFound* | *"not found"*)
+          if [ "$recreated" -lt 2 ]; then
+            recreated=$((recreated + 1))
+            echo "pod $name disappeared before it finished (preempted or evicted); creating it again ($recreated/2)"
+            if ! printf '%s' "$spec" | k create -f - >/dev/null; then
+              echo "could not create pod $name"
+              return 1
+            fi
+            deadline=$(($(date +%s) + timeout))
+            sleep 3
+            continue
+          fi
+          echo "pod $name disappeared before it finished, $((recreated + 1)) times; giving up"
+          return 1
+          ;;
+      esac
+    fi
     case "$phase" in Succeeded | Failed) break ;; esac
     if [ "$(date +%s)" -ge "$deadline" ]; then
       echo "pod $name still $phase after ${timeout}s"

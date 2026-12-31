@@ -332,6 +332,41 @@ out=$(FIRING_FOR=1000 VERIFY_ALERTS_AT_END=1 run_alerts)
 eq "alerts at end: an alert still firing at the end fails" "passed=0 failed=1 queries=1 waited=120" "$(tail -1 <<<"$out")"
 grep -q "FAIL  floor: new firing alerts" <<<"$out" && ok "alerts at end: same check name as the normal watch (baseline comparison)" || bad "alerts at end check name: $out"
 
+# --- run_pod: a preempted probe pod is created again ------------------------------
+# Preemption deletes a verify pod (nice-to-have priority); run_pod used to
+# poll an empty phase until its timeout (pipeline #9397, infra#403).
+run_pod_gone() { # GONE_TIMES: how many polls find the pod NotFound after a create
+  (
+    # shellcheck source=lib.sh
+    . "$HERE/lib.sh"
+    sleep() { :; }
+    : >"$WORK/creates"; : >"$WORK/polls"
+    k() {
+      case "$1" in
+        create) cat >/dev/null; echo x >>"$WORK/creates" ;;
+        get)
+          case "$*" in *jsonpath=\{.status.phase\}*) ;; *exitCode*) echo 0; return 0 ;; *) return 1 ;; esac
+          echo x >>"$WORK/polls"
+          if [ "$(wc -l <"$WORK/polls")" -le "$GONE_TIMES" ]; then
+            echo "Error from server (NotFound): pods \"p\" not found" >&2; return 1
+          fi
+          echo Succeeded ;;
+        logs) echo "probe output" ;;
+        *) return 0 ;;
+      esac
+    }
+    run_pod probe img 'true' timeout=60
+    echo "rc=$? creates=$(wc -l <"$WORK/creates")"
+  )
+}
+out=$(GONE_TIMES=0 run_pod_gone)
+eq "run_pod: a pod that finishes is created once" "rc=0 creates=1" "$(tail -1 <<<"$out")"
+out=$(GONE_TIMES=1 run_pod_gone)
+eq "run_pod: a preempted pod is created again and its result used" "rc=0 creates=2" "$(tail -1 <<<"$out")"
+grep -q "disappeared before it finished" <<<"$out" && ok "run_pod: the re-creation is logged" || bad "run_pod re-creation log: $out"
+out=$(GONE_TIMES=1000 run_pod_gone)
+case "$(tail -1 <<<"$out")" in "rc=1 creates=3") ok "run_pod: gives up after two re-creations" ;; *) bad "run_pod give-up: $out" ;; esac
+
 # --- redis_session ------------------------------------------------------------
 # A fake Redis that answers +OK to AUTH and SELECT and an error to anything else.
 # redis_session prints each command with its reply; an AUTH password must not

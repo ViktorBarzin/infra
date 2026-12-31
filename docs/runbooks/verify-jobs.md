@@ -118,6 +118,8 @@ Rules that keep these scripts useful:
 
 Helpers in `lib.sh` (each prints what it saw and returns 0/1): `check`, `retry`, `workload_ready`, `expect_workload_image`, `expect_prom`, `expect_series`, `prom_value`, `expect_http`, `expect_body`, `expect_ingress`, `via_traefik`, `tcp_open`, `expect_no_log_errors`, `expect_no_log_errors_after_start` (same, but ignores lines from a container's first N seconds, for startup-only errors; compares epoch seconds because `kubectl logs --timestamps` prints the node's local offset, not UTC), `expect_alert_inactive`, `expect_dry_run_denied`, `run_pod`, `run_cronjob`, `pod_of`.
 
+A probe pod from `run_pod` runs at the same `nice-to-have` priority and can be preempted or evicted too, which deletes it. `run_pod` notices a probe pod that disappeared before it finished, creates it again with a fresh timeout (twice at most), and reports its result. Before this, the check waited out its timeout on an empty phase (`pod ... still  after 300s`) and failed a healthy stack: the dbaas MySQL probe in pipeline #9397. Probes must therefore be safe to run twice; the scratch-table probes are.
+
 Probe pods that mount a PVC are started with `run_pod ... rm=1`, which deletes the pod once its log is read: a Completed pod still holds its PVC against deletion.
 
 To iterate on a script, edit it in a worktree and run the runner from that worktree: the runner ships the local files in the ConfigMap, so nothing has to be pushed first. Editing only `stacks/<stack>/verify.sh` does not make CI apply that stack (`.woodpecker/default.yml` filters it out).
