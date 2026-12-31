@@ -1,0 +1,102 @@
+--- a/apps/api/documents/api.js
++++ b/apps/api/documents/api.js
+@@ -376,7 +376,7 @@
+ 
+     // TODO: allow several instances on one page simultaneously
+ 
+-    DocsAPI.DocEditor = function(placeholderId, config) {
++    DocsAPI.DocEditor = function(placeholderId, config, prepared) {
+         var _self = this,
+             _config = config || {};
+ 
+@@ -598,8 +598,22 @@
+                 var pathArray = iframe.src.split('/');
+                 this.frameOrigin = pathArray[0] + '//' + pathArray[2];
+             }
+-            target.parentNode && target.parentNode.replaceChild(iframe, target);
++            // The caller still supplies the complete, freshly authorized config.
++            // Compare the actual URLs, including version, mode, locale and theme.
++            var reuse = prepared && prepared.take(target, iframe.src);
++            if (reuse) {
++                iframe = reuse;
++                target.remove();
++            } else {
++                target.parentNode && target.parentNode.replaceChild(iframe, target);
++            }
+             var _msgDispatcher = new MessageDispatcher(_onMessage, this);
++            if (reuse) {
++                // Run after the caller has assigned the returned editor instance.
++                queueMicrotask(function() {
++                    if (iframe) _onMessage({frameEditorId: placeholderId, event: 'onAppReady'});
++                });
++            }
+         }
+ 
+         /*
+@@ -622,7 +636,7 @@
+ 
+         var _sendCommand = function(cmd, buffer) {
+             if (iframe && iframe.contentWindow)
+-                postMessage(iframe.contentWindow, cmd, buffer);
++                postMessage(iframe.contentWindow, cmd, buffer, reuse ? _self.frameOrigin : "*");
+         };
+ 
+         var _init = function(editorConfig) {
+@@ -970,6 +984,44 @@
+         return '{{PRODUCT_VERSION}}';
+     };
+ 
++    // Load only the desktop application. No document URL, key, token, init
++    // or openDocument enters the frame until the normal constructor runs.
++    DocsAPI.DocEditor.prepare = function(target, fileType, editorConfig) {
++        var config = extend({
++            document: {fileType: fileType},
++            editorConfig: editorConfig,
++            frameEditorId: target.id,
++            parentOrigin: window.location.origin
++        }, DocsAPI.DocEditor.defaultConfig);
++        var frame = createIframe(config);
++        var origin = new URL(frame.src).origin;
++        var ready = false;
++        function receive(event) {
++            if (event.source !== frame.contentWindow || event.origin !== origin) return;
++            var msg;
++            try { msg = JSON.parse(event.data); } catch (e) { return; }
++            if (msg && msg.event === 'onAppReady' && msg.frameEditorId === target.id)
++                ready = true;
++        }
++        function cancel() {
++            window.removeEventListener('message', receive);
++            frame.remove();
++        }
++        window.addEventListener('message', receive);
++        target.before(frame);
++        return {
++            cancel: cancel,
++            take: function(slot, src) {
++                if (!ready || slot !== target || !frame.isConnected || frame.src !== src) {
++                    cancel();
++                    return null;
++                }
++                window.removeEventListener('message', receive);
++                return frame;
++            }
++        };
++    };
++
+     DocsAPI.DocEditor.warmUp = function(id) {
+         var target = document.getElementById(id);
+         if ( target ) {
+@@ -1299,10 +1351,10 @@
+         return iframe;
+     }
+ 
+-    function postMessage(wnd, msg, buffer) {
++    function postMessage(wnd, msg, buffer, origin) {
+         if (wnd && wnd.postMessage && window.JSON) {
+             // TODO: specify explicit origin
+-            buffer ? wnd.postMessage(msg, "*", [buffer]) : wnd.postMessage(window.JSON.stringify(msg), "*");
++            buffer ? wnd.postMessage(msg, origin || "*", [buffer]) : wnd.postMessage(window.JSON.stringify(msg), origin || "*");
+         }
+     }
+ 
