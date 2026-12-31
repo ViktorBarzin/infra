@@ -866,6 +866,12 @@ locals {
     # completed gets every year from 2022. Saving a link also starts a backfill
     # in the API pod, which is why the Deployment carries the same env.
     #
+    # Before it syncs, the same run fills the gaps of each linked user's flights
+    # that landed in the last 7 days (tripit ADR-0082, `fill-flight-gaps`): it
+    # writes great-circle points, device id `tripit`, into that user's own
+    # Dawarich through POST /api/v1/points, by the same in-cluster route and
+    # per-user key as the reads below. This is TripIt's only write to Dawarich.
+    #
     # Per-user links, not the global DAWARICH_API_KEY the nudges above use: that
     # key covers the whole Dawarich instance, and reading country days through it
     # would show every TripIt user Viktor's movements. Each LocationLink row holds
