@@ -10,29 +10,29 @@
 # 30 MB/s: sdc runs mq-deadline, which ignores ionice's idle class.
 # Images already in the store are skipped. A private image fails and is listed
 # at the end: a CRI-O worker pulls it itself, with the pod's pull secret.
+#
+# Without arguments it then gives the host the images whose layers get SSD
+# copies (scripts/image-store-ssd): the node agents (DaemonSets) and the pods
+# in restart-group 1-critical namespaces, the ones a cold start waits for.
+# Left out, to keep SSD writes low: our own builds and :latest tags, which
+# change with every commit. The host enforces an SSD write budget on top.
 set -euo pipefail
 host=root@192.168.1.127
-
-if [ $# -gt 0 ]; then
-  images=$(printf '%s\n' "$@")
-else
-  workers=$(kubectl get nodes -o json \
-    | jq -c '[.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar")) | .metadata.name]')
-  images=$(kubectl get pods -A -o json | jq -r --argjson w "$workers" \
-    '.items[] | select(.spec.nodeName as $n | $w | index($n)) | (.spec.initContainers // [])[].image, .spec.containers[].image')
-  images=$(printf '%s\nregistry.k8s.io/pause:3.10.1\n' "$images")
-fi
+ssd_exclude='^ghcr\.io/viktorbarzin/|:latest$'
 
 # Pod specs name images the short way ("nginx:1", "bitnami/redis"); the store
 # keeps full names, as CRI-O resolves them. A reference with a digest is
-# copied by digest.
-refs=$(python3 -c '
+# copied by digest. Order is kept; repeats are dropped.
+normalize() {
+  python3 -c '
 import sys
 for line in sys.stdin.read().split():
     name, _, digest = line.partition("@")
     first = name.split("/")[0]
     if "/" not in name or not ("." in first or ":" in first or first == "localhost"):
         name = "docker.io/" + ("library/" + name if "/" not in name else name)
+    elif name.count("/") == 1 and first == "docker.io":
+        name = "docker.io/library/" + name.split("/", 1)[1]
     if digest:
         last = name.rsplit("/", 1)
         if ":" in last[-1]:
@@ -40,7 +40,30 @@ for line in sys.stdin.read().split():
         print(name + "@" + digest)
     else:
         print(name if ":" in name.rsplit("/", 1)[-1] else name + ":latest")
-' <<< "$images" | sort -u)
+' | awk '!seen[$0]++'
+}
+
+hot=
+if [ $# -gt 0 ]; then
+  images=$(printf '%s\n' "$@")
+else
+  workers=$(kubectl get nodes -o json \
+    | jq -c '[.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar")) | .metadata.name]')
+  critical=$(kubectl get ns -l restart-group=1-critical -o json | jq -c '[.items[].metadata.name]')
+  pods=$(kubectl get pods -A -o json | jq -c --argjson w "$workers" \
+    '[.items[] | select(.spec.nodeName as $n | $w | index($n))]')
+  images=$(jq -r '.[] | (.spec.initContainers // [])[].image, .spec.containers[].image' <<< "$pods")
+  images=$(printf '%s\nregistry.k8s.io/pause:3.10.1\n' "$images")
+  hot=$(jq -r --argjson c "$critical" '
+      .[] | ((.metadata.ownerReferences // [])[0].kind == "DaemonSet") as $ds
+      | select($ds or (.metadata.namespace as $ns | $c | index($ns)))
+      | ((.spec.initContainers // [])[].image, .spec.containers[].image) as $i
+      | "\(if $ds then 0 else 1 end) \($i)"' <<< "$pods" \
+    | sort -s -k1,1 | cut -d' ' -f2)
+  hot=$(printf 'registry.k8s.io/pause:3.10.1\n%s\n' "$hot" | normalize | grep -Ev "$ssd_exclude" || true)
+fi
+
+refs=$(normalize <<< "$images" | sort -u)
 
 have=$(ssh "$host" python3 - <<'PY'
 import json, os
@@ -74,4 +97,10 @@ while read -r ref; do
   fi
 done <<< "$todo"
 echo "done; ${#failed[@]} failed"
-printf '  %s\n' "${failed[@]}"
+[ ${#failed[@]} -eq 0 ] || printf '  %s\n' "${failed[@]}"
+
+[ -n "$hot" ] || exit 0
+echo "SSD copies: $(grep -c . <<< "$hot") images"
+ssh "$host" "systemd-run --quiet --scope -p 'IOReadBandwidthMax=/dev/mapper/pve-image--store 30M' \
+    -p 'IOWriteBandwidthMax=/dev/mapper/ssd-image--store--ssd 30M' nice -n 10 \
+    image-store-ssd sync ${SSD_DRY_RUN:+--dry-run}" <<< "$hot"

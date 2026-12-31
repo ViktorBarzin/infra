@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""SSD copies of the boot-critical images' layers in the shared image store.
+
+The shared image store (/srv/image-store, playbooks/pve-host.yml, tag
+image-store) is on the HDD mirror. This keeps a copy of chosen images' layer
+directories on the SSD (/srv/image-store-ssd) and bind-mounts each copy over
+its HDD path, so the workers' 9p reads of those layers come from the SSD.
+CRI-O and containers-storage do not see the difference.
+
+  image-store-ssd sync [--dry-run] < refs   make the SSD set exactly these images
+  image-store-ssd bind                      mount every copy (at boot, before the VMs)
+  image-store-ssd status
+
+`sync` takes image references, most important first, one per line
+(scripts/image-store-fill picks them). It copies the layers that are missing,
+drops the copies no reference needs, and binds. Every byte it copies is
+logged in writes.log, and it copies nothing that would take the last 30 days
+past the SSD write budget (/etc/image-store/ssd-budget-gb): an image over
+budget stays on the HDD and is counted in the metrics.
+
+A bind puts files from a second disk under the 9p export, and QEMU then hands
+the guest two files with the same inode number unless the export has
+multidevs=remap. So nothing is bound while a VM that has the store runs
+without it.
+"""
+import argparse
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+STORE = "/srv/image-store"
+SSD = "/srv/image-store-ssd"
+COPIES = f"{SSD}/layers"
+LOG = f"{SSD}/writes.log"
+OVER = f"{SSD}/over-budget.txt"
+BUDGET_FILE = "/etc/image-store/ssd-budget-gb"
+PROM = "/var/lib/node_exporter/textfile/image_store_ssd.prom"
+WINDOW = 30 * 86400
+
+
+def store():
+    images = json.load(open(f"{STORE}/overlay-images/images.json"))
+    layers = {l["id"]: l for l in json.load(open(f"{STORE}/overlay-layers/layers.json"))}
+    by_ref = {}
+    for img in images:
+        names = img.get("names") or []
+        for n in names:
+            by_ref[n] = img
+            repo = n.rsplit(":", 1)[0] if ":" in n.rsplit("/", 1)[-1] else n
+            for d in img.get("digests") or []:
+                by_ref[f"{repo}@{d}"] = img
+    return by_ref, layers
+
+
+def chain(img, layers):
+    out, lid = [], img.get("layer")
+    while lid:
+        out.append(lid)
+        lid = layers.get(lid, {}).get("parent")
+    return out
+
+
+def target(lid):
+    return f"{STORE}/overlay/{lid}/diff"
+
+
+def copies():
+    if not os.path.isdir(COPIES):
+        return []
+    return sorted(d for d in os.listdir(COPIES) if not d.startswith("."))
+
+
+def written_30d(now):
+    total = 0
+    if os.path.exists(LOG):
+        for line in open(LOG):
+            parts = line.split()
+            if len(parts) >= 2 and now - float(parts[0]) < WINDOW:
+                total += int(parts[1])
+    return total
+
+
+def budget():
+    try:
+        return int(float(open(BUDGET_FILE).read().strip()) * 1e9)
+    except OSError:
+        return 20 * 10**9
+
+
+def vms_without_remap():
+    bad = []
+    for pidfile in glob.glob("/var/run/qemu-server/*.pid"):
+        vmid = os.path.basename(pidfile)[:-4]
+        try:
+            pid = open(pidfile).read().strip()
+            args = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+        except OSError:
+            continue
+        for a in args:
+            if f"path={STORE},".encode() in a and b"multidevs=remap" not in a:
+                bad.append(vmid)
+    return sorted(bad)
+
+
+def bind():
+    todo = [l for l in copies() if os.path.isdir(target(l)) and not os.path.ismount(target(l))]
+    if todo:
+        bad = vms_without_remap()
+        if bad:
+            print(f"not binding {len(todo)} layers: VMs {' '.join(bad)} run the store "
+                  "without multidevs=remap (playbooks/pve-host.yml sets it; it takes "
+                  "effect at the VM's next start)", file=sys.stderr)
+            return 1
+    for lid in todo:
+        subprocess.run(["mount", "--bind", f"{COPIES}/{lid}", target(lid)], check=True)
+        subprocess.run(["mount", "-o", "remount,bind,ro", target(lid)], check=True)
+    print(f"{len(todo)} layers bound, {sum(os.path.ismount(target(l)) for l in copies())} "
+          f"of {len(copies())} copies in use")
+    return 0
+
+
+def metrics(over_budget=None):
+    now = time.time()
+    cs = copies()
+    old = {}
+    if over_budget is None and os.path.exists(PROM):
+        for line in open(PROM):
+            if line.startswith("image_store_ssd_images_over_budget "):
+                old["over"] = line.split()[1]
+    lines = [
+        "# HELP image_store_ssd_budget_bytes SSD write budget per 30 days (scripts/image-store-ssd)",
+        "# TYPE image_store_ssd_budget_bytes gauge",
+        f"image_store_ssd_budget_bytes {budget()}",
+        "# HELP image_store_ssd_written_bytes_30d Bytes copied to the SSD in the last 30 days",
+        "# TYPE image_store_ssd_written_bytes_30d gauge",
+        f"image_store_ssd_written_bytes_30d {written_30d(now)}",
+        "# HELP image_store_ssd_layers Layer copies on the SSD",
+        "# TYPE image_store_ssd_layers gauge",
+        f"image_store_ssd_layers {len(cs)}",
+        "# HELP image_store_ssd_layers_bound Layer copies mounted over their HDD path",
+        "# TYPE image_store_ssd_layers_bound gauge",
+        f"image_store_ssd_layers_bound {sum(os.path.ismount(target(l)) for l in cs)}",
+        "# HELP image_store_ssd_images_over_budget Chosen images left on the HDD at the last sync because the budget was spent",
+        "# TYPE image_store_ssd_images_over_budget gauge",
+        f"image_store_ssd_images_over_budget {over_budget if over_budget is not None else old.get('over', 0)}",
+    ]
+    if over_budget is not None:
+        lines += [
+            "# HELP image_store_ssd_last_sync_timestamp_seconds Time of the last sync",
+            "# TYPE image_store_ssd_last_sync_timestamp_seconds gauge",
+            f"image_store_ssd_last_sync_timestamp_seconds {int(now)}",
+        ]
+    elif os.path.exists(PROM):
+        lines += [l.rstrip("\n") for l in open(PROM) if "last_sync_timestamp" in l]
+    if os.path.isdir(os.path.dirname(PROM)):
+        tmp = PROM + ".tmp"
+        with open(tmp, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.rename(tmp, PROM)
+
+
+def sync(dry_run):
+    refs = [r.strip() for r in sys.stdin if r.strip()]
+    by_ref, layers = store()
+    want, order, missing = set(), [], []
+    for ref in refs:
+        img = by_ref.get(ref)
+        if img is None:
+            missing.append(ref)
+            continue
+        ids = chain(img, layers)
+        order.append((ref, ids))
+        want.update(ids)
+
+    drop = [l for l in copies() if l not in want]
+    for lid in drop:
+        print(f"drop {lid[:12]}")
+        if dry_run:
+            continue
+        if os.path.ismount(target(lid)):
+            subprocess.run(["umount", "--lazy", target(lid)], check=True)
+        shutil.rmtree(f"{COPIES}/{lid}")
+    for stale in glob.glob(f"{COPIES}/.tmp-*"):
+        shutil.rmtree(stale)
+
+    now = time.time()
+    start = used = written_30d(now)
+    cap = budget()
+    have = set(copies()) - set(drop)
+    over = []
+    os.makedirs(COPIES, exist_ok=True)
+    for ref, ids in order:
+        new = [l for l in ids if l not in have and os.path.isdir(target(l))]
+        size = sum(layers[l].get("diff-size", 0) for l in new)
+        if not new:
+            continue
+        if used + size > cap:
+            over.append(ref)
+            print(f"over budget, stays on the HDD: {ref} ({size / 1e6:.0f} MB)")
+            continue
+        print(f"copy {ref}: {len(new)} layers, {size / 1e6:.0f} MB")
+        used += size
+        have.update(new)
+        if dry_run:
+            continue
+        for lid in new:
+            tmp = f"{COPIES}/.tmp-{lid}"
+            subprocess.run(["rsync", "-aHAX", "--numeric-ids", f"{target(lid)}/", f"{tmp}/"], check=True)
+            os.rename(tmp, f"{COPIES}/{lid}")
+            with open(LOG, "a") as f:
+                f.write(f"{time.time():.0f} {layers[lid].get('diff-size', 0)} {lid} {ref}\n")
+
+    for ref in missing:
+        print(f"not in the store: {ref}")
+    print(f"{'would copy' if dry_run else 'copied'} {(used - start) / 1e9:.1f} GB; "
+          f"{used / 1e9:.1f} of {cap / 1e9:.0f} GB budget used in 30 days; "
+          f"{len(over)} images over budget, {len(missing)} not in the store")
+    if dry_run:
+        return 0
+    with open(OVER, "w") as f:
+        f.write("".join(f"{r}\n" for r in over))
+    rc = bind()
+    metrics(over_budget=len(over))
+    return rc
+
+
+def status():
+    now = time.time()
+    cs = copies()
+    bound = sum(os.path.ismount(target(l)) for l in cs)
+    size = sum(int(subprocess.run(["du", "-sb", f"{COPIES}/{l}"], capture_output=True,
+                                  text=True).stdout.split()[0]) for l in cs)
+    print(f"{len(cs)} layer copies, {size / 1e9:.1f} GB, {bound} bound; "
+          f"{written_30d(now) / 1e9:.1f} of {budget() / 1e9:.0f} GB budget used in 30 days")
+    if os.path.exists(OVER) and os.path.getsize(OVER):
+        print("over budget at the last sync, on the HDD:\n  " + open(OVER).read().strip().replace("\n", "\n  "))
+    bad = vms_without_remap()
+    if bad:
+        print(f"VMs without multidevs=remap: {' '.join(bad)}")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("sync")
+    s.add_argument("--dry-run", action="store_true")
+    sub.add_parser("bind")
+    sub.add_parser("status")
+    a = p.parse_args()
+    if a.cmd == "sync":
+        return sync(a.dry_run)
+    if a.cmd == "bind":
+        rc = bind()
+        metrics()
+        return rc
+    return status()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
