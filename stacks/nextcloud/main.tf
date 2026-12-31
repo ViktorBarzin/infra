@@ -26,7 +26,7 @@ variable "postgresql_host" { type = string }
 variable "nextcloud_image_tag" {
   type = string
   # renovate: datasource=docker depName=docker.io/library/nextcloud
-  default = "35.0.3"
+  default = "35.0.4"
 }
 
 # The eurooffice app (the Euro-Office connector), built by
