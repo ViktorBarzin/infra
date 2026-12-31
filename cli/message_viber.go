@@ -745,17 +745,7 @@ func viberCheckFile(filePath string) error {
 	if filePath == "" {
 		return nil
 	}
-	info, err := os.Stat(filePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("no such file: %s", filePath)
-		}
-		return err
-	}
-	if info.Size() > viberMaxFileBytes {
-		return errors.New("file too large (max 200 MB)")
-	}
-	return nil
+	return checkSendFile(filePath, viberMaxFileBytes)
 }
 
 // viberSendBody builds the multipart body for POST /send: chat_id, text, and

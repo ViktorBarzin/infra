@@ -35,7 +35,7 @@ type messageOpts struct {
 	lang   string // instagram read: transcription language; empty = detect
 	search string
 	text   string
-	file   string // send --file <path> (viber)
+	file   string // send --file <path> (wa, viber)
 	limit  int
 	dryRun bool
 	yes    bool

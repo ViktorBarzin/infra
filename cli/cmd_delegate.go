@@ -52,7 +52,7 @@ func liveDelegateDeps() (delegateDeps, error) {
 // failure can be named on the delegation.
 func whatsappDelegationSend(chat, text string) error {
 	var stderr bytes.Buffer
-	if err := sendMessageAs("wa", chat, text, "delegate", &stderr); err != nil {
+	if err := sendMessageAs("wa", chat, text, "", "delegate", &stderr); err != nil {
 		return &sendError{reason: classifySendFailure(chat, stderr.String(), err)}
 	}
 	return nil

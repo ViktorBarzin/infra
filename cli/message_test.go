@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -190,4 +192,47 @@ func TestMessageWAReadWaitsForThread(t *testing.T) {
 	if !strings.Contains(messageWAJS, "/Syncing messages/i") {
 		t.Error("waitThread no longer holds the read while WhatsApp shows 'Syncing messages'")
 	}
+}
+
+// send.file: WhatsApp takes --file like Viber. A bad file fails before the
+// preview and before any browser work; a good one shows as [file] in it.
+func TestMessageSendWAFile(t *testing.T) {
+	t.Setenv("HOMELAB_MESSAGE_AUDIT", filepath.Join(t.TempDir(), "audit.jsonl"))
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "nope.epub")
+	for name, path := range map[string]string{"missing": missing, "directory": dir} {
+		t.Run(name+" file fails first", func(t *testing.T) {
+			// No --dry-run: if the check came after the preview, this would
+			// go on to drive the browser.
+			out, err := captureStdout(t, func() error {
+				return messageSend([]string{"--via", "wa", "--to", "Viktor Barzin", "hi", "--file", path, "--yes"})
+			})
+			if err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("err = %v, want one naming %s", err, path)
+			}
+			if strings.Contains(out, "WhatsApp") {
+				t.Errorf("previewed a send with a bad file:\n%s", out)
+			}
+		})
+	}
+	t.Run("dry-run previews the file", func(t *testing.T) {
+		book := filepath.Join(dir, "book.epub")
+		if err := os.WriteFile(book, []byte("PK"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := captureStdout(t, func() error {
+			return messageSend([]string{"--via", "wa", "--to", "Viktor Barzin", "a book", "--file", book, "--dry-run"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "[file] "+book) || !strings.Contains(out, "[dry-run]") {
+			t.Errorf("preview = %q", out)
+		}
+	})
+	t.Run("messenger still refuses --file", func(t *testing.T) {
+		if err := messageSend([]string{"--via", "messenger", "--to", "X", "hi", "--file", missing}); err == nil {
+			t.Error("messenger accepted --file")
+		}
+	})
 }

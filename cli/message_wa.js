@@ -9,11 +9,14 @@ const TO = process.env.HOMELAB_MSG_TO || '';
 const TEXT = process.env.HOMELAB_MSG_TEXT || '';
 const SEARCH = process.env.HOMELAB_MSG_SEARCH || '';
 const LIMIT = parseInt(process.env.HOMELAB_MSG_LIMIT || '20', 10);
+const FILE = process.env.HOMELAB_MSG_FILE || ''; // send: absolute path, sent as a document
 
 const SEL = {
   paneSide: '#pane-side',
   search: '[aria-label="Ask Meta AI or Search"]',
   composer: 'footer div[contenteditable="true"][role="textbox"]',
+  attach: 'footer button[aria-label="Attach"]',
+  caption: 'div[contenteditable="true"][role="textbox"][aria-label="Add a caption"]',
 };
 
 const sleep = (ms) => page.waitForTimeout(ms);
@@ -186,25 +189,70 @@ async function waitSent(before) {
   }
 }
 
+const MIME = {
+  pdf: 'application/pdf', epub: 'application/epub+zip', txt: 'text/plain', csv: 'text/csv',
+  zip: 'application/zip', json: 'application/json', mobi: 'application/x-mobipocket-ebook',
+  doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', mp3: 'audio/mpeg', mp4: 'video/mp4',
+};
+
+// attachDocument opens Attach > Document in the verified chat and hands the
+// file to WhatsApp's file chooser, then waits for the preview's caption box.
+// The bytes go as a Playwright payload over the CDP connection: chrome-service
+// runs in the cluster and cannot read a path on this machine (50 MB cap,
+// checked by the CLI). Document keeps every file type as a file, where
+// "Photos & videos" would recompress an image.
+async function attachDocument() {
+  const fs = process.getBuiltinModule('fs');
+  const path = process.getBuiltinModule('path');
+  const buffer = fs.readFileSync(FILE);
+  const name = path.basename(FILE);
+  const ext = path.extname(name).slice(1).toLowerCase();
+  const attach = page.locator(SEL.attach).first();
+  if (await attach.count() === 0) throw new Error('no Attach button in the WhatsApp chat footer; nothing sent');
+  await attach.click();
+  await sleep(rnd(500, 1100));
+  const item = page.getByRole('menuitem', { name: 'Document', exact: true });
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 10000 }),
+    item.click({ timeout: 10000 }),
+  ]).catch((e) => { throw new Error('could not open Attach > Document in WhatsApp (' + e.message.split('\n')[0] + '); nothing sent'); });
+  await chooser.setFiles({ name, mimeType: MIME[ext] || 'application/octet-stream', buffer });
+  const caption = page.locator(SEL.caption).first();
+  await caption.waitFor({ state: 'visible', timeout: 30000 })
+    .catch(() => { throw new Error('WhatsApp did not show the document preview for ' + name + '; nothing sent'); });
+  log(`attached ${name} (${buffer.length} bytes)`);
+  return caption;
+}
+
 async function doSend() {
   if (!TO) throw new Error('HOMELAB_MSG_TO empty');
   if (!TEXT) throw new Error('HOMELAB_MSG_TEXT empty');
   const title = await openExact(TO);
   const composer = await verifyRecipient(title);
   const before = await rowIds();
-  await composer.click();
+  // With a file the text goes in as the document's caption.
+  const box = FILE ? await attachDocument() : composer;
+  await box.click();
   await sleep(rnd(300, 800)); // pre-type pause
   await typeHuman(TEXT);
   await sleep(rnd(350, 1000)); // pre-send pause
   await page.keyboard.press('Enter');
-  // Success signal: the composer clears once the message is committed.
-  await page.waitForFunction(() => {
-    const c = document.querySelector('footer div[contenteditable="true"][role="textbox"]');
-    return c && (c.innerText || '').replace(/​/g, '').trim() === '';
-  }, null, { timeout: 12000 });
+  // Success signal: the composer clears once the message is committed; a
+  // document's preview (and its caption box) closes.
+  if (FILE) {
+    await page.locator(SEL.caption).first().waitFor({ state: 'hidden', timeout: 15000 })
+      .catch(() => { throw new Error('the WhatsApp document preview did not close after Enter; not sent'); });
+  } else {
+    await page.waitForFunction(() => {
+      const c = document.querySelector('footer div[contenteditable="true"][role="textbox"]');
+      return c && (c.innerText || '').replace(/​/g, '').trim() === '';
+    }, null, { timeout: 12000 });
+  }
   await waitSent(before);
-  log(`sent to ${title} (${[...TEXT].length} chars)`);
-  return { sent: true, to: title, chars: [...TEXT].length };
+  log(`sent to ${title} (${[...TEXT].length} chars${FILE ? ', file ' + FILE : ''})`);
+  return { sent: true, to: title, chars: [...TEXT].length, ...(FILE ? { file: FILE } : {}) };
 }
 
 // waitThread holds the read until the opened chat's messages have rendered.
@@ -284,9 +332,15 @@ async function doRead() {
       .map((e) => {
         const id = e.getAttribute('data-id') || '';
         const cp = e.querySelector('span.copyable-text');
+        // A document prints as "[document] <file name>" and its caption: the
+        // copyable-text span holds only the caption, and the row's own text
+        // runs the type badge, size and time into the name.
+        const dl = e.querySelector('[data-icon^="document-"]') && e.querySelector('[title^="Download "]');
+        const doc = dl ? dl.getAttribute('title').replace(/^Download "(.*)"$/, '$1') : '';
         // The whole copyable-text span: its first selectable-text child holds
         // only the first item of a "- " list.
-        const text = clean((cp || e).innerText).slice(0, 1500);
+        const body = doc ? (cp ? clean(cp.innerText) : '') : clean((cp || e).innerText);
+        const text = (doc ? `[document] ${doc}${body ? ' ' + body : ''}` : body).slice(0, 1500);
         let dir = null;
         const key = id.includes('_') ? id.split('_')[2] || id : id;
         if (key in fromMe) dir = fromMe[key] ? 'out' : 'in';

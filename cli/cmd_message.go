@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ func messageCommands() []Command {
 		{Path: []string{"message"}, Tier: TierRead,
 			Summary: "send/read personal messages as you (WhatsApp, Messenger, Viber; Instagram read-only; run `message --help`)", Run: messageTopHelp},
 		{Path: []string{"message", "send"}, Tier: TierWrite,
-			Summary: "send a message as you to one chat (exact name): message send [--via wa|messenger|viber] --to <name> \"<text>\" [--dry-run|--yes]", Run: messageSend},
+			Summary: "send a message as you to one chat (exact name), optionally with a file (wa, viber): message send [--via wa|messenger|viber] --to <name> \"<text>\" [--file <path>] [--dry-run|--yes]", Run: messageSend},
 		{Path: []string{"message", "read"}, Tier: TierRead,
 			Summary: "read the recent thread with a contact; on Instagram also transcribes voice notes and saves photos; on Viber saves media: message read [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L]", Run: messageRead},
 		{Path: []string{"message", "contacts"}, Tier: TierRead,
@@ -113,11 +114,26 @@ func messageSend(args []string) error {
 	if o.text == "" {
 		return fmt.Errorf("send requires message text: homelab message send --to <name> \"<text>\"")
 	}
-	if o.file != "" && canonicalVia(o.via) != "viber" {
-		return fmt.Errorf("--file is only supported for --via viber")
-	}
 	to := strings.TrimSpace(o.to)
-	send := func() error { return sendMessageAs(o.via, to, o.text, "send", nil) }
+	file := o.file
+	switch {
+	case file == "":
+	case canonicalVia(o.via) == "wa":
+		// Checked before the preview, so --dry-run and the prompt catch a bad
+		// file and no browser work starts for one (send.file).
+		abs, err := filepath.Abs(file)
+		if err == nil {
+			err = checkSendFile(abs, waMaxFileBytes)
+		}
+		if err != nil {
+			_ = deliverAudited("wa", to, o.text, "send", o.file, func() error { return err })
+			return err
+		}
+		file = abs
+	case canonicalVia(o.via) != "viber":
+		return fmt.Errorf("--file is only supported for --via wa and --via viber")
+	}
+	send := func() error { return sendMessageAs(o.via, to, o.text, file, "send", nil) }
 	if canonicalVia(o.via) == "viber" {
 		// Viber resolves the exact chat before the preview, so --dry-run and the
 		// prompt show the chat that will get the message (send.exact-chat).
@@ -168,10 +184,41 @@ func messageSend(args []string) error {
 // confirm gate, and `delegate` (action "delegate") after its two-file pin.
 // stderrTee, when set, also receives the automation's stderr so a caller can
 // say why a send failed.
-func sendMessageAs(via, to, text, action string, stderrTee io.Writer) error {
-	return deliverAudited(via, to, text, action, "", func() error {
-		return runMessageAutomation(messageOpts{via: via, text: text, stderrTee: stderrTee}, "send", to)
+// file, when set, is an absolute path already passed by checkSendFile; it is
+// sent as a WhatsApp document with text as its caption.
+func sendMessageAs(via, to, text, file, action string, stderrTee io.Writer) error {
+	return deliverAudited(via, to, text, action, file, func() error {
+		return runMessageAutomation(messageOpts{via: via, text: text, file: file, stderrTee: stderrTee}, "send", to)
 	})
+}
+
+// waMaxFileBytes caps a WhatsApp --file. The bytes reach the remote browser as
+// a Playwright file payload over CDP (chrome-service cannot read a devvm path),
+// and Playwright refuses payloads over 50 MB.
+const waMaxFileBytes = 50 << 20
+
+// checkSendFile validates a send attachment before any relay or browser work,
+// so --dry-run and the preview catch a bad file: it must be a regular file this
+// user can read, of at most max bytes.
+func checkSendFile(path string, max int64) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("no such file: %s", path)
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("not a regular file: %s", path)
+	}
+	if info.Size() > max {
+		return fmt.Errorf("file too large (max %d MB)", max>>20)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	return f.Close()
 }
 
 // deliverAudited runs one send attempt and appends its audit line
@@ -276,6 +323,7 @@ func runMessageScript(script string, o messageOpts, action, to string, extra map
 	os.Setenv("HOMELAB_MSG_TEXT", o.text)
 	os.Setenv("HOMELAB_MSG_SEARCH", o.search)
 	os.Setenv("HOMELAB_MSG_LIMIT", strconv.Itoa(o.limit))
+	os.Setenv("HOMELAB_MSG_FILE", o.file)
 	for k, v := range extra {
 		os.Setenv(k, v)
 	}
@@ -370,6 +418,10 @@ SAFETY (why this is deliberately not a fire-and-forget tool)
   - WhatsApp: the send waits until WhatsApp marks the message Sent, Delivered
     or Read. A red "Something went wrong", or a message still pending after
     90s, is reported as a failure.
+  - --file <path> (WhatsApp, Viber) is checked before the preview, which shows
+    it as [file] <path>; a missing or unreadable file fails there. WhatsApp
+    sends it as a document (any file type, up to 50 MB) with the text as
+    its caption, through the same chat check and Sent/Delivered wait.
   - Preview + confirm by default. --dry-run resolves + prints, never sends.
     --yes skips the prompt — use it ONLY after a human approved the exact text.
     With no interactive terminal and no --yes, a send is refused.
