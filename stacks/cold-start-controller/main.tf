@@ -34,7 +34,7 @@ locals {
   # images/cold-start-controller first, wait for its GHA build, then land the
   # sha here in a later commit. Never commit this stack with an empty or
   # unbuilt sha: CI's apply of the stack would fail on the precondition.
-  image_sha = "64dcad67d0ed51263f6e3850aad9ae2be5ed0886"
+  image_sha = "358fa20efabc6bcb9856b7fe41c0c5f4001c49be"
   image     = "ghcr.io/viktorbarzin/cold-start-controller:${local.image_sha}"
 
   pve_host = "192.168.1.127"
