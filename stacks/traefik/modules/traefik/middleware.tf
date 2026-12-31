@@ -1117,7 +1117,22 @@ resource "kubectl_manifest" "middleware_crowdsec" {
           # pages are public and mostly served from Cloudflare's cache; AppSec
           # and the rate limits still apply. Every other host keeps the ban.
           # Allowed requests log `[crowdsec-bouncer] action=exempt-allow`.
-          exemptScenarios = ["static-blocklist/meta-asn"]
+          #
+          # viktor/distributed-crawl-range is exempt on the same routes
+          # (Viktor, 2026-12-31: "the shop should be accessible"). Meta's crawl
+          # of forgejo and the blog makes that scenario ban all of
+          # 2a03:2880::/32 for 24h (last on 2026-12-28, 45 addresses in 28
+          # min), and the ban then refused Meta's link-preview and catalogue
+          # crawlers on the shop: 367 shop requests answered 403 on 29-31 Dec,
+          # photos and product pages among them. Of Meta's requests in those
+          # three days, about 2,100 went to forgejo and the blog and 148 to the
+          # shop. The scenario stays in force on every other host. On the shop
+          # it is a crawl signal, not an attack: a public, cached catalogue
+          # wants crawlers, and AppSec, the rate limits and the shop's
+          # Cloudflare probe rule (stacks/tatkovagradina/domain.tf) still
+          # apply. The webhook route takes the same lift; it is Meta's own
+          # signed callback.
+          exemptScenarios = ["static-blocklist/meta-asn", "viktor/distributed-crawl-range"]
           exemptRoutes = [
             "webhook.viktorbarzin.me/fb/webhook",
             "tatkovagradina.com/*",
