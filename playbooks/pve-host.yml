@@ -2085,9 +2085,11 @@
       changed_when: image_store_args.stdout | length > 0
       tags: image-store
 
-    # The first transport was a virtiofsd per VM; its units go.
+    # The first transport was a virtiofsd per VM; its units go. An instance
+    # that failed stays listed after its unit file is gone, as not-found and
+    # failed, until reset-failed forgets it.
     - name: Image store | find retired virtiofsd instances
-      ansible.builtin.shell: systemctl list-units --all --plain --no-legend 'image-store-virtiofsd@*.service' | awk '{print $1}'
+      ansible.builtin.shell: systemctl list-units --all --plain --no-legend 'image-store-virtiofsd@*.service' | awk '$2 == "loaded" {print $1}'
       register: image_store_units
       changed_when: false
       check_mode: false
@@ -2106,6 +2108,22 @@
         path: /etc/systemd/system/image-store-virtiofsd@.service
         state: absent
       notify: reload systemd
+      tags: image-store
+
+    - name: Image store | forget failed virtiofsd instances
+      ansible.builtin.shell: |
+        set -euo pipefail
+        units=$(systemctl list-units --all --plain --no-legend --state=failed 'image-store-virtiofsd@*.service' | awk '{print $1}')
+        [ -n "$units" ] || exit 0
+        echo "$units"
+        [ "$CHECK" = True ] || systemctl reset-failed $units
+      args:
+        executable: /bin/bash
+      environment:
+        CHECK: "{{ ansible_check_mode }}"
+      check_mode: false
+      register: image_store_failed_units
+      changed_when: image_store_failed_units.stdout | length > 0
       tags: image-store
 
     # ---- outgoing mail --------------------------------------------------------
