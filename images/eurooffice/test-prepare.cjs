@@ -9,6 +9,7 @@ const source = readFileSync(process.argv[2], 'utf8')
 for (const mode of ['edit', 'view', 'wrong-format', 'early', 'foreign', 'closed']) {
     test(mode, async () => {
         const sent = []
+        let opened
         const listeners = new Set()
         const window = {
             location: { origin: 'https://files.test', search: '' }, JSON,
@@ -24,7 +25,11 @@ for (const mode of ['edit', 'view', 'wrong-format', 'early', 'foreign', 'closed'
             createElement: () => ({
                 setAttribute() {}, isConnected: true, parentNode,
                 remove() { if (current === this) current = null },
-                contentWindow: { postMessage(data, origin) { sent.push([JSON.parse(data).command, origin]) } },
+                contentWindow: { postMessage(data, origin) {
+                    const message = JSON.parse(data)
+                    if (message.command === 'openDocument') opened = message.data.doc
+                    sent.push([message.command, origin])
+                } },
             }),
         }
         const context = { window, document, URL, queueMicrotask }
@@ -44,13 +49,24 @@ for (const mode of ['edit', 'view', 'wrong-format', 'early', 'foreign', 'closed'
             assert.equal(current, null)
         } else {
             runInNewContext(source, context)
+            const options = Object.freeze({action: 'bookmark'})
             const editor = new window.DocsAPI.DocEditor('slot', {
-                document: {fileType: mode === 'wrong-format' ? 'xlsx' : 'docx', key: 'key', url: 'https://files.test/file'},
+                document: {fileType: mode === 'wrong-format' ? 'xlsx' : 'docx', options, key: 'key', url: 'https://files.test/file'},
                 editorConfig: {mode: mode === 'view' ? 'view' : 'edit'},
             }, prepared)
             assert.equal(current === frame, mode === 'edit')
             await Promise.resolve()
             assert.deepEqual(sent, mode === 'edit' ? [['init','https://office.test'],['openDocument','https://office.test']] : [])
+            if (mode === 'edit') {
+                assert.deepEqual(opened.options, {action: 'bookmark', preloadDefaultFonts: true})
+                assert.deepEqual(options, {action: 'bookmark'})
+            } else {
+                for (const receive of listeners) receive({
+                    source: current.contentWindow, origin: 'https://office.test',
+                    data: JSON.stringify({frameEditorId: 'slot', event: 'onAppReady'}),
+                })
+                assert.deepEqual(opened.options, {action: 'bookmark'})
+            }
             editor.destroyEditor()
         }
         assert.equal(listeners.size, 0)

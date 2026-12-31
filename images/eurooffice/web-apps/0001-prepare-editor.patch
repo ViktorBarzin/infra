@@ -42,7 +42,19 @@
          };
  
          var _init = function(editorConfig) {
-@@ -970,6 +984,44 @@
+@@ -637,4 +651,11 @@
+         var _openDocument = function(doc) {
++            // Only the first open in a prepared editor opts in. Keep the
++            // caller's original options intact for history and later opens.
++            if (reuse && doc === _config.document) {
++                doc = Object.assign({}, doc, {
++                    options: Object.assign({}, doc.options, {preloadDefaultFonts: true})
++                });
++            }
+             _sendCommand({
+                 command: 'openDocument',
+                 data: {
+@@ -970,6 +991,44 @@
          return '{{PRODUCT_VERSION}}';
      };
  
@@ -87,7 +99,7 @@
      DocsAPI.DocEditor.warmUp = function(id) {
          var target = document.getElementById(id);
          if ( target ) {
-@@ -1299,10 +1351,10 @@
+@@ -1299,10 +1358,10 @@
          return iframe;
      }
  

@@ -1,0 +1,18 @@
+--- a/common/apiBase.js
++++ b/common/apiBase.js
+@@ -1906,4 +1906,15 @@
+ 			return;
+ 		this.CoAuthoringApi.authEarly(this._getOpenCmd());
++
++		// In a prepared editor the SDK is usually ready before the license.
++		// Start the common faces while the permission handler builds the UI.
++		// The normal loader still resolves every font and waits for completion.
++		if (this.FontLoader && this.documentOpenOptions && this.documentOpenOptions["preloadDefaultFonts"] === true)
++		{
++			if (this.documentFormat === "docx")
++				this.FontLoader.LoadFontsFromServer(["Arial", "Symbol", "Wingdings", "Courier New", "Times New Roman", "Open Sans"]);
++			else if (this.documentFormat === "xlsx")
++				this.FontLoader.LoadFontsFromServer(["Arial", "Calibri", "Cambria", "Open Sans"]);
++		}
+ 	};
+ 	// CoAuthoring

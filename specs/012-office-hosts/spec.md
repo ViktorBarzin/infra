@@ -115,7 +115,7 @@ On the sign-in page, a household member chooses "Log in with Authentik" and arri
 - **new.documents-folder**: Each linked account MUST have a Documents folder.
 - **new.no-stray-links**: Following a link inside Nextcloud on an office host, such as the logo or a menu entry, MUST NOT create a file.
 - **list.documents-folder**: The bare docs.viktorbarzin.me and sheets.viktorbarzin.me, and their /home, MUST open the person's Documents folder in Nextcloud Files, and MUST NOT create a file.
-- **list.prepare-editor**: The Documents folder on a signed-in desktop may load one empty DOCX editor on docs or one empty XLSX editor on sheets. A browser requesting reduced data use skips preparation. It MUST wait for a click before requesting file configuration, opening the file or starting an editing session. Public shares, mobile and the main Nextcloud host keep their normal startup.
+- **list.prepare-editor**: The Documents folder on a signed-in desktop may load one empty DOCX editor on docs or one empty XLSX editor on sheets. A browser requesting reduced data use skips preparation. It MUST wait for a click before requesting file configuration, opening the file or starting an editing session. After a click, a reused editor may start common font downloads during authorization. It MUST still resolve and wait for all fonts required by the file. Public shares, mobile and the main Nextcloud host keep their normal startup.
 - **list.file-menu**: Each file in that view MUST have a menu with rename, move or copy, delete, share and download.
 - **share.link-carries-host**: A share link made on an office host MUST use that host.
 - **share.edit-without-account**: An edit link MUST let a person without an account open and edit the file on a computer and a phone.

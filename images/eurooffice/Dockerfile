@@ -9,6 +9,8 @@
 #   web-apps/0001: prepare a document-free desktop editor for the connector.
 #   patches/0001: Euro-Office/sdkjs, send the open auth while the editor builds its
 #         interface (saves about 0.4 s when the server must convert).
+#   patches/0002: overlap common font downloads with toolbar setup in
+#         prepared editors. Depends on web-apps/0001 and patches/0001.
 #
 # A release bump only moves BASE_IMAGE (Renovate does it): the build reads
 # the sdkjs and sdkjs-forms commits that release pins from its tag in
