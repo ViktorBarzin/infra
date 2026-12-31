@@ -204,7 +204,7 @@ locals {
       memory_mb  = 32768
       roles      = ["gateway", "ci", "image"]
       runtime    = "crio"
-      generation = 3
+      generation = 4
     }
     "k8s-node5" = {
       vmid       = 205
