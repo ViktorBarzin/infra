@@ -61,7 +61,11 @@ locals {
       }
       technitium = {
         class         = "octodns_bind.Rfc2136Provider"
-        host          = "technitium-primary.technitium.svc.cluster.local"
+        # The pod's own IP, set by run.sh (loop.tf): the task runs in the
+        # primary's pod, and a connection to its own ClusterIP hairpins and
+        # leaves SNATed to the node's address, which the zone's update ACL
+        # (the pod network, dynamic_updates.tf) refuses.
+        host          = "env/TECHNITIUM_PRIMARY_IP"
         key_name      = "internal-view"
         key_secret    = "env/INTERNAL_VIEW_TSIG"
         key_algorithm = "hmac-sha256"

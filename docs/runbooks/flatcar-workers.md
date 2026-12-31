@@ -50,39 +50,43 @@ A worker with `runtime = "crio"` in `local.workers` runs CRI-O instead of contai
 
 ```
   registry caches (10.0.20.10)
-        |  scripts/image-store-fill (skopeo on the host, idle I/O priority)
+        |  scripts/image-store-fill (skopeo on the host, writes capped at 30 MB/s)
         v
   pve: thin LV pve/image-store, ext4 at /srv/image-store (containers-storage layout)
-        |  image-store-virtiofsd@<vmid>: --readonly --xattr --modcaps=+sys_admin
+        |  the VM's QEMU: -fsdev local,security_model=passthrough,readonly=on
         v
-  worker: virtiofs tag image-store at /var/mnt/image-store, read-only
+  worker: 9p tag image-store at /var/mnt/image-store, read-only, cache=readahead
         |  CRI-O additionalimagestores
         v
   containers: overlay lower layers from the shared store; new pulls go to
               /var/lib/containers/storage on the worker's HDD data disk
 ```
 
-- **Host side** (`playbooks/pve-host.yml`, tag `image-store`, VMIDs in `image_store_vmids`): the LV and mount, `skopeo` and its config in `/etc/image-store/`, one `image-store-virtiofsd@<vmid>` unit per VM, and the VM's `args` that attach the socket. The args also back the VM's RAM with a shared memfd, which vhost-user needs. **Cost**: KSM cannot merge shared memory, and KSM merged 8.9 GB of k8s-node5's RAM before the change; all four workers would take about 36 GB more host RAM. The VM picks up new args only at its next start from Proxmox (`qm start`), not at a guest reboot. The shared memory's size is written into the args and must equal the VM's memory: after a memory change, run the playbook's `image-store` tag before the VM's next start, or QEMU refuses to start it.
-- **Why not Proxmox's own virtiofs option or NFS**: overlayfs marks an opaque directory with the `trusted.overlay.opaque` xattr. Proxmox starts virtiofsd without `CAP_SYS_ADMIN`, so the guest does not see `trusted.*` xattrs, and NFS carries only `user.*`. Rootful containers-storage reads only `trusted.*`, so on either transport a layer that replaces a directory shows the lower layer's files through it. The unit's `--modcaps=+sys_admin` fixes that; `--readonly` refuses every write from the guest.
+- **Host side** (`playbooks/pve-host.yml`, tag `image-store`, VMIDs in `image_store_vmids`): the LV and mount, `skopeo` and its config in `/etc/image-store/`, and the VM's `args`, which add a virtio-9p device that the VM's own QEMU process serves from `/srv/image-store`. The VM picks up new args only at its next start from Proxmox (`qm start`), not at a guest reboot.
+- **Why 9p**: overlayfs marks an opaque directory with the `trusted.overlay.opaque` xattr, and rootful containers-storage reads only `trusted.*`. 9p with `security_model=passthrough` passes them through, because QEMU runs as root; `readonly=on` refuses every write from the guest. The alternatives, tested on k8s-node5 on 2026-12-31:
+  - Proxmox's own virtiofs option and NFS lose `trusted.*` xattrs (Proxmox starts virtiofsd without `CAP_SYS_ADMIN`; NFS carries only `user.*`), so a layer that replaces a directory shows the lower layer's files through it.
+  - A virtiofsd of our own with `--modcaps=+sys_admin` worked, but vhost-user needs all guest memory in a shared memfd, which KSM cannot merge: KSM had merged 8.9 GB of k8s-node5's RAM, so four workers would take about 36 GB more host RAM. It was the first transport and is retired; the playbook removes its units.
+  - A read-only block device (a thin snapshot of the store's LV) needs no host process, but a worker sees new images only after a new snapshot and a remount, and it started a burst of 10 slower than 9p.
+  - 9p with `cache=loose` was as fast, but the guest kept a stale image list after a fill. `cache=readahead` caches file data and asks the host for metadata, so a new image shows at once.
 - **Fill it**: `scripts/image-store-fill` copies every image a pod on a Flatcar worker runs, one at a time, through the pull-through caches; `scripts/image-store-fill <image>...` copies given ones. It skips what the store holds. A private image fails and is listed at the end; the worker pulls it itself with the pod's pull secret. Nothing fills the store on a schedule yet: a new image version is pulled by each CRI-O worker into its own HDD store until the next fill.
-- **Worker side** (Ignition): the bakery's CRI-O sysext (`local.crio_version`, sha256 pinned), the containerd sysext masked, `/etc/containers/storage.conf` with the shared store as an additional image store, `/etc/containers/registries.conf.d/50-mirrors.conf` with the same pull-through caches as containerd's `hosts.toml` but not its Forgejo shortcut (containers/image reached Traefik's IP with the IP as the host name and got 404; Forgejo pulls go the normal way), and `/etc/crio/crio.conf.d/20-cluster.conf`: pause image, SELinux off as with containerd (CRI-O's default follows the host, and relabelling walked every file of an image at each container create), and containerd's default capabilities and sysctls (CRI-O's defaults drop `NET_RAW`, `SYS_CHROOT`, `MKNOD`, `SETFCAP`, `AUDIT_WRITE` and the unprivileged port and ping sysctls). `crio.service` requires the virtiofs mount: without the store CRI-O does not start, so a new worker does not join and a joined one goes NotReady, instead of pulling everything. The playbook copies the pause image in first, because containers-storage cannot open an additional store nothing was ever written to. No `boot-images` units: the boot-critical images come from the shared store.
+- **Worker side** (Ignition): the bakery's CRI-O sysext (`local.crio_version`, sha256 pinned), the containerd sysext masked, `/etc/containers/storage.conf` with the shared store as an additional image store, `/etc/containers/registries.conf.d/50-mirrors.conf` with the same pull-through caches as containerd's `hosts.toml` but not its Forgejo shortcut (containers/image reached Traefik's IP with the IP as the host name and got 404; Forgejo pulls go the normal way), and `/etc/crio/crio.conf.d/20-cluster.conf`: pause image, SELinux off as with containerd (CRI-O's default follows the host, and relabelling walked every file of an image at each container create), and containerd's default capabilities and sysctls (CRI-O's defaults drop `NET_RAW`, `SYS_CHROOT`, `MKNOD`, `SETFCAP`, `AUDIT_WRITE` and the unprivileged port and ping sysctls). `crio.service` requires the 9p mount: without the store CRI-O does not start, so a new worker does not join and a joined one goes NotReady, instead of pulling everything. The playbook copies the pause image in first, because containers-storage cannot open an additional store nothing was ever written to. No `boot-images` units: the boot-critical images come from the shared store.
 - **Build or rebuild**: `scripts/flatcar-rebuild-worker <node>` as for any worker. For a CRI-O worker Terraform creates the VM stopped; after the apply the script runs the playbook's `image-store` tag (add the VMID to `image_store_vmids` first) and starts the VM.
 - **Expected noise**: the kubelet's image garbage collection cannot delete images in the read-only store and logs an error for each one it tries.
 - **Upgrades**: the k8s-version-upgrade chain swaps only the kubernetes sysext. Its compat gate blocks the upgrade while a CRI-O node's minor version is behind the target; move `crio_version` and rebuild that worker first. The bakery's newest 1.35 build is v1.35.2, eleven patches behind upstream.
-- **Check**: on the node, `systemctl is-active crio`, `findmnt /var/mnt/image-store` (virtiofs, ro), `sudo crictl images | wc -l`, `journalctl -u crio`. On the host, `systemctl status image-store-virtiofsd@<vmid>` and `df -h /srv/image-store`. CRI-O's journal, info lines included, is in Loki as `{job="node-runtime-journal", unit="crio.service"}`. A stopped CRI-O shows as `NodeNotReady`.
-- **Back to containerd**: set `runtime = "containerd"`, bump `generation` and rebuild with the script; the new VM has no `args`. Then drop the VMID from `image_store_vmids` and run the playbook's `image-store` tag, which stops that VM's virtiofsd.
+- **Check**: on the node, `systemctl is-active crio`, `findmnt /var/mnt/image-store` (9p, ro), `sudo crictl images | wc -l`, `journalctl -u crio`. On the host, `qm config <vmid> | grep ^args` and `df -h /srv/image-store`. CRI-O's journal, info lines included, is in Loki as `{job="node-runtime-journal", unit="crio.service"}`. A stopped CRI-O shows as `NodeNotReady`.
+- **Back to containerd**: set `runtime = "containerd"`, bump `generation` and rebuild with the script; the new VM has no `args`. Then drop the VMID from `image_store_vmids`.
 
 ### Measured on k8s-node5 against k8s-node4 (2026-12-31)
 
-Time from pod create to container started, for an image the node did not hold (node4 pulled it through the caches; node5 read it from the store with its page cache and the host's dropped), median of 3, with the host HDD under 30% busy before each run:
+Time from pod create to container started, for an image the node did not hold (node4 pulled it through the caches; node5 read it from the store with its page cache and the host's dropped), median of 3, with the host HDD under 30% busy before each run. The node5 columns are the transports tried, each run back to back:
 
-| Image | Size | containerd, node4 | CRI-O and store, node5 |
-|---|---|---|---|
-| coredns | 79 MB | 3.4 s | 2.7 s |
-| sftpgo | 168 MB | 3.8 s | 2.1 s |
-| langfuse | 745 MB | 11.4 s | 2.4 s |
-| byparr | 2.6 GB | 48.3 s | 2.7 s |
-| ten images at once, 4.6 GB | | 52.3 s (24-57) | 13.1 s (12-14) |
+| Image | Size | containerd, node4 | virtiofs | read-only block | 9p, cache=readahead |
+|---|---|---|---|---|---|
+| coredns | 79 MB | 3.4 s | 2.7 s | 3.2 s | 3.5 s |
+| sftpgo | 168 MB | 3.8 s | 3.1 s | 3.8 s | 2.8 s |
+| langfuse | 745 MB | 11.4 s | 2.7 s | 3.4 s | 3.4 s |
+| byparr | 2.6 GB | 48.3 s | 2.8 s | 3.6 s | 2.4 s |
+| ten images at once, 4.6 GB | | 52.3 s (24-57) | 12.2 s (12-13) | 9.2 s (9-10) | 5.3 s (5-6) |
 
 The store held 222 images in 76 GB after the first fill (`scripts/image-store-fill`, 50 min at the 30 MB/s cap). A rebuilt node5 went from VM start to Ready in about 90 s and had its pods running 3 min after uncordon. Before SELinux was turned off in CRI-O, the burst took 30 s on node5 and langfuse 7 s.
 

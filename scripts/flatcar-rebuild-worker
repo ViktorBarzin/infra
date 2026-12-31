@@ -79,7 +79,7 @@ rebuild_pending listed $node: its Ignition predates a landed Butane change
 homelab work land --now --verify-cmd "python3 scripts/check-state-secrets.py ." < /dev/null
 homelab ci watch "$(git rev-parse HEAD)" --timeout 60m < /dev/null
 
-# A CRI-O worker is created stopped: its virtiofs device for the shared image
+# A CRI-O worker is created stopped: its 9p device for the shared image
 # store goes into the VM's args, which only root@pam may set.
 if [ "$runtime" = crio ]; then
   log "give the VM its shared image store, then start it"

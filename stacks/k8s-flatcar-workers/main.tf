@@ -215,7 +215,7 @@ locals {
       memory_mb  = 32768
       roles      = ["gateway", "ci"]
       runtime    = "crio"
-      generation = 4
+      generation = 5
     }
   }
 
@@ -316,7 +316,7 @@ locals {
     crio       = "unix:///var/run/crio/crio.sock"
   }
   # The shared image store: one containers-storage tree on the Proxmox host
-  # (playbooks/pve-host.yml, tag image-store), served read-only over virtiofs
+  # (playbooks/pve-host.yml, tag image-store), served read-only over virtio-9p
   # to each CRI-O worker, where CRI-O lists it as an additional image store.
   image_store_mount = "/var/mnt/image-store"
   image_store_unit  = "${replace(replace(trimprefix(local.image_store_mount, "/"), "-", "\\x2d"), "/", "-")}.mount"
@@ -833,13 +833,16 @@ locals {
             name     = local.image_store_unit
             contents = <<-EOT
               [Unit]
-              Description=Shared image store (virtiofs from the Proxmox host)
+              Description=Shared image store (virtio-9p from the Proxmox host)
 
               [Mount]
               What=image-store
               Where=${local.image_store_mount}
-              Type=virtiofs
-              Options=ro
+              Type=9p
+              # cache=readahead caches file data but asks the host for
+              # metadata, so images the host adds show at once; cache=loose
+              # kept a stale image list (tested 2026-12-31).
+              Options=ro,trans=virtio,version=9p2000.L,cache=readahead,msize=524288
             EOT
           },
         ] : u if w.runtime == "crio"],
@@ -1038,7 +1041,7 @@ resource "proxmox_virtual_environment_vm" "worker" {
   pool_id = "k8s-flatcar-workers"
 
   on_boot = true
-  # A CRI-O worker is created stopped: the virtiofs device for the shared
+  # A CRI-O worker is created stopped: the 9p device for the shared
   # image store goes into its args, which only root@pam may set, so
   # scripts/flatcar-rebuild-worker runs playbooks/pve-host.yml (tag
   # image-store) and starts it. Read at creation only (ignore_changes).

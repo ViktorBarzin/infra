@@ -1955,17 +1955,19 @@
     # shared image store"). scripts/image-store-fill is its only writer, with
     # skopeo and the config files below.
     #
-    # Transport: virtiofs from a virtiofsd of our own, not PVE's virtiofs
-    # option. Image layers mark opaque directories with trusted.overlay.*
-    # xattrs; PVE starts virtiofsd with --xattr but without CAP_SYS_ADMIN, so
-    # it cannot read trusted.* xattrs, and the worker's overlay then shows
-    # files a later layer deleted (tested 2026-12-31 on a scratch VM; NFS
-    # drops trusted.* xattrs the same way). --modcaps=+sys_admin fixes that,
-    # --readonly keeps the workers from writing. The device and the shared
-    # memory vhost-user needs go in the VM's args, which only root@pam may
-    # set, so this playbook sets them, and they take effect at the VM's next
-    # start. Cost: KSM cannot merge shared guest memory, about 8.9 GB for
-    # k8s-node5 on 2026-12-31.
+    # Transport: virtio-9p, served by the VM's own QEMU process (-fsdev
+    # local). Image layers mark opaque directories with trusted.overlay.*
+    # xattrs; security_model=passthrough hands those through because QEMU
+    # runs as root, and readonly=on keeps the workers from writing. PVE's own
+    # virtiofs option cannot read trusted.* xattrs (virtiofsd without
+    # CAP_SYS_ADMIN) and NFS drops them, so the worker's overlay would show
+    # files a later layer deleted. A virtiofsd of our own did work, but
+    # vhost-user needs all guest memory shared, which KSM cannot merge: about
+    # 9 GB more host memory for k8s-node5. 9p needs no shared memory, and on
+    # k8s-node5 (2026-12-31) started pods as fast as virtiofs and a burst of
+    # 10 twice as fast. The device goes in the VM's args, which only root@pam
+    # may set, so this playbook sets them, and they take effect at the VM's
+    # next start.
     - name: Image store | thin volume
       ansible.builtin.command: lvcreate -V 300G -T pve/data -n image-store
       args:
@@ -2047,47 +2049,6 @@
           reg.kyverno.io: 5040
       tags: image-store
 
-    # virtiofsd serves one VM connection and exits when the VM stops;
-    # Restart=always listens again for its next start. QEMU refuses to start
-    # the VM while the socket is missing.
-    - name: Image store | virtiofsd unit, one instance per VM
-      ansible.builtin.copy:
-        dest: /etc/systemd/system/image-store-virtiofsd@.service
-        mode: "0644"
-        content: |
-          # playbooks/pve-host.yml, tag image-store
-          [Unit]
-          Description=virtiofsd: the shared image store for VM %i
-          RequiresMountsFor=/srv/image-store
-          Before=pve-guests.service
-
-          [Service]
-          RuntimeDirectory=image-store-virtiofsd
-          RuntimeDirectoryPreserve=yes
-          ExecStart=/usr/libexec/virtiofsd --socket-path=/run/image-store-virtiofsd/%i.sock --shared-dir=/srv/image-store --readonly --xattr --modcaps=+sys_admin --cache=auto --log-level=warn
-          Restart=always
-          RestartSec=1
-
-          [Install]
-          WantedBy=multi-user.target
-      register: image_store_unit_file
-      notify: reload systemd
-      tags: image-store
-
-    - name: Image store | flush handlers so the unit is loaded
-      ansible.builtin.meta: flush_handlers
-      tags: image-store
-
-    - name: Image store | virtiofsd for each CRI-O worker
-      ansible.builtin.systemd_service:
-        name: "image-store-virtiofsd@{{ item }}"
-        enabled: true
-        state: started
-      loop: "{{ image_store_vmids }}"
-      # In check mode the unit file is not written yet on a first run.
-      when: not (ansible_check_mode and image_store_unit_file is changed)
-      tags: image-store
-
     # containers-storage opens an additional store's layer list even when it
     # is empty, and on a read-only mount it cannot create the lock files, so
     # CRI-O cannot start on a store nothing was ever copied into. The pause
@@ -2103,14 +2064,13 @@
       when: not (ansible_check_mode and image_store_lv is changed)
       tags: image-store
 
-    # The memory backend's size must equal the VM's memory, read from its
-    # config. A VM that does not exist yet is skipped.
-    - name: Image store | virtiofs device and shared memory in each CRI-O worker's args
+    # A VM that does not exist yet is skipped. The mount tag is what the
+    # worker mounts (stacks/k8s-flatcar-workers, image_store_unit).
+    - name: Image store | 9p device in each CRI-O worker's args
       ansible.builtin.shell: |
         set -euo pipefail
         qm status {{ item }} >/dev/null 2>&1 || exit 0
-        mem=$(qm config {{ item }} | awk '/^memory:/ {print $2}')
-        want="-chardev socket,id=image-store,path=/run/image-store-virtiofsd/{{ item }}.sock -device vhost-user-fs-pci,chardev=image-store,tag=image-store -object memory-backend-memfd,id=image-store-mem,size=${mem}M,share=on -machine memory-backend=image-store-mem"
+        want="-fsdev local,id=image-store,path=/srv/image-store,security_model=passthrough,readonly=on -device virtio-9p-pci,fsdev=image-store,mount_tag=image-store"
         have=$(qm config {{ item }} | sed -n 's/^args: //p')
         [ "$have" = "$want" ] && exit 0
         echo "VM {{ item }} args: '$have' -> '$want'"
@@ -2125,22 +2085,45 @@
       changed_when: image_store_args.stdout | length > 0
       tags: image-store
 
-    # A worker moved back to containerd leaves the list, and its virtiofsd
-    # stops. Its rebuilt VM is created without the args above.
-    - name: Image store | find virtiofsd instances
-      ansible.builtin.shell: systemctl list-units --all --plain --no-legend 'image-store-virtiofsd@*.service' | awk '{print $1}'
+    # The first transport was a virtiofsd per VM; its units go. An instance
+    # that failed stays listed after its unit file is gone, as not-found and
+    # failed, until reset-failed forgets it.
+    - name: Image store | find retired virtiofsd instances
+      ansible.builtin.shell: systemctl list-units --all --plain --no-legend 'image-store-virtiofsd@*.service' | awk '$2 == "loaded" {print $1}'
       register: image_store_units
       changed_when: false
       check_mode: false
       tags: image-store
 
-    - name: Image store | stop virtiofsd for VMs no longer listed
+    - name: Image store | stop retired virtiofsd instances
       ansible.builtin.systemd_service:
         name: "{{ item }}"
         enabled: false
         state: stopped
       loop: "{{ image_store_units.stdout_lines }}"
-      when: (item | regex_replace('^image-store-virtiofsd@([0-9]+)[.]service$', '\\1') | int) not in image_store_vmids
+      tags: image-store
+
+    - name: Image store | remove the retired virtiofsd unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/image-store-virtiofsd@.service
+        state: absent
+      notify: reload systemd
+      tags: image-store
+
+    - name: Image store | forget failed virtiofsd instances
+      ansible.builtin.shell: |
+        set -euo pipefail
+        units=$(systemctl list-units --all --plain --no-legend --state=failed 'image-store-virtiofsd@*.service' | awk '{print $1}')
+        [ -n "$units" ] || exit 0
+        echo "$units"
+        [ "$CHECK" = True ] || systemctl reset-failed $units
+      args:
+        executable: /bin/bash
+      environment:
+        CHECK: "{{ ansible_check_mode }}"
+      check_mode: false
+      register: image_store_failed_units
+      changed_when: image_store_failed_units.stdout | length > 0
       tags: image-store
 
     # ---- outgoing mail --------------------------------------------------------
