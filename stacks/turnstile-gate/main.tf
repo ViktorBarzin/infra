@@ -661,7 +661,7 @@ module "anubis_ingress" {
   external_monitor = false
 }
 
-# challenge.viktorbarzin.me: POST /verify and /fallback from the challenge page
+# challenge.viktorbarzin.me: POST /verify from the challenge page
 # on any site (CORS, credentials).
 module "challenge_ingress" {
   source = "../../modules/kubernetes/ingress_factory"
@@ -681,7 +681,7 @@ module "challenge_ingress" {
   external_monitor  = false
 }
 
-# /_gate/verify and /_gate/fallback on forgejo, for challenge pages the canary
+# /_gate/verify on forgejo, for challenge pages the canary
 # served before 2026-10-16 that are still open in a browser. Forgejo user and
 # org names must start with a letter or digit, so no Forgejo route can begin
 # with /_gate/. dns_type = "none": the forgejo ingress owns the record.

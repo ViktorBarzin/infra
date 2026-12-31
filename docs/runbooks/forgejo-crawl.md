@@ -59,13 +59,17 @@ homelab logs query '{namespace="turnstile-gate"} |= "<ip>"' --since 6h --limit 5
 |---|---|
 | `decision` reason `challenge` | served the Turnstile page (403) |
 | `verify_ok` | solved Turnstile; the `tsgate` pass cookie skips Anubis |
-| `fallback_set` reason `no-callback-15s` / `verify-rejected` | Turnstile did not complete, so the page claimed the fallback cookie, which routes it to Anubis |
+| `verify_fail` | Turnstile token rejected; the visitor stays on the page with no way in |
+| `verify_unavailable_fallback` | siteverify was down, so the gate set the fallback cookie, which routes the visitor to Anubis |
+| `decision` reason `turnstile-down` | the gate cannot fetch the Turnstile script, so browsers go to Anubis (`turnstile_probe` logs each change) |
 | Anubis `challenge accepted` | solved the Anubis proof of work |
 
 Pass and fallback cookies are bound to the client's /16 (IPv4) or /48 (IPv6),
 so a crawler that uses a fresh IP for every page has to solve again each time.
 The 2026-11 crawler did exactly that and still got through: on 2026-11-08 it
 solved Turnstile 727 times and took the Anubis fallback about 1,690 times.
+Since 2026-12-31 the page can no longer claim that fallback (`docs/agents/ingress.md`,
+Turnstile gate), so a crawler that keeps coming has to solve Turnstile for each page.
 
 ## 3. Is it costing anything?
 

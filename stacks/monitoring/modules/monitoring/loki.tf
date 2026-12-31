@@ -1059,7 +1059,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               labels = { severity = "warning" }
               annotations = {
                 summary     = "{{ $value | printf \"%.0f\" }} filtered issue/PR list pages served to outside clients in 6h, baseline under 10. A crawler is getting past the Turnstile gate and Anubis."
-                description = "Outside clients are walking Forgejo's issue and PR filter permutations and receiving real pages from the backend. Identify the user agent and the gate route it takes (verify_ok means it solves Turnstile, fallback_set means it waits Turnstile out and solves Anubis). Runbook: docs/runbooks/forgejo-crawl.md."
+                description = "Outside clients are walking Forgejo's issue and PR filter permutations and receiving real pages from the backend. Identify the user agent and the gate route it takes (verify_ok means it solves Turnstile, decision reason fallback or turnstile-down means it went through Anubis). Runbook: docs/runbooks/forgejo-crawl.md."
               }
             },
             # ForgejoExternalClientSurge (distinct outside addresses served a

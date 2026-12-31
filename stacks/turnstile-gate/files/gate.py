@@ -17,12 +17,16 @@ affected. Each site's rules live in their own module (forgejo_rules.py).
 
 GET  /auth[?variant=strict][&site=<name>]   forwardAuth decision (stateless)
 POST /verify                  token -> siteverify -> pass cookie for the whole domain (30 days)
-POST /fallback                nonce from the page -> fallback cookie (1 h): the visitor gets Anubis, never a pass
-OPTIONS /verify, /fallback    CORS preflight (the page calls these cross-origin)
+OPTIONS /verify               CORS preflight (the page calls it cross-origin)
 GET  /healthz                 readiness
 
-/verify and /fallback are served on the challenge host (challenge.viktorbarzin.me)
-and, for the canary's old page, on forgejo's /_gate/ path.
+/verify is served on the challenge host (challenge.viktorbarzin.me) and, for the
+canary's old page, on forgejo's /_gate/ path.
+
+The Anubis fallback is granted only on what the gate sees itself: siteverify
+failing (a fallback cookie, never a pass), or the Cloudflare probe failing (no
+challenge at all while it fails). What the browser reports is never trusted: a
+crawler that let Turnstile time out used to earn Anubis that way and solve it.
 
 Every decision worth measuring is one JSON line on stdout, for Loki.
 """
@@ -53,16 +57,17 @@ FALLBACK_COOKIE = "tsgate_fb"
 PASS_HEADER = "X-Turnstile-Pass"
 KIND_PASS = "pass"
 KIND_FALLBACK = "fallback"
-KIND_NONCE = "nonce"
 PASS_TTL = 30 * 24 * 3600
 FALLBACK_TTL = 3600
 TOKEN_TTL = 300  # Turnstile token lifetime; siteverify accepts reuse within it (measured), so we refuse it
 MAX_TOKEN_LEN = 2048
 SITEVERIFY_TIMEOUT = 5.0
-# A fallback is only granted for a challenge page this old (the page waits it
-# out), from the network the page was served to. The crawler spends ~5 s per IP.
-MIN_FALLBACK_AGE = 10
-MAX_NONCE_AGE = 600
+# The gate fetches the widget script the challenge page loads. While the last
+# PROBE_FAILURES fetches failed, browsers go to Anubis instead of the challenge.
+PROBE_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js"
+PROBE_INTERVAL = 30.0
+PROBE_TIMEOUT = 5.0
+PROBE_FAILURES = 2
 # Pass and fallback cookies work only from the network that earned them, so one
 # solve cannot be shared across a pool of residential IPs.
 NET_BITS_V4 = 16
@@ -273,22 +278,6 @@ def cookie_of_kind(cfg: Config, header: str, name: str, kind: str, ip: str, now:
     return None
 
 
-def issue_nonce(cfg: Config, ip: str, now: float) -> str:
-    return sign(cfg, {"k": KIND_NONCE, "net": net_of(ip), "iat": int(now), "exp": int(now) + MAX_NONCE_AGE})
-
-
-def check_nonce(cfg: Config, nonce: str, ip: str, now: float) -> "str | None":
-    """None when the fallback is earned, else the reason it is refused."""
-    payload = unsign(cfg, nonce, now) if nonce else None
-    if payload is None or payload.get("k") != KIND_NONCE:
-        return "bad-nonce"
-    if now - float(payload.get("iat", 0)) < MIN_FALLBACK_AGE:
-        return "too-early"
-    if not in_net(str(payload.get("net", "")), ip, False):
-        return "other-network"
-    return None
-
-
 def set_cookie(cfg: Config, name: str, value: str, max_age: int) -> str:
     # Domain-wide: one solve covers every site (decision 5 in the design doc).
     return f"{name}={value}; Domain={cfg.domain}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Lax"
@@ -299,7 +288,7 @@ def fallback_cookie(cfg: Config, ip: str, now: float) -> str:
     return set_cookie(cfg, FALLBACK_COOKIE, sign(cfg, payload), FALLBACK_TTL)
 
 
-def decide(cfg: Config, r: Request, now: float) -> Decision:
+def decide(cfg: Config, r: Request, now: float, turnstile_up: bool = True) -> Decision:
     # The pass comes first and covers every request, assets included.
     passed = cookie_of_kind(cfg, r.cookie, PASS_COOKIE, KIND_PASS, r.real_ip, now)
     if passed is not None:
@@ -333,9 +322,10 @@ def decide(cfg: Config, r: Request, now: float) -> Decision:
         return Decision(200, "not-html", dict(skip))
     if cfg.mode == MODE_ANUBIS:
         return Decision(200, "mode-anubis")
+    if not turnstile_up:
+        return Decision(200, "turnstile-down")
     body = (PAGE.replace("__SITEKEY__", cfg.sitekey).replace("__ACTION__", cfg.action)
-            .replace("__ORIGIN__", cfg.challenge_origin).replace("__NONCE__", issue_nonce(cfg, r.real_ip, now))
-            .replace("__MINWAIT__", str(MIN_FALLBACK_AGE * 1000)))
+            .replace("__ORIGIN__", cfg.challenge_origin))
     headers = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
     return Decision(403, "challenge", headers, body)
 
@@ -361,6 +351,46 @@ class TokenCache:
                 return False
             self.seen[key] = now + self.ttl
             return True
+
+
+class CloudflareProbe:
+    """Whether the gate itself can fetch the Turnstile widget script.
+
+    Down after PROBE_FAILURES failed fetches in a row, up again on the first
+    success. Starts up, so a gate that cannot reach Cloudflare still challenges
+    for the first minute.
+    """
+
+    def __init__(self, fetch: "Callable[[], None]", failures: int = PROBE_FAILURES) -> None:
+        self.fetch = fetch
+        self.failures = failures
+        self.failed = 0
+        self.up = True
+
+    def check(self) -> "tuple[bool, str]":
+        """Runs one fetch; returns whether the state changed and the error, if any."""
+        error = ""
+        try:
+            self.fetch()
+            self.failed = 0
+        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError) as e:
+            self.failed += 1
+            error = repr(e)[:200]
+        up = self.failed < self.failures
+        changed, self.up = up != self.up, up
+        return changed, error
+
+    def run(self, interval: float = PROBE_INTERVAL) -> None:
+        while True:
+            changed, error = self.check()
+            if changed:
+                log({"event": "turnstile_probe", "up": self.up, "error": error})
+            time.sleep(interval)
+
+
+def fetch_widget_script() -> None:
+    with urllib.request.urlopen(PROBE_URL, timeout=PROBE_TIMEOUT) as resp:
+        resp.read()
 
 
 def siteverify_http(fields: dict, timeout: float) -> dict:
@@ -427,30 +457,13 @@ body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;max-width:36rem;m
 #widget{min-height:70px;margin:1.5rem 0}
 </style>
 <script>
-var gateOrigin = "__ORIGIN__", gateNonce = "__NONCE__", gateMinWait = __MINWAIT__;
-var gateLoaded = Date.now(), gateDone = false, gateInteractive = false;
+var gateOrigin = "__ORIGIN__", gateDone = false;
 function gateStatus(t) { document.getElementById("status").textContent = t; }
-// text/plain keeps this a simple CORS request (no preflight); the server reads JSON either way.
-function gatePost(path, body) {
-  return fetch(gateOrigin + path, {method: "POST", credentials: "include",
-    headers: {"Content-Type": "text/plain"}, body: JSON.stringify(body)});
-}
-// Asks for the other check (Anubis). The server never admits on this call,
-// and grants it only for a page at least gateMinWait old, so wait that out.
-function gateFallback(reason, force) {
-  if (gateDone && !force) return;
-  gateDone = true;
-  gateStatus("Switching to another check...");
-  var wait = Math.max(0, gateMinWait + 500 - (Date.now() - gateLoaded));
-  setTimeout(function () {
-    gatePost("/fallback", {reason: String(reason).slice(0, 100), nonce: gateNonce})
-      .then(function (r) { return r.json(); })
-      .then(function (j) {
-        if (j.ok) { location.reload(); }
-        else { gateStatus("The check could not finish. Reload the page to try again."); }
-      }, function () { gateStatus("Could not reach the server. Reload the page to try again."); });
-  }, wait);
-}
+// The gate grants no fallback on what this page reports, so a failure here
+// tells the visitor what to try.
+function gateFailed(t) { gateDone = true; gateStatus(t); }
+var gateBlocked = "Your browser could not load the check from Cloudflare. Allow challenges.cloudflare.com " +
+  "in your content blocker or try another browser, then reload the page.";
 window.onTurnstileLoad = function () {
   gateStatus("Running the check...");
   turnstile.render("#widget", {
@@ -461,24 +474,24 @@ window.onTurnstileLoad = function () {
       if (gateDone) return;
       gateDone = true;
       gateStatus("Verifying...");
-      // Any answer but ok:true (a rejected token, or an error page from the
-      // proxy that a cross-origin fetch cannot even read) falls back to Anubis.
-      gatePost("/verify", {token: token})
+      // text/plain keeps this a simple CORS request (no preflight); the server reads JSON either way.
+      fetch(gateOrigin + "/verify", {method: "POST", credentials: "include",
+        headers: {"Content-Type": "text/plain"}, body: JSON.stringify({token: token})})
         .then(function (r) { return r.json(); })
         .then(function (j) {
-          if (j.ok) { gateStatus("Done. Loading the page..."); location.reload(); }
-          else { gateFallback("verify-rejected", true); }
-        }, function () { gateFallback("verify-unreachable", true); });
+          // fallback: Cloudflare could not judge the token, and the gate set the Anubis cookie.
+          if (j.ok || j.fallback) { gateStatus("Done. Loading the page..."); location.reload(); }
+          else { gateFailed("The check did not pass. Reload the page to try again."); }
+        }, function () { gateFailed("Could not reach the server. Reload the page to try again."); });
     },
-    "error-callback": function (code) { gateFallback("widget-error-" + code); return true; },
-    "unsupported-callback": function () { gateFallback("unsupported"); },
-    "before-interactive-callback": function () { gateInteractive = true; gateStatus("Please complete the check above."); }
+    "error-callback": function (code) { gateFailed("The check failed (error " + code + "). " + gateBlocked); return true; },
+    "unsupported-callback": function () { gateFailed("This browser cannot run the check. Try a current browser."); },
+    "before-interactive-callback": function () { gateStatus("Please complete the check above."); }
   });
 };
-setTimeout(function () { if (!gateDone && !gateInteractive) gateFallback("no-callback-15s"); }, 15000);
 </script>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad&render=explicit" async defer
-  onerror="gateFallback('script-error')"></script>
+  onerror="gateFailed(gateBlocked)"></script>
 </head><body><main>
 <h1>Checking your browser</h1>
 <p>Before showing this page, the site checks that the visitor is a person. It usually takes a few seconds and happens once per browser.</p>
@@ -503,10 +516,9 @@ def load_config() -> Config:
 
 
 VERIFY_PATHS = ("/verify", "/_gate/verify")
-FALLBACK_PATHS = ("/fallback", "/_gate/fallback")
 
 
-def make_handler(cfg: Config, cache: TokenCache) -> "type[BaseHTTPRequestHandler]":
+def make_handler(cfg: Config, cache: TokenCache, probe: CloudflareProbe) -> "type[BaseHTTPRequestHandler]":
     class Handler(BaseHTTPRequestHandler):
         server_version = "turnstile-gate"
         protocol_version = "HTTP/1.1"
@@ -545,11 +557,11 @@ def make_handler(cfg: Config, cache: TokenCache) -> "type[BaseHTTPRequestHandler
                         accept=h.get("Accept", ""), ua=h.get("User-Agent", ""), cookie=h.get("Cookie", ""),
                         uri=h.get("X-Forwarded-Uri", ""), host=h.get("X-Forwarded-Host", ""), strict=strict,
                         referer=h.get("Referer", ""), site=query.get("site", [""])[0])
-            d = decide(cfg, r, time.time())
+            d = decide(cfg, r, time.time(), probe.up)
             if d.status == 403 and d.reason != "challenge":
                 log({"event": "refused", "reason": d.reason, "site": r.site, "host": r.host, "ip": r.real_ip,
                      "ua": r.ua, "uri": r.uri[:300], "referer": r.referer[:200]})
-            if d.reason in ("challenge", "fallback", "declared-bot") or (d.reason == "pass" and wants_html(r.accept)):
+            if d.reason in ("challenge", "fallback", "declared-bot", "turnstile-down") or (d.reason == "pass" and wants_html(r.accept)):
                 log({"event": "decision", "reason": d.reason, "variant": "strict" if strict else "standard",
                      "host": r.host, "ip": r.real_ip, "ua": r.ua, "uri": r.uri[:300], "cookie_id": d.cookie_id})
             return self.send(d.status, d.body, d.headers)
@@ -557,7 +569,7 @@ def make_handler(cfg: Config, cache: TokenCache) -> "type[BaseHTTPRequestHandler
         def do_OPTIONS(self) -> None:
             path = urllib.parse.urlparse(self.path).path
             cors = cors_headers(cfg, self.headers.get("Origin", ""))
-            if path not in VERIFY_PATHS + FALLBACK_PATHS or not cors:
+            if path not in VERIFY_PATHS or not cors:
                 return self.send(404, "not found")
             return self.send(204, "", dict(cors, **{
                 "Access-Control-Allow-Methods": "POST",
@@ -585,19 +597,8 @@ def make_handler(cfg: Config, cache: TokenCache) -> "type[BaseHTTPRequestHandler
                 log(dict(res.detail, event=res.event, ip=ip, ua=ua, origin=origin))
                 if res.set_cookie:
                     headers["Set-Cookie"] = res.set_cookie
-                return self.send(200, json.dumps({"ok": res.admitted}), headers)
-            if path in FALLBACK_PATHS:
-                reason = str(body.get("reason", ""))[:100]
-                nonce = body.get("nonce", "")
-                now = time.time()
-                refused = check_nonce(cfg, nonce if isinstance(nonce, str) else "", ip, now)
-                if refused:
-                    log({"event": "fallback_refused", "reason": reason, "refused": refused, "ip": ip, "ua": ua,
-                         "origin": origin})
-                    return self.send(200, json.dumps({"ok": False}), headers)
-                headers["Set-Cookie"] = fallback_cookie(cfg, ip, now)
-                log({"event": "fallback_set", "reason": reason, "ip": ip, "ua": ua, "origin": origin})
-                return self.send(200, json.dumps({"ok": True}), headers)
+                fallback = res.event == "verify_unavailable_fallback"
+                return self.send(200, json.dumps({"ok": res.admitted, "fallback": fallback}), headers)
             return self.send(404, "not found")
 
     return Handler
@@ -606,6 +607,9 @@ def make_handler(cfg: Config, cache: TokenCache) -> "type[BaseHTTPRequestHandler
 if __name__ == "__main__":
     config = load_config()
     log({"event": "start", "sitekey": config.sitekey, "domain": config.domain, "mode": config.mode})
-    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), make_handler(config, TokenCache()))
+    cloudflare = CloudflareProbe(fetch_widget_script)
+    threading.Thread(target=cloudflare.run, daemon=True).start()
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))),
+                                 make_handler(config, TokenCache(), cloudflare))
     server.daemon_threads = True
     server.serve_forever()

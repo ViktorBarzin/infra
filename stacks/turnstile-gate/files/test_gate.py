@@ -3,8 +3,10 @@
 import ipaddress
 import json
 import socket
+import threading
 import unittest
 import urllib.error
+import urllib.request
 
 import gate
 
@@ -152,32 +154,66 @@ class NetworkBindingTest(DecideCase):
         self.assertChallenge(gate.decide(CFG, req(cookie=f"{gate.PASS_COOKIE}={value}"), NOW))
 
 
-class FallbackNonceTest(unittest.TestCase):
-    """The fallback has to be earned on the challenge page: a nonce bound to
-    the network, at least MIN_FALLBACK_AGE old, and not stale."""
+class NoClientFallbackTest(unittest.TestCase):
+    """The browser cannot ask for Anubis: a crawler that let Turnstile time out
+    used to claim the fallback cookie this way and then solve Anubis."""
 
-    def nonce(self, ip: str = UNTRUSTED, now: float = NOW) -> str:
-        return gate.issue_nonce(CFG, ip, now)
+    def serve(self) -> str:
+        server = gate.ThreadingHTTPServer(("127.0.0.1", 0), gate.make_handler(CFG, gate.TokenCache(),
+                                                                              gate.CloudflareProbe(lambda: None)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        return f"http://127.0.0.1:{server.server_address[1]}"
 
-    def test_page_carries_a_nonce(self) -> None:
-        d = gate.decide(CFG, req(), NOW)
-        self.assertIn('gateNonce = "', d.body)
-        self.assertIn(str(gate.MIN_FALLBACK_AGE * 1000), d.body)
+    def test_fallback_endpoint_is_gone(self) -> None:
+        base = self.serve()
+        for path in ("/fallback", "/_gate/fallback"):
+            body = json.dumps({"reason": "no-callback-15s", "nonce": "x"}).encode()
+            request = urllib.request.Request(base + path, data=body, headers={"X-Real-Ip": UNTRUSTED})
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(caught.exception.code, 404, path)
+            self.assertNotIn(gate.FALLBACK_COOKIE, caught.exception.headers.get("Set-Cookie", ""), path)
 
-    def test_valid_nonce_after_the_wait(self) -> None:
-        self.assertIsNone(gate.check_nonce(CFG, self.nonce(), UNTRUSTED, NOW + gate.MIN_FALLBACK_AGE))
+    def test_page_never_asks_for_the_fallback(self) -> None:
+        body = gate.decide(CFG, req(), NOW).body
+        self.assertNotIn("/fallback", body)
+        self.assertNotIn("nonce", body.lower())
 
-    def test_rejections(self) -> None:
-        cases = {
-            "missing": ("", UNTRUSTED, NOW + 60),
-            "garbage": ("x.y", UNTRUSTED, NOW + 60),
-            "too-early": (self.nonce(), UNTRUSTED, NOW + gate.MIN_FALLBACK_AGE - 1),
-            "stale": (self.nonce(), UNTRUSTED, NOW + gate.MAX_NONCE_AGE + 1),
-            "other-network": (self.nonce(), "198.51.100.9", NOW + 60),
-            "pass-cookie-as-nonce": (PASS.split("=", 2)[2], UNTRUSTED, NOW + 60),
-        }
-        for name, (nonce, ip, now) in cases.items():
-            self.assertIsNotNone(gate.check_nonce(CFG, nonce, ip, now), name)
+
+class CloudflareProbeTest(DecideCase):
+    """Anubis replaces the challenge only while the gate itself cannot reach Cloudflare."""
+
+    def probe(self, results: "list[bool]") -> gate.CloudflareProbe:
+        outcomes = iter(results)
+
+        def fetch() -> None:
+            if not next(outcomes):
+                raise urllib.error.URLError("down")
+
+        return gate.CloudflareProbe(fetch, failures=2)
+
+    def test_down_after_two_failures_up_after_one_success(self) -> None:
+        p = self.probe([False, False, False, True])
+        self.assertEqual([p.check()[0] for _ in range(4)], [False, True, False, True])
+        self.assertTrue(p.up)
+
+    def test_one_failure_is_not_an_outage(self) -> None:
+        p = self.probe([False, True, False, True])
+        for _ in range(4):
+            p.check()
+            self.assertTrue(p.up)
+
+    def test_browsers_go_to_anubis_while_cloudflare_is_down(self) -> None:
+        self.assertAnubis(gate.decide(CFG, req(), NOW, turnstile_up=False), "turnstile-down")
+        self.assertAnubis(gate.decide(CFG, req(strict=True), NOW, turnstile_up=False), "turnstile-down")
+        # Passes, skips and site rules do not depend on Cloudflare.
+        self.assertSkip(gate.decide(CFG, req(cookie=PASS), NOW, turnstile_up=False), "pass")
+        self.assertSkip(gate.decide(CFG, req(accept="*/*"), NOW, turnstile_up=False), "not-html")
+        refused = gate.decide(CFG, req(host="forgejo.viktorbarzin.me", site="forgejo",
+                                       uri="/viktor/infra/issues?labels=1"), NOW, turnstile_up=False)
+        self.assertEqual(refused.status, 403)
 
 
 class StrictVariantTest(DecideCase):
@@ -288,9 +324,8 @@ class ChallengePageTest(unittest.TestCase):
         self.assertIn('"site-gate"', d.body)
         self.assertIn('"https://challenge.viktorbarzin.me"', d.body)
         self.assertIn('credentials: "include"', d.body)
-        # A failed verify must not strand the visitor on the page.
-        self.assertIn('gateFallback("verify-rejected", true)', d.body)
-        self.assertIn('gateFallback("verify-unreachable", true)', d.body)
+        # A siteverify outage sets the Anubis cookie, so the page reloads into it.
+        self.assertIn("j.ok || j.fallback", d.body)
         self.assertEqual(d.headers.get("Cache-Control"), "no-store")
         self.assertTrue(d.headers.get("Content-Type", "").startswith("text/html"))
 
