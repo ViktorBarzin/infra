@@ -361,6 +361,19 @@ resource "kubectl_manifest" "installation_dual_stack" {
           },
         ]
         nodeAddressAutodetectionV6 = { cidrs = ["2001:470:5a7f:20::/64"] }
+        # No BGP: calico-node runs without BIRD (CALICO_NETWORKING_BACKEND
+        # vxlan) and its readiness checks Felix only. Both pools are VXLAN, so
+        # Felix programs every route to another node's pods (proto 80, also
+        # the unencapsulated ones inside VLAN 20) and BIRD programmed none;
+        # there are no BGPPeers. With BGP on, the node-to-node mesh peered
+        # every node with every other over IPv4 and IPv6, and a node cleared
+        # its NetworkUnavailable taint only when every session was up. A
+        # Physical node's IPv6 address is not reachable from Sofia
+        # (playbooks/physical-node.yml), so its IPv6 sessions never came up
+        # and any VM whose calico-node restarted while dell-worker was joined
+        # kept the taint (k8s-node5, 2026-12-31). Changing this rolls
+        # calico-node, one node at a time.
+        bgp = "Disabled"
         # The Calico CNI holds a new pod's containers until Felix has programmed
         # the pod's interface (its endpoint status file appears), for at most
         # this many seconds, then starts them anyway. Without the wait the

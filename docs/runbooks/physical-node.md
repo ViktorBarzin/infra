@@ -24,7 +24,7 @@ The first Physical node is `dell-worker`, the Dell Precision 5530 in London. It 
 - The node has the taint `node-role.viktorbarzin.me/opportunistic=true:NoSchedule`. Only pods that tolerate it run there.
 - A laptop with `battery_charge` in its host_vars holds its battery between `start` and `stop` percent: the BIOS "Custom" charge setting, through Dell's `dell-wmi-sysman`. It is a BIOS setting, so it applies under every OS on the disk. The BIOS admin password is in Vault `secret/physical-node-bios-<node>`, key `admin_password`; the playbook reads it only when the BIOS differs.
 - `/etc/modules-load.d/physical-node-k8s.conf` loads `overlay`, `br_netfilter` and `nf_conntrack` at boot. kube-proxy exits at start without `nf_conntrack`.
-- A node away from VLAN 20 sets `calico_ipv6_address` in its host_vars. The playbook puts that address on the dummy interface `k8s-v6` (`/etc/netplan/61-physical-node-calico-ipv6.yaml`, `optional: true` so the boot does not wait for it). calico-node does not start without an IPv6 address inside VLAN 20's /64. No route leads to the address.
+- A node away from VLAN 20 sets `calico_ipv6_address` in its host_vars. The playbook puts that address on the dummy interface `k8s-v6` (`/etc/netplan/61-physical-node-calico-ipv6.yaml`, `optional: true` so the boot does not wait for it). calico-node does not start without an IPv6 address inside VLAN 20's /64. No route leads to the address: the Sofia nodes treat the whole /64 as on their own link, so IPv6 pod traffic does not reach this node. Calico runs without BGP (`bgp = "Disabled"` in `stacks/calico`), so no session waits for the address. With BGP on, the node-to-node mesh tried to peer every node with it over IPv6, those sessions never came up, and a Sofia node whose calico-node restarted kept its `network-unavailable` taint.
 
 ## How the unlock works
 
@@ -59,7 +59,7 @@ The Tether starts a unit only when it has just opened or mounted the volume. A k
 
 ## Offline and back
 
-An Opportunistic worker that is off is not in the cluster. The CronJob `opportunistic-nodes/remove-offline` (`stacks/opportunistic-nodes`) runs every 5 minutes when it is not suspended. It is suspended since 2026-12-05, while no Opportunistic worker is registered: set `suspend = false` in `stacks/opportunistic-nodes/main.tf` and apply before dell-worker joins again. It deletes the Node object of an Opportunistic worker when both are true:
+An Opportunistic worker that is off is not in the cluster. The CronJob `opportunistic-nodes/remove-offline` (`stacks/opportunistic-nodes`) runs every 5 minutes when it is not suspended. It is suspended since 2026-12-05. Planned maintenance (ADR-0053, `docs/plans/2026-12-21-planned-maintenance-failover-design.md`) keeps it suspended: dell-worker is off between windows, and its Node object must stay, NotReady, so that `homelab maintenance check` finds it. When it runs, it deletes the Node object of an Opportunistic worker when both are true:
 
 - the node is not Ready;
 - kubelet has not renewed the node's Lease in `kube-node-lease` for 15 minutes.

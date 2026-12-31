@@ -1,6 +1,6 @@
 # Networking Architecture
 
-Last updated: 2026-12-16 (Sites and their address ranges, ADR-0050). Previously 2026-12-08 (new pods wait up to 30 s for Calico to program their network) and 2026-11-10 (OPNsense replaced pfSense as the edge firewall)
+Last updated: 2026-12-31 (Calico runs without BGP). Previously 2026-12-16 (Sites and their address ranges, ADR-0050), 2026-12-08 (new pods wait up to 30 s for Calico to program their network) and 2026-11-10 (OPNsense replaced pfSense as the edge firewall)
 
 ## Overview
 
@@ -653,7 +653,7 @@ Since 2026-11-03 the cluster is dual-stack (`docs/plans/2026-11-02-cluster-dual-
 | VLAN 20 | `2001:470:5a7f:20::/64` | OPNsense `::1`, nodes static `::100`-`::105` (`playbooks/k8s-node-ipv6.yml`), no RA |
 | Traefik VIP | `2001:470:5a7f:20::203` | `svc/traefik` and `svc/traefik-udp`, `RequireDualStack`, ETP Local; TCP 80/443 and UDP 443 (HTTP/3) |
 | Mail VIP | `2001:470:5a7f:20::204` | `mailserver-v6`, IPv6-only, ETP Local, stock listeners 25/465/587/993; reached through an OPNsense IPv6 port forward from `::203`, because `mail.viktorbarzin.me` is one name for MX and webmail |
-| Pods | `fd62:f088:7d06:100::/56` (ULA) | Calico pool `default-ipv6-ippool`, declared in `stacks/calico` |
+| Pods | `fd62:f088:7d06:100::/56` (ULA) | Calico pool `default-ipv6-ippool`, declared in `stacks/calico`. Calico runs without BGP: Felix programs every route to another node's pods, direct inside VLAN 20 and VXLAN to a node outside it, such as dell-worker |
 | Services | `fd62:f088:7d06:96::/112` (ULA) | kube-apiserver `--service-cluster-ip-range` |
 | MetalLB | `2001:470:5a7f:20::200`-`::220` | in the `default` pool with the IPv4 range |
 
