@@ -74,6 +74,8 @@ resource "kubernetes_deployment_v1" "worker" {
               { name = "DATABASE_URL", value = module.app.database_url },
               { name = "DATABASE_PASSWORD_FILE", value = "/secrets/db/password" },
               { name = "NODE_ENV", value = "production" },
+              # The Digest's links; the worker refuses to start without it.
+              { name = "PUBLIC_ORIGINS", value = join(",", module.app.public_origins) },
               # The worker's share of the connection budget above.
               { name = "JOB_POOL_MAX", value = "3" },
             ], local.extra_env)
