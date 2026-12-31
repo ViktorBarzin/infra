@@ -215,7 +215,7 @@ locals {
       memory_mb  = 32768
       roles      = ["gateway", "ci"]
       runtime    = "crio"
-      generation = 3
+      generation = 4
     }
   }
 
