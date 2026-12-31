@@ -60,8 +60,12 @@ import urllib.request
 LOKI_URL = os.environ.get("LOKI_URL", "http://loki.monitoring.svc.cluster.local:3100").rstrip("/")
 PUSHGATEWAY_URL = os.environ.get(
     "PUSHGATEWAY_URL", "http://prometheus-prometheus-pushgateway.monitoring:9091").rstrip("/")
+# HaGeZi's GitHub account (github.com/hagezi) went away on 2026-12-31 and every
+# raw.githubusercontent.com URL under it answers 404. The list is still
+# published, hourly, to HaGeZi's GitLab mirror, which is what this reads.
 FEED_URL = os.environ.get(
-    "FEED_URL", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt")
+    "FEED_URL",
+    "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/tif-onlydomains.txt")
 CH_URL = os.environ.get("CH_URL", "http://clickhouse.claude-sessions.svc.cluster.local:8123").rstrip("/")
 CH_USER = os.environ.get("CH_USER", "netsec_alerts")
 SOFIA_INSTANCES = os.environ.get("SOFIA_INSTANCES", "technitium,technitium-secondary,technitium-tertiary")
