@@ -317,6 +317,57 @@ resource "cloudflare_ruleset" "com_redirect" {
   ]
 }
 
+# ---- scanner probes -----------------------------------------------------------
+
+# Scanners ask the shop for files it never has (.env, .git, wp-login.php,
+# backups) and send an empty or cut-off user agent. Each probe is a new
+# address, so the edge cache cannot keep it: before this rule each one crossed
+# Cloudflare and the tunnel, and the cluster answered 404 or, once CrowdSec
+# banned the address, 403. On 29-30 Dec 2026 these were 526 of the 4,227 shop
+# requests Cloudflare did not answer from its cache, about 1.5% of all shop
+# requests. A week of successful requests (24-30 Dec) had no shop address
+# among the matches: the shop has no dot-paths outside /.well-known, no PHP
+# and none of these file types. Cloudflare logs its blocks with cacheStatus
+# "none", which the shop's edge-share card leaves out (viktor/tatkovagradina
+# specs/006-admin edge-share). Free plan: 5 custom rules, no regex.
+locals {
+  com_probe_extensions = ["php", "sql", "gz", "tgz", "zip", "bak", "old", "swp", "yml", "yaml", "env", "ini", "log", "axd", "tfvars"]
+  com_probe_prefixes   = ["/wp-", "/actuator", "/cgi-bin", "/vendor/", "/phpmyadmin"]
+  # A truncated Chrome string that no browser sends; 1,349 requests on 627
+  # paths in that week, nearly all probes.
+  com_probe_user_agents = ["", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"]
+
+  com_probe_path = "lower(http.request.uri.path)"
+  com_probe_expression = join(" ", [
+    "(http.host in {${join(" ", [for h in local.com_hosts : "\"${h}\""])}}",
+    "and ((${local.com_probe_path} contains \"/.\" and not starts_with(${local.com_probe_path}, \"/.well-known/\"))",
+    "or lower(http.request.uri.path.extension) in {${join(" ", [for e in local.com_probe_extensions : "\"${e}\""])}}",
+    "or ${local.com_probe_path} contains \".php/\"",
+    "or ${local.com_probe_path} contains \"/wp-admin\"",
+    "or ${local.com_probe_path} contains \"/wp-content\"",
+    "or ${local.com_probe_path} contains \"/wp-includes\"",
+    join(" ", [for p in local.com_probe_prefixes : "or starts_with(${local.com_probe_path}, \"${p}\")"]),
+    "or http.user_agent in {${join(" ", [for u in local.com_probe_user_agents : "\"${u}\""])}}))",
+  ])
+}
+
+resource "cloudflare_ruleset" "com_firewall" {
+  zone_id     = local.com_zone_id
+  name        = "tatkovagradina firewall"
+  description = "Block scanner probes at the edge. See infra stacks/tatkovagradina/domain.tf."
+  kind        = "zone"
+  phase       = "http_request_firewall_custom"
+  rules = [
+    {
+      ref         = "block_scanner_probes"
+      description = "Scanner probes: dot-files, PHP, backups, config files, empty or cut-off user agents"
+      expression  = local.com_probe_expression
+      action      = "block"
+      enabled     = true
+    },
+  ]
+}
+
 # ---- cache --------------------------------------------------------------------
 
 resource "cloudflare_ruleset" "com_cache" {
