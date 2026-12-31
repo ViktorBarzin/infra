@@ -8,7 +8,7 @@ A thin LV on `sas/data` or `pve/data` keeps every block its guest has written, u
 | dm-crypt (encrypted classes only) | not set: proxmox-csi v0.23.0 opens LUKS2 without `--allow-discards` (upstream PR [#731](https://github.com/sergelogvinov/proxmox-csi-plugin/pull/731)) | the `allow-discards` flag in the LUKS2 header (`cryptsetup refresh --allow-discards --persistent`), read at every later `luksOpen` |
 | ext4 | StorageClass `mountOptions: ["discard"]` | PV `spec.mountOptions: ["discard"]`, read at the next stage; the nodes' weekly fstrim walks `/etc/fstab` only |
 
-Every thin-pool class (`proxmox-lvm`, `proxmox-lvm-encrypted`, `proxmox-lvm-encrypted-sas`, `proxmox-lvm-encrypted-sas-scratch`, `proxmox-lvm-encrypted-sas-scratch-capped`, `proxmox-lvm-sas-cache`, and `verify-proxmox-lvm` in `stacks/verify`) has the qemu and ext4 layers. `proxmox-lvm-ssd` gets qemu discard from `ssd = true`. StorageClass parameters are immutable: to change one, run `kubectl delete storageclass <name>` right before `homelab tf apply proxmox-csi`. Existing PVs keep working, and a PVC created in the gap waits until the class is back.
+Every thin-pool class (`proxmox-lvm`, `proxmox-lvm-encrypted`, `proxmox-lvm-encrypted-sas`, `proxmox-lvm-encrypted-sas-scratch`, `proxmox-lvm-encrypted-sas-scratch-slow`, `proxmox-lvm-sas-cache`, and `verify-proxmox-lvm` in `stacks/verify`) has the qemu and ext4 layers. `proxmox-lvm-ssd` gets qemu discard from `ssd = true`. StorageClass parameters are immutable: to change one, run `kubectl delete storageclass <name>` right before `homelab tf apply proxmox-csi`. Existing PVs keep working, and a PVC created in the gap waits until the class is back.
 
 ## Turn it on for an existing volume, or a new encrypted one
 

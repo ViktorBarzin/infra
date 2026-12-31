@@ -678,10 +678,18 @@ groups:
       # (dawarich). A higher limit would fill the same way on a multi-GB
       # image; the scan's disk cost is bounded by scanJobsConcurrentLimit = 1
       # in stacks/trivy-operator instead.
+      # Namespace pg-restore-test is left out too (2026-12-31): it holds only
+      # the weekly restore test's throwaway objects. Its rclone-s3 streams
+      # each base-backup and WAL object from NFS once (~45 GB through a 512Mi
+      # limit), so usage sits at 99.9% of the limit with page cache of files
+      # it never reads again, and its IO stall is the wait on those one-pass
+      # NFS reads: 0.06 peak on the 2026-12-30 run, 0.52 on 2026-12-31.
+      # The restore's cost to live services shows up where it lands: in
+      # HDDSaturated on sdd and in the CNPG primary's own stall.
       - alert: ContainerMemoryThrashing
         expr: |
           max by (namespace, container) (
-            sum by (namespace, pod, container) (rate(container_pressure_io_stalled_seconds_total{container!="", pod!~"scan-vulnerabilityreport-.+"}[10m])) > 0.2
+            sum by (namespace, pod, container) (rate(container_pressure_io_stalled_seconds_total{container!="", pod!~"scan-vulnerabilityreport-.+", namespace!="pg-restore-test"}[10m])) > 0.2
             and on (namespace, pod, container)
             (
               max by (namespace, pod, container) (container_memory_usage_bytes{container!=""})
