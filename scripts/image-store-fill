@@ -6,7 +6,8 @@
 #   scripts/image-store-fill             every image a pod on a Flatcar worker uses
 #   scripts/image-store-fill IMAGE...    these images
 #
-# One image at a time, through the pull-through caches, at idle I/O priority.
+# One image at a time, through the pull-through caches, its writes capped at
+# 30 MB/s: sdc runs mq-deadline, which ignores ionice's idle class.
 # Images already in the store are skipped. A private image fails and is listed
 # at the end: a CRI-O worker pulls it itself, with the pod's pull secret.
 set -euo pipefail
@@ -61,7 +62,9 @@ trap 'rm -f "$err"' EXIT
 while read -r ref; do
   [ -n "$ref" ] || continue
   start=$(date +%s)
-  if ssh -n "$host" "CONTAINERS_STORAGE_CONF=/etc/image-store/storage.conf nice -n 10 ionice -c 3 \
+  if ssh -n "$host" "CONTAINERS_STORAGE_CONF=/etc/image-store/storage.conf \
+      systemd-run --quiet --scope -p 'IOWriteBandwidthMax=/dev/mapper/pve-image--store 30M' \
+      -p 'IOWriteBandwidthMax=/dev/mapper/pve-root 30M' nice -n 10 \
       skopeo --registries-conf /etc/image-store/registries.conf copy --quiet --retry-times 2 \
       docker://$ref containers-storage:$ref" 2>"$err"; then
     echo "$(date -u +%H:%M:%S) copied $ref in $(( $(date +%s) - start )) s"
