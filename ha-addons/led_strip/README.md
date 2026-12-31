@@ -13,7 +13,7 @@ Assistant shows the strip as `light.livia`, and the London Alexa knows it as
 | strip | 150 WS2812 LEDs, GRB |
 | data | GPIO10 (SPI MOSI), header pin 19 |
 | ground | header pin 20 |
-| power | the strip's own 5 V supply, on the Kasa plug `switch.livia`; not from the Pi |
+| power | the strip's own 5 V supply, on the Kasa plug `switch.livia_lights_plug`; not from the Pi |
 | boot config | `dtparam=spi=on`, `core_freq=250` in `/mnt/boot/config.txt` |
 
 On a Pi 3 the SPI clock follows the core clock, so `core_freq=250` keeps the
@@ -102,7 +102,7 @@ The HA side is `packages/livia.yaml` in the ha-london-config repo:
 - the template light `light.livia` has brightness, colour and the patterns as
   effects, listed from the sensor's `patterns` attribute;
 - the automation `livia_stop_when_unpowered` stops the output whenever
-  `switch.livia` is not on.
+  `switch.livia_lights_plug` is not on.
 
 Never drive the strip while its 5 V supply is off. A WS2812 strip without
 power draws current through the data line from the Pi's GPIO, which loads
