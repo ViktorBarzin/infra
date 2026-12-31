@@ -2139,9 +2139,8 @@
         name: "{{ item }}"
         enabled: false
         state: stopped
-      loop: >-
-        {{ image_store_units.stdout_lines | difference(image_store_vmids | map('string')
-           | map('regex_replace', '^(.*)$', 'image-store-virtiofsd@\\1.service') | list) }}
+      loop: "{{ image_store_units.stdout_lines }}"
+      when: (item | regex_replace('^image-store-virtiofsd@([0-9]+)[.]service$', '\\1') | int) not in image_store_vmids
       tags: image-store
 
     # ---- outgoing mail --------------------------------------------------------
