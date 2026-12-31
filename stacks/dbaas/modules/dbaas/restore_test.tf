@@ -247,7 +247,7 @@ resource "kubernetes_cron_job_v1" "pg_restore_test" {
             }
             container {
               name    = "test"
-              image   = "bitnami/kubectl:latest@sha256:0f8dfc72d1fd8731347148ad1cb821c5053af1defea41d1500b37e5af9d61316"
+              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["bash", "/scripts/pg-restore-test.sh"]
               env {
                 # The rclone pin stacks/garage uses for the backup it reads.
