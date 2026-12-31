@@ -33,6 +33,11 @@ EOF
   cat > "$bin/ssh" <<'EOF'
 #!/bin/bash
 cmd="${!#}"
+# FAKE_SSH_SLEEPY=<file>: the probe fails while <file> is missing and
+# creates it, as a hibernating NAS answers only after its disks spun up.
+if [ "$cmd" = true ] && [ -n "${FAKE_SSH_SLEEPY:-}" ] && [ ! -e "$FAKE_SSH_SLEEPY" ]; then
+  touch "$FAKE_SSH_SLEEPY"; exit 255
+fi
 [ "$cmd" = true ] && exit "${FAKE_SSH_RC:-0}"
 [ "${FAKE_SSH_RC:-0}" = 0 ] || exit 255
 exec sh -c "${cmd//\/volume1/$FAKE_REMOTE/volume1}"
@@ -252,10 +257,18 @@ check "week, failed link: the next night walks everything and clears the flag" \
   '[ "$(leg "$T" ran sda_full)" = 1 ] && [ "$(cat "$T/rc")" = 0 ] && [ ! -e "$T/sda/.force-full-sync" ]'
 
 # 5. Synology unreachable: no timestamp, not even 0; status 1.
-T="$WORK/ssh"; fixture "$T"; run "$T" 15 FAKE_SSH_RC=255
+T="$WORK/ssh"; fixture "$T"; run "$T" 15 FAKE_SSH_RC=255 SYNO_PROBE_PAUSE=0
+check "ssh down: probe tried 3 times" '[ "$(grep -c "did not answer SSH" "$T/out")" = 2 ]'
 check "ssh down: exits 1" '[ "$(cat "$T/rc")" = 1 ]'
 check "ssh down: no success timestamp pushed" '[ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
 check "ssh down: status 1 pushed" '[ "$(metric "$T/push" offsite_sync_last_status)" = 1 ]'
+
+# 5b. Synology asleep: the first probe times out while its disks spin up, the
+# second answers, and the night goes on as usual.
+T="$WORK/sleepy"; fixture "$T"; run "$T" 15 FAKE_SSH_SLEEPY="$T/awake" SYNO_PROBE_PAUSE=0
+check "nas asleep: one retry" '[ "$(grep -c "did not answer SSH" "$T/out")" = 1 ]'
+check "nas asleep: exits 0" '[ "$(cat "$T/rc")" = 0 ]'
+check "nas asleep: status 0 pushed" '[ "$(metric "$T/push" offsite_sync_last_status)" = 0 ]'
 
 # 6. Immich Postgres archive folders go whole every night, even when the
 # change log does not list them, and a hole in the WAL is reported.
