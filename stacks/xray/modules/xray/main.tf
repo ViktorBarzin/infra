@@ -110,7 +110,7 @@ resource "kubernetes_deployment" "xray" {
       spec {
         priority_class_name = var.restart_group.class
         container {
-          image = "teddysun/xray:26.12.22"
+          image = "teddysun/xray:26.12.31"
           name  = "xray"
           port {
             container_port = 7443 // reality
