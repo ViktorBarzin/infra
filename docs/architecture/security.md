@@ -701,7 +701,7 @@ Active middleware chain: `ai-bot-block` (ForwardAuth) + `anti-ai-headers` (X-Rob
   service (`stacks/traefik/modules/traefik/main.tf`) — the bot-check hop before
   the backend.
 - **Currently a no-op (allow-all).** `poison-fountain` is intentionally scaled
-  to 0 (clears the ExternalAccessDivergence alert), so `bot-block-proxy`
+  to 0, so `bot-block-proxy`
   short-circuits `/auth` to `return 200 "allowed"` instead of proxying to an
   absent upstream. Same effective behaviour as the previous `proxy_pass` +
   `error_page 5xx=200` fail-open, minus the ~51k/hr upstream-connect error logs

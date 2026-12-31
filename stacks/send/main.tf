@@ -98,6 +98,17 @@ resource "kubernetes_deployment" "send" {
           port {
             container_port = 1443
           }
+          # /__heartbeat__: Send's unauthenticated health route (checks storage).
+          readiness_probe {
+            http_get {
+              path = "/__heartbeat__"
+              port = 1443
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "FILE_DIR"
             value = "/uploads"
@@ -187,8 +198,6 @@ module "ingress" {
   # auth = "none": End-to-end encrypted file-drop — anonymous recipients open share links; forward-auth blocks all share-link access.
   auth     = "none"
   dns_type = "non-proxied"
-  # Parked service: keep the external-monitor-sync from holding a permanently
-  # red [External] monitor against a 0-replica backend.
   # Scale-to-zero (ADR-0022). BLOCKING rather than the dynamic loading page:
   # a share-link recipient may be a script or a native client, and a 200 HTML
   # loading page would be handed to them as if it were the file. A held request

@@ -38,9 +38,11 @@ NS="${NS:-pg-restore-test}"
 PUSHGATEWAY="${PUSHGATEWAY:-http://prometheus-prometheus-pushgateway.monitoring:9091}"
 RCLONE_IMAGE="${RCLONE_IMAGE:-}"
 COPY_PVC="${COPY_PVC:-pg-restore-test-copy}"
-STORAGE_CLASS="${STORAGE_CLASS:-proxmox-lvm-encrypted-sas-scratch-capped}"
+STORAGE_CLASS="${STORAGE_CLASS:-proxmox-lvm-encrypted-sas-scratch-slow}"
 STORAGE_SIZE="${STORAGE_SIZE:-80Gi}"
-READY_TIMEOUT="${READY_TIMEOUT:-10800}"
+# 5 h: the capped class (150 IOPS / 20 MB/s) makes one attempt up to ~2 h,
+# and CNPG's full-recovery Job sometimes needs a second attempt.
+READY_TIMEOUT="${READY_TIMEOUT:-18000}"
 ARCHIVE_WAIT="${ARCHIVE_WAIT:-600}"
 MARKER_DIR="${MARKER_DIR:-/work}"
 

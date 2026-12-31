@@ -342,56 +342,43 @@ write_files:
       %{ endif }
       endpoints:
         # ---- services: display-only (NO alerts on purpose) ----
-        - name: website
-          group: services
-          url: "https://viktorbarzin.me"
-          interval: 60s
-          conditions:
-            # Anubis fronts the apex: its interstitial answers non-5xx, so
-            # only 5xx/timeouts mean actually down.
-            - "[STATUS] < 500"
-        - name: tripit
-          group: services
-          url: "https://tripit.viktorbarzin.me"
-          interval: 60s
-          conditions:
-            - "[STATUS] == 200"
-        - name: immich
-          group: services
-          url: "https://immich.viktorbarzin.me"
-          interval: 60s
-          conditions:
-            - "[STATUS] == 200"
-        - name: nextcloud
-          group: services
-          url: "https://nextcloud.viktorbarzin.me"
-          interval: 60s
-          conditions:
-            - "[STATUS] == 200"
-        - name: grafana
-          group: services
-          url: "https://grafana.viktorbarzin.me"
-          interval: 60s
-          conditions:
-            - "[STATUS] == 200"
-        - name: vault
-          group: services
-          url: "https://vault.viktorbarzin.me"
-          interval: 60s
-          conditions:
-            - "[STATUS] == 200"
-        - name: git (forgejo)
-          group: services
-          url: "https://forgejo.viktorbarzin.me"
-          interval: 60s
-          conditions:
-            - "[STATUS] == 200"
+        # One Probe per key app every 5 min shows whether it answers from
+        # the internet. App health itself is pushed from the cluster
+        # (readiness probes + Prometheus); these only test the internet path.
+        # Any answer under 500 is up: login pages redirect, so redirects
+        # are not followed.
         - name: sso (authentik)
           group: services
           url: "https://authentik.viktorbarzin.me"
-          interval: 60s
+          interval: 5m
+          client:
+            ignore-redirect: true
           conditions:
-            - "[STATUS] == 200"
+            - "[STATUS] < 500"
+        - name: immich
+          group: services
+          url: "https://immich.viktorbarzin.me"
+          interval: 5m
+          client:
+            ignore-redirect: true
+          conditions:
+            - "[STATUS] < 500"
+        - name: nextcloud
+          group: services
+          url: "https://nextcloud.viktorbarzin.me"
+          interval: 5m
+          client:
+            ignore-redirect: true
+          conditions:
+            - "[STATUS] < 500"
+        - name: vault
+          group: services
+          url: "https://vault.viktorbarzin.me"
+          interval: 5m
+          client:
+            ignore-redirect: true
+          conditions:
+            - "[STATUS] < 500"
         - name: "mail: imaps"
           group: services
           url: "tcp://mail.viktorbarzin.me:993"

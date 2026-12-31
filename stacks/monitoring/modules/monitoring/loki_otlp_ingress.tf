@@ -30,8 +30,6 @@ module "loki-otlp-ingress" {
   # "internal" publishes the internal Traefik LB address, so the name resolves
   # anywhere but routes only from the LAN/VPN.
   dns_type = "internal"
-  # Internal-only, so an external Uptime Kuma monitor would be permanently red.
-  external_monitor = false
   # Every active Claude session flushes on the same export interval, so log
   # export arrives in bursts. The default rate limit is sized for browsers.
   skip_default_rate_limit = true

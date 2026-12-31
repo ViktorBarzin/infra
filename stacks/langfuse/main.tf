@@ -517,7 +517,6 @@ module "ingress_ingest" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   dns_type                = "internal"
-  external_monitor        = false
   # Machine clients only: no AI-crawler filter, no browser-sized rate limit.
   anti_ai_scraping        = false
   skip_default_rate_limit = true

@@ -235,7 +235,6 @@ module "ingress_fleet_api" {
   auth                    = "none"
   dns_type                = "internal"
   allow_local_access_only = true
-  external_monitor        = false
   namespace               = kubernetes_namespace.chrome_service.metadata[0].name
   name                    = "chrome-fleet-api"
   host                    = "chrome-fleet-api"

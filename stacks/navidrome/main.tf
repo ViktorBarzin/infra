@@ -192,6 +192,17 @@ resource "kubernetes_deployment" "navidrome" {
             container_port = 4533
             protocol       = "TCP"
           }
+          # /ping: Navidrome's health endpoint, no login.
+          readiness_probe {
+            http_get {
+              path = "/ping"
+              port = 4533
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "15m"

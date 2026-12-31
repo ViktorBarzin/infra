@@ -356,7 +356,6 @@ module "torrserver_ingress" {
   # explicit record this name would resolve via Cloudflare and go public.
   dns_type          = "internal"
   extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
-  external_monitor  = false
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "TorrServer"

@@ -137,6 +137,17 @@ resource "kubernetes_deployment" "hackmd" {
             container_port = 3000
             protocol       = "TCP"
           }
+          # /status is CodiMD's status JSON, mounted before the session and auth middleware (app.js), so it needs no login.
+          readiness_probe {
+            http_get {
+              path = "/status"
+              port = 3000
+            }
+            initial_delay_seconds = 20
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "15m"

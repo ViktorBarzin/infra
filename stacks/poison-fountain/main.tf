@@ -79,7 +79,7 @@ resource "kubernetes_deployment" "poison_fountain" {
   }
 
   spec {
-    replicas = 0 # Scaled down — clears ExternalAccessDivergence alert
+    replicas = 0 # Scaled down
     strategy {
       type = "RollingUpdate"
       rolling_update {
@@ -305,10 +305,6 @@ module "ingress" {
   tls_secret_name         = var.tls_secret_name
   skip_default_rate_limit = true
   anti_ai_scraping        = false
-  # Deployment is scaled to 0 (see replicas above). Opt the ingress out of
-  # Uptime Kuma external monitoring so the sync CronJob deletes the orphaned
-  # `[External] poison` monitor instead of flapping DOWN.
-  external_monitor = false
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Poison Fountain"

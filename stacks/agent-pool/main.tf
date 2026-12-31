@@ -590,7 +590,6 @@ module "ingress_ai" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   dns_type                = "internal"
-  external_monitor        = false
   skip_default_rate_limit = true
   homepage_enabled        = false
 }
@@ -611,7 +610,6 @@ module "ingress_ai_admin" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   dns_type                = "none"
-  external_monitor        = false
   skip_default_rate_limit = true
   extra_middlewares       = ["${kubernetes_namespace.agent_pool.metadata[0].name}-ai-root-to-panel@kubernetescrd"]
   extra_annotations = {
@@ -654,7 +652,6 @@ module "ingress_api" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   dns_type                = "internal"
-  external_monitor        = false
   # Every agent request goes through here; the default limit is sized for browsers.
   skip_default_rate_limit = true
   homepage_enabled        = false
@@ -673,7 +670,6 @@ module "ingress_admin" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   dns_type                = "internal"
-  external_monitor        = false
   skip_default_rate_limit = true
   homepage_enabled        = false
 }

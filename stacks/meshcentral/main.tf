@@ -197,6 +197,17 @@ resource "kubernetes_deployment" "meshcentral" {
             name           = "http"
             container_port = 443
           }
+          # /health.ashx: MeshCentral's health endpoint, no login. TLSOffload makes 443 plain HTTP.
+          readiness_probe {
+            http_get {
+              path = "/health.ashx"
+              port = 443
+            }
+            initial_delay_seconds = 30
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "TZ"
             value = "Europe/Sofia"
@@ -340,7 +351,6 @@ module "ingress_agent" {
   tls_secret_name  = var.tls_secret_name
   anti_ai_scraping = false # Native-client endpoints; bot-block forwardAuth would break the agent handshake.
   homepage_enabled = false # Homepage tile belongs to the main UI ingress.
-  external_monitor = false # The main ingress already carries the external monitor.
 }
 
 # CI retrigger 2026-05-16T13:42:57+00:00 — bulk enrollment apply (pipeline #689 killed)

@@ -48,6 +48,17 @@ resource "kubernetes_deployment" "idrac-redfish" {
           port {
             container_port = 9610
           }
+          # /health: the exporter's own health endpoint, no login.
+          readiness_probe {
+            http_get {
+              path = "/health"
+              port = 9610
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
 
           # It had no resources and took the LimitRange default (256Mi, 100m).
           # Request 128Mi against a 30-day working-set peak of 26 MiB (infra

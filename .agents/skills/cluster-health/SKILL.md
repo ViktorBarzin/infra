@@ -86,7 +86,7 @@ bash infra/scripts/cluster_healthcheck.sh --kubeconfig /path/to/config
 | 11 | CrowdSec Agents | all pods Running |
 | 12 | Ingress Routes | every ingress has an LB IP + Traefik LB |
 | 13 | Firing Alerts | active warning + critical alerts from Alertmanager, which covers both Prometheus rules and the Loki ruler (silenced, inhibited and info alerts excluded). JSON key stays `prometheus_alerts`. If Alertmanager cannot be reached it falls back to Prometheus and says so in the detail, since that view misses every Loki-ruler alert. Until 2026-09-27 the Alertmanager call named a Deployment that does not exist (it is a StatefulSet), so the check always used the fallback, and a critical `DevvmJournalSilent` fired for 14 hours without appearing here |
-| 14 | Uptime Kuma Monitors | internal + external monitors up |
+| 14 | Uptime Kuma Monitors | active monitors up |
 | 15 | ResourceQuota Pressure | any quota >80% used |
 | 16 | StatefulSets | ready == desired |
 | 17 | Node Disk Usage | ephemeral-storage <80% |
@@ -113,7 +113,7 @@ bash infra/scripts/cluster_healthcheck.sh --kubeconfig /path/to/config
 | 38 | Monitoring — Vault Sealed Status | `vault status` reports `Sealed: false` |
 | 39 | Monitoring — ClusterSecretStore Ready | `vault-kv` + `vault-database` Ready |
 | 40 | External — Cloudflared + Authentik Replicas | deployments fully ready |
-| 41 | External — ExternalAccessDivergence Alert | alert not firing |
+| 41 | Traefik path — TraefikPathDown Alert | alert not firing |
 | 42 | External — Traefik 5xx Rate (15m) | top-10 services emitting 5xx |
 | 43 | PVE Host Thermals | package + per-core temps via `/sys/class/hwmon` (SSH). Baseline 55-65 °C. PASS <65 °C, WARN 65-82 °C (a VM is burning too much CPU), FAIL ≥83 °C (TjMax) |
 | 44 | PVE Host Load | `/proc/loadavg` via SSH. PASS 5m <30, WARN 30-37, FAIL ≥38 of 44 threads |
@@ -273,10 +273,10 @@ kubectl logs -n cloudflared -l app=cloudflared --tail=100
 kubectl get deployment -n authentik goauthentik-server
 kubectl logs -n authentik deploy/goauthentik-server --tail=100
 
-# ExternalAccessDivergence alert
+# TraefikPathDown alert (the probe through the internal Traefik address)
 kubectl exec -n monitoring deploy/prometheus-server -- \
     wget -qO- 'http://localhost:9090/api/v1/alerts' | \
-    python3 -m json.tool | grep -A 5 ExternalAccessDivergence
+    python3 -m json.tool | grep -A 5 TraefikPathDown
 
 # Traefik 5xx — find the hot service
 kubectl exec -n monitoring deploy/prometheus-server -- \

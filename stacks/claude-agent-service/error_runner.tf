@@ -399,6 +399,9 @@ resource "kubernetes_service" "claude_agent_error_runner" {
 # GlitchTip as Forgejo issues (claude-agent-service app/error_bridge). It
 # writes only issues, labels and comments, as Forgejo user error-bot, and a
 # note on each Error in GlitchTip. Its two tokens are Vault secret/error-bridge.
+# Each run it also keeps one alert, "error-bridge burst", on every server
+# project: 5 or more events in 10 minutes posts to Slack #alerts, through the
+# webhook Alertmanager posts with (secret/platform alertmanager_slack_api_url).
 # ERROR_BRIDGE_DRY_RUN=true prints what it would file and writes nothing;
 # live since 2026-12-03, after a dry run that listed only real Errors.
 # -----------------------------------------------------------------------------
@@ -425,6 +428,7 @@ resource "kubernetes_manifest" "error_bridge_external_secret" {
       data = [
         { secretKey = "GLITCHTIP_TOKEN", remoteRef = { key = "error-bridge", property = "glitchtip_token" } },
         { secretKey = "ERROR_BOT_FORGEJO_TOKEN", remoteRef = { key = "error-bridge", property = "forgejo_token" } },
+        { secretKey = "ERROR_BRIDGE_SLACK_WEBHOOK_URL", remoteRef = { key = "platform", property = "alertmanager_slack_api_url" } },
       ]
     }
   }

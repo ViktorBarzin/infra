@@ -5,6 +5,7 @@
 # pod, which pushes to the Pushgateway over localhost:
 #   gitguardian            hourly at :23 (gitguardian.tf)
 #   image-flipflop-detect  every 6 hours (image_flipflop.tf)
+#   ingress-readiness-audit every 6 hours at :30 (ingress_readiness_audit.tf)
 # Each was a CronJob that started a pod per run until 2026-12-30.
 #
 # The pod spec is chart values (local.pushgateway_loop_values, merged into the
@@ -27,13 +28,18 @@ module "pushgateway_loop" {
       schedule = "0 */6 * * *"
       command  = "python3 /flipflop/image_flipflop_detect.py"
     }
+    ingress-readiness-audit = {
+      schedule = "30 */6 * * *"
+      command  = "python3 /ingress-readiness/ingress_readiness_audit.py"
+    }
   }
 }
 
 locals {
   # The Pushgateway's own ServiceAccount, made by the chart. Nothing else runs
   # as it; image-flipflop-detect's read of ReplicaSets is bound to it
-  # (image_flipflop.tf).
+  # (image_flipflop.tf), and so is ingress-readiness-audit's read of routes,
+  # Services and workloads (ingress_readiness_audit.tf).
   pushgateway_service_account = "prometheus-prometheus-pushgateway"
 
   # Chart values for the prometheus-pushgateway subchart: the ServiceAccount
@@ -41,7 +47,7 @@ locals {
   # (modules/kubernetes/loop/README.md).
   pushgateway_loop_values = {
     "prometheus-pushgateway" = {
-      serviceAccount   = { create = true, name = local.pushgateway_service_account }
+      serviceAccount = { create = true, name = local.pushgateway_service_account }
       extraInitContainers = [{
         name         = module.pushgateway_loop.init.name
         image        = module.pushgateway_loop.init.image
@@ -62,8 +68,9 @@ locals {
           { name = module.pushgateway_loop.volume, mountPath = module.pushgateway_loop.mount_path, readOnly = true },
           { name = "gitguardian-script", mountPath = "/scripts", readOnly = true },
           { name = "image-flipflop-detect-script", mountPath = "/flipflop", readOnly = true },
+          { name = "ingress-readiness-audit-script", mountPath = "/ingress-readiness", readOnly = true },
         ]
-        # The tasks never overlap (:23 hourly, :00 every 6h; each runs in
+        # The tasks never overlap (:23 hourly, :00 and :30 every 6h; each runs in
         # seconds), so the largest CronJob's resources plus 16Mi for
         # supercronic: image-flipflop-detect's 64Mi request and 192Mi limit,
         # which is measured (image_flipflop.tf).
@@ -76,6 +83,7 @@ locals {
         { name = module.pushgateway_loop.volume, emptyDir = {} },
         { name = "gitguardian-script", configMap = { name = kubernetes_config_map.gitguardian_script.metadata[0].name } },
         { name = "image-flipflop-detect-script", configMap = { name = kubernetes_config_map.image_flipflop_detect_script.metadata[0].name } },
+        { name = "ingress-readiness-audit-script", configMap = { name = kubernetes_config_map.ingress_readiness_audit_script.metadata[0].name } },
       ]
     }
   }

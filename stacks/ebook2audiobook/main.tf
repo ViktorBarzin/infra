@@ -48,6 +48,10 @@ resource "kubernetes_deployment" "ebook2audiobook" {
       app  = "ebook2audiobook"
       tier = local.tiers.gpu
     }
+    annotations = {
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "disabled at 0 replicas; replaced by audiblez"
+    }
   }
   spec {
     replicas = 0 # Disabled - using audiblez instead
@@ -384,6 +388,10 @@ resource "kubernetes_deployment" "audiblez-web" {
     labels = {
       app  = "audiblez-web"
       tier = local.tiers.gpu
+    }
+    annotations = {
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "scaled to 0 for GPU node memory pressure"
     }
   }
   spec {

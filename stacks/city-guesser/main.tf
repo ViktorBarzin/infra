@@ -66,6 +66,17 @@ resource "kubernetes_deployment" "city-guesser" {
           port {
             container_port = 80
           }
+          # "/" is the static game page, served without login.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 80
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
         }
       }
     }

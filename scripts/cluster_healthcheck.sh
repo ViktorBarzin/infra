@@ -1031,18 +1031,14 @@ try:
     monitors = api.get_monitors()
     heartbeats = api.get_heartbeats()
 
-    # Separate internal and external monitors
-    internal_up = 0
-    internal_down = []
-    external_up = 0
-    external_down = []
+    up_count = 0
+    down = []
     paused_count = 0
 
     for m in monitors:
         mid = m.get("id")
         name = m.get("name", "unknown")
         active = m.get("active", True)
-        is_external = name.startswith("[External] ")
 
         if not active:
             paused_count += 1
@@ -1062,25 +1058,15 @@ try:
         # data (not an outage). Counting pending/no-data as down caused
         # recurring false WARNs (Novelapp, ha-sofia 2026-06-04) for monitors
         # uptime-kuma itself logged 0 downs over 24h.
-        is_up = (status != 0)
-
-        if is_external:
-            if is_up:
-                external_up += 1
-            else:
-                external_down.append(name.replace("[External] ", ""))
+        if status != 0:
+            up_count += 1
         else:
-            if is_up:
-                internal_up += 1
-            else:
-                internal_down.append(name)
+            down.append(name)
 
     api.disconnect()
 
-    int_down_names = ", ".join(internal_down) if internal_down else ""
-    ext_down_names = ", ".join(external_down) if external_down else ""
-    # Format: int_down:int_up:ext_down:ext_up:paused:int_down_names|ext_down_names
-    print(f"{len(internal_down)}:{internal_up}:{len(external_down)}:{external_up}:{paused_count}:{int_down_names}|{ext_down_names}")
+    # Format: down:up:paused:down_names
+    print(f"{len(down)}:{up_count}:{paused_count}:{', '.join(down)}")
 except Exception as e:
     print(f"CONN_ERROR:{e}")
 ' 2>/dev/null) || result="CONN_ERROR:python execution failed"
@@ -1101,28 +1087,19 @@ except Exception as e:
         warn "Cannot connect to Uptime Kuma: ${result#CONN_ERROR:}"
         json_add "uptime_kuma" "WARN" "Connection failed"
     else
-        local int_down int_up ext_down ext_up paused_count down_details
-        int_down=$(echo "$result" | cut -d: -f1)
-        int_up=$(echo "$result" | cut -d: -f2)
-        ext_down=$(echo "$result" | cut -d: -f3)
-        ext_up=$(echo "$result" | cut -d: -f4)
-        paused_count=$(echo "$result" | cut -d: -f5)
-        down_details=$(echo "$result" | cut -d: -f6-)
-        local int_down_names="${down_details%%|*}"
-        local ext_down_names="${down_details#*|}"
-
-        local total_down=$((int_down + ext_down))
-        local total_up=$((int_up + ext_up))
+        local total_down total_up paused_count down_names
+        total_down=$(echo "$result" | cut -d: -f1)
+        total_up=$(echo "$result" | cut -d: -f2)
+        paused_count=$(echo "$result" | cut -d: -f3)
+        down_names=$(echo "$result" | cut -d: -f4-)
         local total_active=$((total_up + total_down))
 
         if [[ "$total_down" -eq 0 ]]; then
-            pass "All monitors up — internal: ${int_up}, external: ${ext_up} ($paused_count paused)"
-            json_add "uptime_kuma" "PASS" "internal: $int_up up, external: $ext_up up, $paused_count paused"
+            pass "All monitors up: ${total_up} ($paused_count paused)"
+            json_add "uptime_kuma" "PASS" "$total_up up, $paused_count paused"
         else
             [[ "$QUIET" == true ]] && section_always 14 "Uptime Kuma Monitors"
-            local details=""
-            [[ "$int_down" -gt 0 ]] && details="internal down($int_down): $int_down_names"
-            [[ "$ext_down" -gt 0 ]] && { [[ -n "$details" ]] && details="$details; "; details="${details}external down($ext_down): $ext_down_names"; }
+            local details="down($total_down): $down_names"
             if [[ "$total_down" -le 3 ]]; then
                 warn "$total_down/$total_active down: $details"
                 json_add "uptime_kuma" "WARN" "$details"
@@ -2843,18 +2820,18 @@ check_external_replicas() {
     json_add "external_replicas" "$status" "$detail"
 }
 
-# --- 41. External Reachability: ExternalAccessDivergence Alert ---
-check_external_divergence() {
-    section 41 "External — ExternalAccessDivergence Alert"
+# --- 41. Traefik path: TraefikPathDown Alert (ADR-0070) ---
+check_traefik_path() {
+    section 41 "Traefik path — TraefikPathDown Alert"
     local alerts result detail="" status="PASS"
 
     alerts=$($KUBECTL exec -n monitoring deploy/prometheus-server -- \
         wget -qO- "http://localhost:9090/api/v1/alerts" 2>/dev/null || true)
 
     if [[ -z "$alerts" ]]; then
-        [[ "$QUIET" == true ]] && section_always 41 "External — ExternalAccessDivergence Alert"
+        [[ "$QUIET" == true ]] && section_always 41 "Traefik path — TraefikPathDown Alert"
         warn "Cannot query Prometheus alerts"
-        json_add "external_divergence" "WARN" "Cannot query"
+        json_add "traefik_path" "WARN" "Cannot query"
         return 0
     fi
 
@@ -2864,7 +2841,7 @@ try:
     data = json.load(sys.stdin)
     alerts = data.get("data", {}).get("alerts", []) if isinstance(data, dict) else data
     firing = [a for a in alerts
-              if a.get("labels", {}).get("alertname") == "ExternalAccessDivergence"
+              if a.get("labels", {}).get("alertname") == "TraefikPathDown"
               and a.get("state") == "firing"]
     if firing:
         hosts = [a.get("labels", {}).get("host") or a.get("labels", {}).get("service") or "?" for a in firing]
@@ -2876,9 +2853,9 @@ except Exception as e:
 ' 2>/dev/null) || result="error:parse"
 
     if [[ "$result" == error:* ]]; then
-        [[ "$QUIET" == true ]] && section_always 41 "External — ExternalAccessDivergence Alert"
+        [[ "$QUIET" == true ]] && section_always 41 "Traefik path — TraefikPathDown Alert"
         warn "Failed to parse alerts JSON: ${result#error:}"
-        json_add "external_divergence" "WARN" "Parse error"
+        json_add "traefik_path" "WARN" "Parse error"
         return 0
     fi
 
@@ -2887,14 +2864,14 @@ except Exception as e:
     names=$(echo "$result" | cut -d: -f2-)
 
     if [[ "$count" -eq 0 ]]; then
-        pass "ExternalAccessDivergence not firing"
-        json_add "external_divergence" "PASS" "Not firing"
+        pass "TraefikPathDown not firing"
+        json_add "traefik_path" "PASS" "Not firing"
     else
-        [[ "$QUIET" == true ]] && section_always 41 "External — ExternalAccessDivergence Alert"
-        fail "ExternalAccessDivergence firing for $count target(s): $names"
+        [[ "$QUIET" == true ]] && section_always 41 "Traefik path — TraefikPathDown Alert"
+        fail "TraefikPathDown firing for $count target(s): $names"
         status="FAIL"
         detail="$count firing: $names"
-        json_add "external_divergence" "$status" "$detail"
+        json_add "traefik_path" "$status" "$detail"
     fi
 }
 
@@ -3952,7 +3929,7 @@ main() {
         check_cert_manager_expiry check_cert_manager_requests check_backup_per_db
         check_backup_offsite_sync check_backup_lvm_snapshots
         check_monitoring_prom_am check_monitoring_vault check_monitoring_css
-        check_external_replicas check_external_divergence check_pve_thermals
+        check_external_replicas check_traefik_path check_pve_thermals
         check_pve_load check_external_traefik_5xx check_ha_status_dashboard
         check_immich_search check_csi_ghost_drift check_goldmane_aggregator
         check_slack_alerts check_csi_failed_tasks

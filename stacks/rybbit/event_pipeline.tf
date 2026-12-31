@@ -58,6 +58,8 @@ resource "kubernetes_deployment" "event_pipeline" {
     }
     annotations = {
       "reloader.stakater.com/auto" = "true"
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "Vector http_server source accepts POST only and the Vector API is off; the TCP probe on 8080 checks the listener"
     }
   }
   spec {

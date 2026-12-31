@@ -38,7 +38,7 @@ variable "nextcloud_image_tag" {
 # A new connector version makes the next start run an app-only `occ upgrade`
 # (files/upgrade-hook.sh, before-starting).
 locals {
-  connector_image = "ghcr.io/viktorbarzin/eurooffice-nextcloud:latest@sha256:d5d990dde98ff4acb1c53fef1bd489453d862efd2159e7ffa38314f83ccef7c0"
+  connector_image = "ghcr.io/viktorbarzin/eurooffice-nextcloud:latest@sha256:0cb2b7a92eacf60a5f32063a58d5f1d6dfaf13c831f0245ecada9f37891eb611"
 }
 
 
@@ -224,6 +224,7 @@ resource "helm_release" "nextcloud" {
       postgresql_host    = var.postgresql_host
       image_tag          = var.nextcloud_image_tag
       connector_image    = local.connector_image
+      prepare_hosts      = { for host, office in local.office_hosts : "${host}.viktorbarzin.me" => office.kind }
       trusted_domains    = concat(["localhost", "nextcloud.viktorbarzin.me"], [for k in keys(local.office_hosts) : "${k}.viktorbarzin.me"])
       linked_uids        = join(" ", local.office_linked_uids)
       oidc_client_id     = local.oidc_client_id
@@ -369,7 +370,6 @@ module "ingress_shares" {
   extra_middlewares       = ["traefik-nextcloud-rate-limit@kubernetescrd"]
   skip_default_rate_limit = true
   homepage_enabled        = false
-  external_monitor        = false
 }
 
 module "ingress" {
@@ -523,7 +523,6 @@ module "office_ingress_shares" {
   extra_middlewares       = ["traefik-nextcloud-rate-limit@kubernetescrd"]
   skip_default_rate_limit = true
   homepage_enabled        = false
-  external_monitor        = false
 }
 
 # /new opens a blank file: the office_hosts app (office_hosts_app/,

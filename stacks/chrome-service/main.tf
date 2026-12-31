@@ -1078,17 +1078,16 @@ module "ingress" {
 # The phone layer's input helper at /_input/ on the same host, behind the same
 # Authentik gate as the browser, plus its own check of neko's admin password.
 module "ingress_input" {
-  source           = "../../modules/kubernetes/ingress_factory"
-  auth             = "required"
-  dns_type         = "none" # DNS already created by module.ingress
-  external_monitor = false
-  namespace        = kubernetes_namespace.chrome_service.metadata[0].name
-  name             = "chrome-input"
-  host             = "chrome"
-  service_name     = kubernetes_service.chrome_view.metadata[0].name
-  port             = module.neko_web.input_helper_port
-  ingress_path     = ["/_input/"]
-  tls_secret_name  = var.tls_secret_name
+  source          = "../../modules/kubernetes/ingress_factory"
+  auth            = "required"
+  dns_type        = "none" # DNS already created by module.ingress
+  namespace       = kubernetes_namespace.chrome_service.metadata[0].name
+  name            = "chrome-input"
+  host            = "chrome"
+  service_name    = kubernetes_service.chrome_view.metadata[0].name
+  port            = module.neko_web.input_helper_port
+  ingress_path    = ["/_input/"]
+  tls_secret_name = var.tls_secret_name
   extra_annotations = {
     "gethomepage.dev/enabled" = "false"
   }
@@ -1131,7 +1130,6 @@ module "ingress_hub" {
   auth                    = "none"
   dns_type                = "internal"
   allow_local_access_only = true
-  external_monitor        = false
   namespace               = kubernetes_namespace.chrome_service.metadata[0].name
   name                    = "chrome-hub"
   host                    = "chrome-hub"

@@ -80,7 +80,7 @@ class IntervalFloorTest(unittest.TestCase):
         self.assertEqual(run(api, keep={"Mail SMTP (port 25 external)", "Tuya-Bridge"})[0], 0)
 
     def test_skips_monitors_a_sync_owns(self):
-        api = FakeApi([mon(1, "Redis", 60), mon(2, "[Internal] wealth worker", 300), mon(3, "[External] tv", 300)])
+        api = FakeApi([mon(1, "Redis", 60), mon(2, "[Internal] wealth worker", 300)])
         self.assertEqual(run(api, owned={"Redis"})[0], 0)
 
     def test_second_run_changes_nothing(self):

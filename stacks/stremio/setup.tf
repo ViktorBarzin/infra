@@ -165,12 +165,7 @@ module "setup_ingress" {
   dns_type         = "none"
   homepage_enabled = false
   # Turnstile attaches only to "/" routes; say so for this carve-out too.
-  turnstile             = false
-  service_name          = kubernetes_service.setup.metadata[0].name
-  tls_secret_name       = var.tls_secret_name
-  external_monitor      = true
-  external_monitor_name = "stremio-setup"
-  extra_annotations = {
-    "uptime.viktorbarzin.me/external-monitor-path" = "/setup/"
-  }
+  turnstile       = false
+  service_name    = kubernetes_service.setup.metadata[0].name
+  tls_secret_name = var.tls_secret_name
 }

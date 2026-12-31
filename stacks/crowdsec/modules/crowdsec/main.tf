@@ -844,6 +844,17 @@ resource "kubernetes_deployment" "crowdsec-web" {
             container_port = 8000
             protocol       = "TCP"
           }
+          # /openapi.json is FastAPI's built-in schema: no login and no CrowdSec API call ("/" lists every decision).
+          readiness_probe {
+            http_get {
+              path = "/openapi.json"
+              port = 8000
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "15m"

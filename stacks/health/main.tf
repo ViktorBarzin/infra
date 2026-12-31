@@ -105,6 +105,17 @@ resource "kubernetes_deployment" "health" {
           port {
             container_port = 3000
           }
+          # /api/health is the app's unauthenticated health endpoint ({"status":"ok"}).
+          readiness_probe {
+            http_get {
+              path = "/api/health"
+              port = 3000
+            }
+            initial_delay_seconds = 20
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
 
           env {
             name = "DATABASE_URL"

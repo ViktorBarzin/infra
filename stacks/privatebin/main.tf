@@ -115,6 +115,17 @@ resource "kubernetes_deployment" "privatebin" {
           port {
             container_port = 8080
           }
+          # /: PrivateBin's paste form is public by design, no login.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 8080
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           volume_mount {
             name       = "data"
             mount_path = "/srv/data"

@@ -79,6 +79,17 @@ resource "kubernetes_deployment" "snmp-exporter" {
           port {
             container_port = 9116
           }
+          # /-/healthy: the exporter's own health endpoint, no login.
+          readiness_probe {
+            http_get {
+              path = "/-/healthy"
+              port = 9116
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
 
           volume_mount {
             name       = "config-volume"

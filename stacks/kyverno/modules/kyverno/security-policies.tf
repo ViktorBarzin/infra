@@ -224,3 +224,29 @@ resource "kubectl_manifest" "policy_exception_tetragon_agent" {
   ]
 }
 
+
+# =============================================================================
+# HTTP readiness probes (monitoring layers: per-app health)
+# =============================================================================
+# Per-app health is each pod's readiness probe plus PodStuckNotReady, so a
+# workload without an HTTP readiness probe has no app-layer check. This policy
+# never blocks: it warns at admission (Audit records nothing while policy
+# reports are off). The standing check that names ingress-backed workloads
+# is the ingress-readiness audit in stacks/monitoring
+# (ingress_readiness_audit.tf, alert IngressBackendWithoutHttpReadiness).
+# Excluded: cluster system namespaces, whose workloads serve no HTTP app, and
+# Cloud's p-* namespaces (a matchCondition in the policy).
+locals {
+  http_readiness_exclude_namespaces = [
+    "kube-system", "calico-system", "tigera-operator", "kyverno",
+    "metallb-system", "cnpg-system", "proxmox-csi", "nfs-csi", "nvidia",
+    "metrics-server", "descheduler", "vpa", "reloader", "sealed-secrets",
+    "external-secrets", "kured", "trivy-system", "default",
+  ]
+}
+
+resource "kubectl_manifest" "policy_require_http_readiness_probe" {
+  yaml_body = templatefile("${path.module}/policies/require-http-readiness-probe.yaml", { exclude = jsonencode(local.http_readiness_exclude_namespaces) })
+
+  depends_on = [helm_release.kyverno]
+}

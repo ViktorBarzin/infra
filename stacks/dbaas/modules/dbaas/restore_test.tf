@@ -13,12 +13,13 @@
 #
 # Thursday 10:00 UTC: the Wednesday 13:00 base has reached the NFS copy in the
 # nightly chain, and the nightly chain (00:00-03:00) is long over. The
-# throwaway Cluster restores about 45 GB onto proxmox-lvm-encrypted-sas-scratch-capped
+# throwaway Cluster restores about 45 GB onto proxmox-lvm-encrypted-sas-scratch-slow
 # (the restored data includes personal data, so an encrypted class; its
 # reclaim policy is Delete, so the volume goes with the Cluster. On the Retain
 # class it stayed behind as a Released PV holding SAS pool space) and replays up to a week of WAL.
-# The class caps the volume at 300 IOPS / 40 MB/s (stacks/proxmox-csi), so the
-# replay leaves sdd room for the live CNPG volumes that share it.
+# The class caps the volume at 150 IOPS / 20 MB/s (stacks/proxmox-csi), so the
+# restore leaves sdd room for the live CNPG volumes that share it; 300 IOPS /
+# 40 MB/s still kept sdd ~90% busy on 2026-12-31 (HDDSaturated).
 # -----------------------------------------------------------------------------
 
 resource "kubernetes_namespace" "pg_restore_test" {
@@ -192,8 +193,9 @@ resource "kubernetes_cron_job_v1" "pg_restore_test" {
       spec {
         # One attempt: a failed run pushes pg_restore_test_success 0
         # (PGRestoreTestFailed) and cleans up; next Thursday tries again.
-        backoff_limit           = 0
-        active_deadline_seconds = 14400
+        backoff_limit = 0
+        # 6 h: the script's 5 h READY_TIMEOUT plus the checks and cleanup.
+        active_deadline_seconds = 21600
         template {
           metadata {
             labels = { app = "pg-restore-test" }

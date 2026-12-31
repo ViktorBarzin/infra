@@ -232,7 +232,6 @@ module "ingress" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   dns_type                = "internal"
-  external_monitor        = false
   anti_ai_scraping        = false
   skip_default_rate_limit = true
   homepage_enabled        = false

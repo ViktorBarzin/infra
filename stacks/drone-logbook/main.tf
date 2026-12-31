@@ -177,6 +177,17 @@ resource "kubernetes_deployment" "drone_logbook" {
             container_port = 80
             protocol       = "TCP"
           }
+          # Readiness: GET / is the static SPA index from the in-pod nginx, served without login (the profile password guards the API, not the page).
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 80
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "25m"

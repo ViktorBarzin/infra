@@ -138,6 +138,17 @@ resource "kubernetes_deployment" "matrix" {
           port {
             container_port = 8008
           }
+          # /_matrix/client/versions: the spec's unauthenticated client discovery endpoint.
+          readiness_probe {
+            http_get {
+              path = "/_matrix/client/versions"
+              port = 8008
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "TUWUNEL_SERVER_NAME"
             value = "matrix.viktorbarzin.me"

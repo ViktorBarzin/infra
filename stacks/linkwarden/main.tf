@@ -346,6 +346,17 @@ resource "kubernetes_deployment" "linkwarden" {
           port {
             container_port = 3000
           }
+          # /: Linkwarden's public login page; it has no health endpoint.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 3000
+            }
+            initial_delay_seconds = 30
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name = "DATABASE_URL"
             value_from {

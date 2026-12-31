@@ -4,21 +4,6 @@ variable "restart_group" {
   type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
 }
 variable "nfs_server" { type = string }
-variable "cloudflare_proxied_names" { type = list(string) }
-
-locals {
-  # Services that don't respond to standard HTTP health checks
-  non_http_services = toset(["xray-vless", "xray-ws", "xray-grpc"])
-
-  external_monitor_targets = [
-    for name in var.cloudflare_proxied_names : {
-      name     = name
-      hostname = name == "viktorbarzin.me" ? "viktorbarzin.me" : "${name}.viktorbarzin.me"
-      url      = name == "viktorbarzin.me" ? "https://viktorbarzin.me" : "https://${name}.viktorbarzin.me"
-    }
-    if !contains(local.non_http_services, name)
-  ]
-}
 
 resource "kubernetes_namespace" "uptime-kuma" {
   metadata {
@@ -304,7 +289,6 @@ module "ingress_public" {
   # gate fails open, so the status page stays reachable if the gate is down.
   turnstile        = true
   homepage_enabled = false # Homepage tile belongs to the main UI ingress.
-  external_monitor = false # The main ingress already carries the external monitor.
 }
 
 # CronJob for daily SQLite backups # no longer needed as we're using the mysql
@@ -365,340 +349,6 @@ module "ingress_public" {
 # }
 
 # =============================================================================
-# External Monitor Sync
-# Ensures Uptime Kuma has external HTTPS monitors for every ingress annotated
-# with `uptime.viktorbarzin.me/external-monitor=true`. Falls back to a
-# Terraform-generated ConfigMap when API discovery is unavailable.
-#
-# Discovery modes (the script tries them in order):
-#   1. K8s API — list ingresses cluster-wide, filter by annotation
-#   2. ConfigMap fallback — read /config/targets.json (legacy list from
-#      cloudflare_proxied_names)
-#
-# When it runs: after an apply that changed an Ingress or this job's own
-# resources (scripts/tg starts a run, scripts/tg-after-apply), and once a day
-# as the safety net for Ingresses no apply touches (Helm charts, Cloud apps)
-# and a restored Kuma database. It was hourly until 2026-12-28; Viktor asked
-# for infra jobs to run only when something relevant changed.
-# =============================================================================
-
-resource "kubernetes_service_account_v1" "external_monitor_sync" {
-  metadata {
-    name      = "external-monitor-sync"
-    namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
-  }
-}
-
-resource "kubernetes_cluster_role_v1" "external_monitor_sync" {
-  metadata {
-    name = "external-monitor-sync"
-  }
-  rule {
-    api_groups = ["networking.k8s.io"]
-    resources  = ["ingresses"]
-    verbs      = ["list", "get"]
-  }
-}
-
-resource "kubernetes_cluster_role_binding_v1" "external_monitor_sync" {
-  metadata {
-    name = "external-monitor-sync"
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "ClusterRole"
-    name      = kubernetes_cluster_role_v1.external_monitor_sync.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account_v1.external_monitor_sync.metadata[0].name
-    namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
-  }
-}
-
-resource "kubernetes_config_map_v1" "external_monitor_targets" {
-  metadata {
-    name      = "external-monitor-targets"
-    namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
-  }
-  data = {
-    "targets.json" = jsonencode(local.external_monitor_targets)
-  }
-}
-
-resource "kubernetes_cron_job_v1" "external_monitor_sync" {
-  metadata {
-    name      = "external-monitor-sync"
-    namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
-  }
-  spec {
-    concurrency_policy            = "Forbid"
-    failed_jobs_history_limit     = 3
-    successful_jobs_history_limit = 3
-    schedule                      = "11 4 * * *"
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 1
-        ttl_seconds_after_finished = 300
-        template {
-          metadata {}
-          spec {
-            priority_class_name  = var.restart_group.class
-            service_account_name = kubernetes_service_account_v1.external_monitor_sync.metadata[0].name
-            container {
-              name = "sync"
-              # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
-              command = ["/bin/sh", "-c", <<-EOT
-                python3 << 'PYEOF'
-import os, json, ssl, time, urllib.request, urllib.error
-from uptime_kuma_api import UptimeKumaApi, MonitorType
-
-UPTIME_KUMA_URL = "http://uptime-kuma.uptime-kuma.svc.cluster.local"
-UPTIME_KUMA_PASS = os.environ["UPTIME_KUMA_PASSWORD"]
-FALLBACK_FILE = "/config/targets.json"
-PREFIX = "[External] "
-ANNOTATION_ENABLE = "uptime.viktorbarzin.me/external-monitor"
-ANNOTATION_NAME = "uptime.viktorbarzin.me/external-monitor-name"
-ANNOTATION_PATH = "uptime.viktorbarzin.me/external-monitor-path"
-DEFAULT_PATH = "/"
-# 600 s since 2026-12-10, was 300. Every check writes a heartbeat plus three
-# stat rows to MySQL; Viktor accepted 10-minute outside detection to halve
-# those writes. The update loop below moves existing monitors to it too.
-INTERVAL = 600
-# Homepages often serve 200/30x/40x even when backends are degraded.
-# When an explicit probe path is set we expect a real healthz: tighten codes.
-STATUSCODES_LENIENT = ["200-299", "300-399", "400-499"]
-STATUSCODES_STRICT = ["200-299"]
-# Synthetic client IP for probes of Anubis-fronted hosts. Anubis 500s a request
-# with no client IP; this in-cluster probe carries none. TEST-NET-3 (RFC5737)
-# is a documentation range Anubis treats as a public client (survives
-# XFF_STRIP_PRIVATE), so the probe gets the PoW challenge page (200) not a 500.
-ANUBIS_PROBE_IP = "203.0.113.10"
-ANUBIS_PROBE_HEADERS = '{"X-Forwarded-For": "203.0.113.10"}'
-SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
-API_SERVER = f"https://{os.environ.get('KUBERNETES_SERVICE_HOST', 'kubernetes.default.svc.cluster.local')}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
-
-
-def load_from_api():
-    """List ingresses via in-cluster API. Opt-OUT by default:
-    every ingress whose host matches *.viktorbarzin.me gets a monitor,
-    UNLESS its annotation `uptime.viktorbarzin.me/external-monitor` is `"false"`.
-    This covers Helm-managed ingresses (authentik, grafana, vault, forgejo, ntfy)
-    that don't go through ingress_factory."""
-    with open(f"{SA_DIR}/token") as f:
-        token = f.read().strip()
-    ctx = ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")
-    url = f"{API_SERVER}/apis/networking.k8s.io/v1/ingresses"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:
-        body = json.loads(resp.read())
-
-    targets = []
-    seen = set()
-    for ing in body.get("items", []):
-        anns = (ing.get("metadata") or {}).get("annotations") or {}
-        if anns.get(ANNOTATION_ENABLE, "").lower() == "false":
-            continue  # explicit opt-out
-        tls = (ing.get("spec") or {}).get("tls") or []
-        host = None
-        if tls and tls[0].get("hosts"):
-            host = tls[0]["hosts"][0]
-        else:
-            rules = (ing.get("spec") or {}).get("rules") or []
-            if rules:
-                host = rules[0].get("host")
-        if not host or not host.endswith(".viktorbarzin.me"):
-            continue  # skip internal-only or non-public hosts
-        label = anns.get(ANNOTATION_NAME) or host.split(".")[0]
-        monitor_name = f"{PREFIX}{label}"
-        if monitor_name in seen:
-            continue  # dedupe by final monitor name, not hostname (fixes duplicate creation)
-        seen.add(monitor_name)
-        path = anns.get(ANNOTATION_PATH, "").strip()
-        if path and not path.startswith("/"):
-            path = "/" + path
-        # Omit trailing slash when no explicit path — matches pre-existing monitor URLs
-        # and avoids every sync re-updating unchanged monitors.
-        url = f"https://{host}{path}" if path else f"https://{host}"
-        statuscodes = STATUSCODES_STRICT if path else STATUSCODES_LENIENT
-        # Anubis-fronted ingresses reject a request that carries no client IP
-        # with HTTP 500 ("X-Real-Ip header is not set"). This in-cluster probe
-        # resolves *.viktorbarzin.me to the internal Traefik LB (split-horizon)
-        # and arrives with neither X-Real-Ip nor XFF, so it needs a synthetic
-        # XFF (see ANUBIS_PROBE_HEADERS). Detect by the backend service (anubis-*).
-        svc_names = [
-            ((p.get("backend") or {}).get("service") or {}).get("name", "")
-            for r in ((ing.get("spec") or {}).get("rules") or [])
-            for p in (((r.get("http") or {}).get("paths")) or [])
-        ]
-        is_anubis = any(s.startswith("anubis-") for s in svc_names)
-        targets.append({"name": label, "url": url, "statuscodes": statuscodes, "anubis": is_anubis})
-    return targets
-
-
-def load_from_configmap():
-    """Legacy fallback: read the ConfigMap list."""
-    with open(FALLBACK_FILE) as f:
-        raw = json.load(f)
-    return [{"name": t["name"], "url": t["url"], "statuscodes": STATUSCODES_LENIENT} for t in raw]
-
-
-try:
-    targets = load_from_api()
-    source = "k8s-api"
-    if not targets:
-        print("WARN: k8s-api returned 0 targets; falling back to ConfigMap")
-        targets = load_from_configmap()
-        source = "configmap"
-except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
-    print(f"WARN: k8s-api discovery failed ({e!r}); falling back to ConfigMap")
-    targets = load_from_configmap()
-    source = "configmap"
-
-print(f"Loaded {len(targets)} external monitor targets (source={source})")
-
-api = None
-for _login_try in range(1, 6):
-    try:
-        api = UptimeKumaApi(UPTIME_KUMA_URL, timeout=120, wait_events=0.2)
-        api.login("admin", UPTIME_KUMA_PASS)
-        break
-    except Exception as _login_err:
-        # kuma 2.x's single Node event loop intermittently stalls under its
-        # ~300 monitors, so the socket.io login handshake times out. Retry a
-        # few times across a ~60s window to ride out the stall instead of
-        # failing the whole sync job (which fired JobFailed -> Slack noise).
-        print(f"WARN: Kuma login attempt {_login_try}/5 failed: {_login_err!r}")
-        if api is not None:
-            try:
-                api.disconnect()
-            except Exception:
-                pass
-            api = None
-        if _login_try == 5:
-            raise
-        time.sleep(15)
-
-monitors = api.get_monitors()
-existing_external = {}
-for m in monitors:
-    if m["name"].startswith(PREFIX):
-        existing_external[m["name"]] = m
-
-target_names = set()
-targets_by_name = {}
-created = 0
-for t in targets:
-    monitor_name = f"{PREFIX}{t['name']}"
-    target_names.add(monitor_name)
-    targets_by_name[monitor_name] = t
-    if monitor_name not in existing_external:
-        print(f"Creating monitor: {monitor_name} -> {t['url']}")
-        add_kwargs = dict(
-            type=MonitorType.HTTP,
-            name=monitor_name,
-            url=t["url"],
-            interval=INTERVAL,
-            maxretries=3,
-            accepted_statuscodes=t["statuscodes"],
-        )
-        if t.get("anubis"):
-            add_kwargs["headers"] = ANUBIS_PROBE_HEADERS
-        api.add_monitor(**add_kwargs)
-        created += 1
-        time.sleep(0.3)
-
-# Update monitors whose target URL, accepted status codes or interval drifted
-# (e.g., new probe-path annotation added on an existing ingress).
-updated = 0
-for monitor_name, t in targets_by_name.items():
-    existing = existing_external.get(monitor_name)
-    if not existing:
-        continue
-    current_url = existing.get("url")
-    current_codes = existing.get("accepted_statuscodes") or []
-    # Anubis monitors need the synthetic XFF header. Detect drift by IP presence
-    # (not exact-string) so kuma's own header re-formatting doesn't churn.
-    header_drift = bool(t.get("anubis")) and ANUBIS_PROBE_IP not in (existing.get("headers") or "")
-    current_interval = existing.get("interval")
-    if current_url == t["url"] and current_codes == t["statuscodes"] and not header_drift and current_interval == INTERVAL:
-        continue
-    print(f"Updating monitor {monitor_name}: {current_url} -> {t['url']} (codes {current_codes} -> {t['statuscodes']}, header_drift={header_drift}, interval {current_interval} -> {INTERVAL})")
-    edit_kwargs = dict(
-        url=t["url"],
-        accepted_statuscodes=t["statuscodes"],
-        interval=INTERVAL,
-    )
-    if t.get("anubis"):
-        edit_kwargs["headers"] = ANUBIS_PROBE_HEADERS
-    api.edit_monitor(existing["id"], **edit_kwargs)
-    updated += 1
-    time.sleep(0.3)
-
-# Remove monitors for services no longer in the list
-deleted = 0
-for name, m in existing_external.items():
-    if name not in target_names:
-        print(f"Deleting orphaned monitor: {name}")
-        api.delete_monitor(m["id"])
-        deleted += 1
-        time.sleep(0.3)
-
-api.disconnect()
-unchanged = len(target_names) - created - updated
-print(f"Sync complete: {created} created, {updated} updated, {deleted} deleted, {unchanged} unchanged")
-PYEOF
-              EOT
-              ]
-              env {
-                name = "UPTIME_KUMA_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.admin_password.manifest.spec.target.name
-                    key  = "UPTIME_KUMA_PASSWORD"
-                  }
-                }
-              }
-              volume_mount {
-                name       = "config"
-                mount_path = "/config"
-                read_only  = true
-              }
-              resources {
-                requests = {
-                  memory = "128Mi"
-                  cpu    = "10m"
-                }
-                limits = {
-                  memory = "256Mi"
-                }
-              }
-            }
-            volume {
-              name = "config"
-              config_map {
-                name = kubernetes_config_map_v1.external_monitor_targets.metadata[0].name
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
-  }
-}
-
-# =============================================================================
 # Internal Monitor Sync
 # Declaratively manages monitors for internal services (databases, non-HTTP
 # endpoints) that can't be discovered from ingress annotations. Idempotent:
@@ -709,11 +359,9 @@ PYEOF
 #      not a plain in-cluster HTTP GET (MySQL, Redis, TCP ports, direct IPs).
 #   2. Services annotated `uptime.viktorbarzin.me/internal-monitor=true`,
 #      discovered from the K8s API and probed at
-#      http://<svc>.<ns>.svc.cluster.local:<port><path>. This mirrors how
-#      external-monitor-sync reads its annotation off Ingresses, with one
-#      deliberate difference: external discovery is opt-OUT (every public
-#      ingress should be watched), internal discovery is opt-IN, because most
-#      of the cluster's ~200 Services are backends nobody wants a monitor for.
+#      http://<svc>.<ns>.svc.cluster.local:<port><path>. Discovery is
+#      opt-IN, because most of the cluster's ~200 Services are backends
+#      nobody wants a monitor for.
 #      Optional companions: `-name` (monitor label), `-path` (probe path,
 #      default `/`), `-port` (which service port, default the one named
 #      http/web/api, else the first).
@@ -740,7 +388,7 @@ PYEOF
 # Interval floor (files/interval_floor.py, 2026-12-10): after its own targets,
 # each run moves every other active monitor that checks more often than 600 s
 # to 600 s, so a monitor made in the UI does not keep the UI default. Paused
-# monitors, push monitors, the [External]/[Internal] monitors and the static
+# monitors, push monitors, the [Internal] monitors and the static
 # list below are left alone, and so are the names in local.fast_monitor_names.
 # =============================================================================
 
@@ -827,10 +475,9 @@ locals {
       max_retries                 = 3
     },
     {
-      # TP-Link home router upstream of pfSense. Complements the
-      # `[External] gw` HTTPS monitor: this one checks the router
-      # directly on 443, so we can tell a Cloudflare/tunnel outage
-      # apart from the router itself being unreachable.
+      # TP-Link home router upstream of pfSense, checked directly on 443,
+      # so we can tell a Cloudflare/tunnel outage apart from the router
+      # itself being unreachable.
       name                        = "TP-Link Gateway (192.168.1.1)"
       type                        = "port"
       database_connection_string  = null
@@ -849,8 +496,8 @@ locals {
       # `*.viktorbarzin.lan` name) because in-cluster lookups for those
       # are vulnerable to CoreDNS pod-level cache skew — pre-fix, this
       # monitor would intermittently land on a stale `10.0.10.1`
-      # (pfSense gateway, nothing on :8006) and spuriously alert
-      # `ExternalAccessDivergence`. Direct-IP HTTPS eliminates that
+      # (pfSense gateway, nothing on :8006) and spuriously alert.
+      # Direct-IP HTTPS eliminates that
       # variable. Self-signed cert → ignore_tls=true. The 301→HTTPS
       # redirect from pveproxy lands in the 300-399 band, so we accept
       # 200-499 to cover redirect + auth-prompt responses.
@@ -869,7 +516,6 @@ locals {
     },
     {
       # Direct port probe of the Traefik MetalLB LB IP. Complements the
-      # `[External] traefik` HTTPS monitor (full DNS→CF→tunnel path) and the
       # in-cluster `Traefik Dashboard` monitor: this one checks the dedicated
       # LB IP + :443 bind directly, so a MetalLB L2 / Traefik-bind failure is
       # distinguishable from a Cloudflare/tunnel outage. The IP is .203 (the
@@ -1080,8 +726,8 @@ resource "kubernetes_job" "pg_probe_role" {
   }
 }
 
-# Discovery needs to read Services cluster-wide. Separate SA/role from
-# external-monitor-sync so each job holds only the verbs it uses.
+# Discovery needs to read Services cluster-wide, so the job has its own SA
+# and a ClusterRole with only the verbs it uses.
 resource "kubernetes_service_account_v1" "internal_monitor_sync" {
   metadata {
     name      = "internal-monitor-sync"
@@ -1224,8 +870,7 @@ ANNOTATION_NAME = "uptime.viktorbarzin.me/internal-monitor-name"
 ANNOTATION_PATH = "uptime.viktorbarzin.me/internal-monitor-path"
 ANNOTATION_PORT = "uptime.viktorbarzin.me/internal-monitor-port"
 # A service root often answers 200/30x/40x while the app behind it is fine, so
-# only tighten when the annotation names a real probe path. Same reasoning as
-# external-monitor-sync.
+# only tighten when the annotation names a real probe path.
 STATUSCODES_LENIENT = ["200-299", "300-399", "400-499"]
 STATUSCODES_STRICT = ["200-299"]
 NAMED_HTTP_PORTS = ("http", "web", "api")
@@ -1292,7 +937,7 @@ def discover_services():
             "port": None,
             "database_connection_string": None,
             "password_env": None,
-            # 600 s like the [External] monitors (2026-12-10, was 300). The
+            # 600 s, the interval floor (2026-12-10, was 300). The
             # drift check below moves existing monitors to it.
             "interval": 600,
             "retry_interval": 60,

@@ -228,6 +228,17 @@ resource "kubernetes_deployment" "plotting-book" {
           port {
             container_port = 3001
           }
+          # /api/health: the app's JSON health route, no login (other paths are the SPA fallback).
+          readiness_probe {
+            http_get {
+              path = "/api/health"
+              port = 3001
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               memory = "128Mi"

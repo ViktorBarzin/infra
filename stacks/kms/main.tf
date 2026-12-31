@@ -69,6 +69,17 @@ resource "kubernetes_deployment" "kms-web-page" {
             container_port = 80
             protocol       = "TCP"
           }
+          # /: the static KMS website, public with no login.
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 80
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
         }
       }
     }
@@ -223,6 +234,17 @@ resource "kubernetes_deployment" "kms_diag" {
           }
           port {
             container_port = 9102
+          }
+          # /healthz: diag-collector.py answers GET /healthz with 200, no login.
+          readiness_probe {
+            http_get {
+              path = "/healthz"
+              port = 9102
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
           }
           volume_mount {
             name       = "diag-collector-script"

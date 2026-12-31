@@ -84,6 +84,8 @@ resource "kubernetes_deployment" "xray" {
     }
     annotations = {
       "reloader.stakater.com/search" = "true"
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "VPN transports (Reality, WebSocket, gRPC); no plain HTTP endpoint, job vpn-transports probes them"
     }
   }
   spec {

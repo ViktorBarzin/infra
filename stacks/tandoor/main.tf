@@ -225,6 +225,23 @@ resource "kubernetes_deployment" "tandoor" {
             container_port = 8080
             protocol       = "TCP"
           }
+          # /manifest.json is a login-free Django view, so it proves gunicorn is up
+          # behind the in-pod nginx (which answers 502 until then). Django only
+          # accepts ALLOWED_HOSTS, hence the Host header.
+          readiness_probe {
+            http_get {
+              path = "/manifest.json"
+              port = 8080
+              http_header {
+                name  = "Host"
+                value = "tandoor.viktorbarzin.me"
+              }
+            }
+            initial_delay_seconds = 30
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           volume_mount {
             name       = "data"
             mount_path = "/opt/recipes/mediafiles"

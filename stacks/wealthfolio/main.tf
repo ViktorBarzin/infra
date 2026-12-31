@@ -172,6 +172,17 @@ resource "kubernetes_deployment" "wealthfolio" {
           port {
             container_port = 8080
           }
+          # /api/v1/healthz is wealthfolio's health endpoint; it sits outside the password auth and answers 200 "ok".
+          readiness_probe {
+            http_get {
+              path = "/api/v1/healthz"
+              port = 8080
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           env {
             name  = "WF_LISTEN_ADDR"
             value = "0.0.0.0:8080"

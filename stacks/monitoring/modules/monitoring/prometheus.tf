@@ -100,6 +100,7 @@ resource "helm_release" "prometheus" {
       authentik_walloff_targets         = local.authentik_walloff_targets
       authentik_walloff_options_targets = local.authentik_walloff_options_targets
       pages_public_targets              = local.pages_public_targets
+      external_backend_targets          = local.external_backend_targets
     }),
     # ADR-0066: every pod of the release carries the namespace's class, also
     # when it is created while Kyverno is down.
@@ -253,9 +254,6 @@ module "prometheus-otlp-ingress" {
   # from the LAN/VPN. The IP allowlist above is the actual gate; this keeps a
   # write endpoint off the public path entirely.
   dns_type = "internal"
-  # Internal-only, so no Uptime Kuma external monitor — one would probe from
-  # outside and be permanently red.
-  external_monitor = false
   # Telemetry arrives in bursts at each export interval, from every active
   # session at once. The default rate limit is sized for browsers.
   skip_default_rate_limit = true

@@ -180,6 +180,8 @@ resource "kubernetes_deployment" "store" {
     labels    = local.labels
     annotations = {
       "secret.reloader.stakater.com/reload" = "ha-fleet-backups"
+      # The ingress-readiness audit skips it (ingress_readiness_audit.py).
+      "monitoring.viktorbarzin.me/no-http-readiness" = "rclone WebDAV fronts; every path needs a Basic login that fleet_auth.py checks, so readiness is TCP"
     }
   }
 
@@ -363,7 +365,6 @@ module "ingress" {
   tls_secret_name  = var.tls_secret_name
   turnstile        = false # machine-only WebDAV API: no browser solves a challenge
   anti_ai_scraping = false # machine-only WebDAV API behind a login
-  external_monitor = false
   extra_annotations = {
     "gethomepage.dev/description" = "WebDAV backup store of the HA fleet: each Site's nightly Home Assistant backups and the golden backup"
     "gethomepage.dev/icon"        = "mdi-backup-restore"
@@ -385,7 +386,6 @@ module "ingress_golden" {
   tls_secret_name  = var.tls_secret_name
   turnstile        = false # machine-only WebDAV API
   anti_ai_scraping = false # machine-only WebDAV API behind a login
-  external_monitor = false
   homepage_enabled = false
 }
 
@@ -403,7 +403,6 @@ module "ingress_all" {
   tls_secret_name  = var.tls_secret_name
   turnstile        = false # machine-only WebDAV API
   anti_ai_scraping = false # machine-only WebDAV API behind a login
-  external_monitor = false
   homepage_enabled = false
   # The worker's store read sends about 9 requests per Site in a row from one
   # pod IP, past the default burst of 50 at 6 to 8 Sites. Only the admin

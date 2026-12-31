@@ -147,6 +147,17 @@ resource "kubernetes_deployment" "actualbudget" {
           port {
             container_port = 5006
           }
+          # /health is actual-server's unauthenticated health endpoint ({"status":"UP"}).
+          readiness_probe {
+            http_get {
+              path = "/health"
+              port = 5006
+            }
+            initial_delay_seconds = 30
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           resources {
             requests = {
               cpu    = "15m"

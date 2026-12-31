@@ -87,6 +87,5 @@ module "ingress_windows" {
   turnstile               = false # machine-only client
   skip_default_rate_limit = true  # one client, bursty link traffic
   skip_default_csp        = true  # no browser uses this host
-  external_monitor        = false # no alerting (ADR-0054)
   homepage_enabled        = false # not a page anyone opens
 }

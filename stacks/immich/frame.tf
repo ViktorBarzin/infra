@@ -121,6 +121,17 @@ resource "kubernetes_deployment" "immich-frame" {
             protocol       = "TCP"
             name           = "http"
           }
+          # / serves the ImmichFrame web UI with no login (it has no /health; unknown paths fall back to the same page).
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 8080
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
           # From v1.0.38 ImmichFrame keeps its settings in a SQLite DB
           # (immichframe.db) in /app/Config and imports Settings.yml into it
           # only when the DB is empty, so a read-only mount there
@@ -199,13 +210,10 @@ module "ingress" {
   # page from the error-page plugin on the websecure entrypoint, which swaps
   # the 403 this allowlist answers (spec 009).
   extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
-  # Not externally reachable — explicit opt-out so external-monitor-sync
-  # drops the old [External] monitor instead of default-opting it back in.
-  external_monitor = false
-  namespace        = "immich"
-  name             = "highlights-immich"
-  tls_secret_name  = var.tls_secret_name
-  service_name     = "immich-frame"
+  namespace         = "immich"
+  name              = "highlights-immich"
+  tls_secret_name   = var.tls_secret_name
+  service_name      = "immich-frame"
   extra_annotations = {
     "gethomepage.dev/description" = "Immich photo frame feed for the kiosks"
     "gethomepage.dev/icon"        = "immich.png"

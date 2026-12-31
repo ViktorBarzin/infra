@@ -60,6 +60,17 @@ resource "kubernetes_deployment" "flaresolverr" {
           port {
             container_port = 8191
           }
+          # /health: FlareSolverr's unauthenticated health route.
+          readiness_probe {
+            http_get {
+              path = "/health"
+              port = 8191
+            }
+            initial_delay_seconds = 10
+            period_seconds        = 10
+            timeout_seconds       = 3
+            failure_threshold     = 3
+          }
         }
       }
     }

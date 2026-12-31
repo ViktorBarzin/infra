@@ -366,7 +366,6 @@ module "ingress_hub" {
   auth                    = "none"
   dns_type                = "internal"
   allow_local_access_only = true
-  external_monitor        = false
   namespace               = kubernetes_namespace.chrome_emo.metadata[0].name
   name                    = "chrome-hub-emo"
   host                    = "chrome-hub-emo"
