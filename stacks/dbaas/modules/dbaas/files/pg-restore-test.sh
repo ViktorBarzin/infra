@@ -252,6 +252,14 @@ YAML
 
   # max_connections and max_worker_processes must be at least the source's
   # for WAL replay; the rest is sized for a throwaway.
+  # fsync off: on the capped volume a restartpoint's sync phase took up to
+  # 55 s, and a new backend that has to fsync (pg_control's minRecoveryPoint,
+  # an evicted dirty buffer) waits behind it. CNPG's full-recovery Job polls
+  # pg_is_in_recovery() with a fresh connection and a 5 s connect timeout, so
+  # one slow backend start ended the attempt as "instance in recovery"; each
+  # retry restored the base again beside the renamed old pgdata until the
+  # volume was full (2026-12-30 manual run, 2026-12-31 weekly run). The
+  # Cluster is deleted after the check, so it needs no crash safety.
   kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -265,6 +273,7 @@ spec:
     parameters:
       max_connections: "400"
       shared_buffers: 256MB
+      fsync: "off"
   resources:
     requests: {cpu: 100m, memory: 1Gi}
     limits: {memory: 3Gi}

@@ -198,6 +198,10 @@ restore cannot starve the live primary on the same disks (sdd); an attempt takes
 up to about 2 hours instead of 25 minutes, and the script waits up to 5 hours
 (`READY_TIMEOUT`, Job deadline 6 hours). The first cap, 300 IOPS / 40 MB/s,
 still kept sdd about 90% busy alongside the primary's cache-miss reads.
+The throwaway Cluster runs with `fsync = off`: on the capped volume an fsync
+can wait close to a minute, and CNPG's full-recovery Job gives up on a 5 s
+connect timeout while it polls `pg_is_in_recovery()`, then retries by
+restoring the base again beside the old data until the volume is full.
 
 ### Long-lived migration snapshots — check these for anything older than 14 days
 Two uncompressed one-off dumps sit alongside the rolling ones and are **not**
