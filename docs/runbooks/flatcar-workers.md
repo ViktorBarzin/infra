@@ -44,6 +44,34 @@ A layer stays bound until the next boot. If containerd collects an image whose l
 - **Add an image**: add its reference prefix to `local.boot_images`. It takes effect at the worker's next rebuild (Ignition).
 - **Turn it off on one node**: `sudo systemctl disable boot-images-bind` and reboot; the layers are read from the HDD again.
 
+## CRI-O and the shared image store
+
+A worker with `runtime = "crio"` in `local.workers` runs CRI-O instead of containerd and reads images from one store on the Proxmox host that all CRI-O workers share, instead of pulling its own copy. k8s-node5 is the first, a test started 2026-12-31; node2 to node4 stay on containerd.
+
+```
+  registry caches (10.0.20.10)
+        |  scripts/image-store-fill (skopeo on the host, idle I/O priority)
+        v
+  pve: thin LV pve/image-store, ext4 at /srv/image-store (containers-storage layout)
+        |  image-store-virtiofsd@<vmid>: --readonly --xattr --modcaps=+sys_admin
+        v
+  worker: virtiofs tag image-store at /var/mnt/image-store, read-only
+        |  CRI-O additionalimagestores
+        v
+  containers: overlay lower layers from the shared store; new pulls go to
+              /var/lib/containers/storage on the worker's HDD data disk
+```
+
+- **Host side** (`playbooks/pve-host.yml`, tag `image-store`, VMIDs in `image_store_vmids`): the LV and mount, `skopeo` and its config in `/etc/image-store/`, one `image-store-virtiofsd@<vmid>` unit per VM, and the VM's `args` that attach the socket. The args also back the VM's RAM with a shared memfd, which vhost-user needs. **Cost**: KSM cannot merge shared memory, and KSM merged 8.9 GB of k8s-node5's RAM before the change; all four workers would take about 36 GB more host RAM. The VM picks up new args only at its next start from Proxmox (`qm start`), not at a guest reboot. The shared memory's size is written into the args and must equal the VM's memory: after a memory change, run the playbook's `image-store` tag before the VM's next start, or QEMU refuses to start it.
+- **Why not Proxmox's own virtiofs option or NFS**: overlayfs marks an opaque directory with the `trusted.overlay.opaque` xattr. Proxmox starts virtiofsd without `CAP_SYS_ADMIN`, so the guest does not see `trusted.*` xattrs, and NFS carries only `user.*`. Rootful containers-storage reads only `trusted.*`, so on either transport a layer that replaces a directory shows the lower layer's files through it. The unit's `--modcaps=+sys_admin` fixes that; `--readonly` refuses every write from the guest.
+- **Fill it**: `scripts/image-store-fill` copies every image a pod on a Flatcar worker runs, one at a time, through the pull-through caches; `scripts/image-store-fill <image>...` copies given ones. It skips what the store holds. A private image fails and is listed at the end; the worker pulls it itself with the pod's pull secret. Nothing fills the store on a schedule yet: a new image version is pulled by each CRI-O worker into its own HDD store until the next fill.
+- **Worker side** (Ignition): the bakery's CRI-O sysext (`local.crio_version`, sha256 pinned), the containerd sysext masked, `/etc/containers/storage.conf` with the shared store as an additional image store, `/etc/containers/registries.conf.d/50-mirrors.conf` with the same mirrors as containerd's `hosts.toml`, and `/etc/crio/crio.conf.d/20-cluster.conf`: pause image, and containerd's default capabilities and sysctls (CRI-O's defaults drop `NET_RAW`, `SYS_CHROOT`, `MKNOD`, `SETFCAP`, `AUDIT_WRITE` and the unprivileged port and ping sysctls). `crio.service` requires the virtiofs mount: without the store CRI-O does not start, so a new worker does not join and a joined one goes NotReady, instead of pulling everything. The playbook copies the pause image in first, because containers-storage cannot open an additional store nothing was ever written to. No `boot-images` units: the boot-critical images come from the shared store.
+- **Build or rebuild**: `scripts/flatcar-rebuild-worker <node>` as for any worker. For a CRI-O worker Terraform creates the VM stopped; after the apply the script runs the playbook's `image-store` tag (add the VMID to `image_store_vmids` first) and starts the VM.
+- **Expected noise**: the kubelet's image garbage collection cannot delete images in the read-only store and logs an error for each one it tries.
+- **Upgrades**: the k8s-version-upgrade chain swaps only the kubernetes sysext. Its compat gate blocks the upgrade while a CRI-O node's minor version is behind the target; move `crio_version` and rebuild that worker first. The bakery's newest 1.35 build is v1.35.2, eleven patches behind upstream.
+- **Check**: on the node, `systemctl is-active crio`, `findmnt /var/mnt/image-store` (virtiofs, ro), `sudo crictl images | wc -l`, `journalctl -u crio`. On the host, `systemctl status image-store-virtiofsd@<vmid>` and `df -h /srv/image-store`. CRI-O's journal, info lines included, is in Loki as `{job="node-runtime-journal", unit="crio.service"}`. A stopped CRI-O shows as `NodeNotReady`.
+- **Back to containerd**: set `runtime = "containerd"`, bump `generation` and rebuild with the script; the new VM has no `args`. Then drop the VMID from `image_store_vmids` and run the playbook's `image-store` tag, which stops that VM's virtiofsd.
+
 ## Build a worker
 
 1. Pick a free VMID, IP and MAC, and add an entry to `local.workers` in `stacks/k8s-flatcar-workers/main.tf`. Its `roles` give the kubelet the role labels at registration (`local.role_labels`); keep them equal to the owning stacks' lists (`stacks/proxy`, `stacks/woodpecker`, `stacks/claude-agent-service`).
@@ -66,8 +94,8 @@ Ignition runs once, at a worker's first boot, so whatever it sets changes only w
 | Kubernetes patch or minor version | In place: the k8s-version-upgrade chain swaps the kubernetes sysext and reboots the node |
 | Flatcar OS release | In place: `update-engine` writes the passive `/usr` partition, kured reboots the node |
 | kubelet configuration (`kubelet-config` ConfigMap) | At the next Kubernetes upgrade (`kubeadm upgrade node`), or a rebuild. To apply it sooner, one worker at a time: `ssh core@<ip> 'sudo kubeadm upgrade node phase kubelet-config && sudo systemctl restart kubelet'`, then read `/api/v1/nodes/<node>/proxy/configz`. Running pods keep running. Add `--dry-run` first to see the file it would write |
-| CPU or memory | Terraform updates the VM; it takes effect at the next reboot |
-| Anything in the Butane config: network, sysctls, containerd config and mirrors, journald, `data_binds`, units, SSH keys, kubelet flags and labels, kernel arguments | Rebuild |
+| CPU or memory | Terraform updates the VM; it takes effect at the next reboot. On a CRI-O worker, run `playbooks/pve-host.yml --tags image-store` after a memory change ("CRI-O and the shared image store") |
+| Anything in the Butane config: network, sysctls, `runtime`, containerd or CRI-O config and mirrors, journald, `data_binds`, units, SSH keys, kubelet flags and labels, kernel arguments | Rebuild |
 | Disk size or storage (the VM ignores disk changes) | Rebuild |
 | A failed SSD or data disk, a broken filesystem, a failed join | Rebuild |
 | `flatcar_version` | Only new builds; running workers keep updating themselves |

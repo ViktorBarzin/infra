@@ -235,3 +235,23 @@ def test_real_matrix_after_calico_333(monkeypatch):
     assert sorted(r.split()[2] for r in r137) == ["external-secrets", "kyverno"], r137
     assert all(r.startswith("[WAITING]") for r in r137), r137
     assert cg.exit_code(r137) == 4
+
+
+NODES_MIXED = "k8s-node4 containerd://2.3.5\nk8s-node5 cri-o://1.35.2\n"
+
+
+def test_crio_node_behind_target_blocks(monkeypatch):
+    """CRI-O versions follow Kubernetes minors, and the upgrade chain swaps only
+    the kubernetes sysext: a CRI-O node one minor behind the target is a block
+    until its crio sysext moves (docs/runbooks/flatcar-workers.md, "CRI-O")."""
+    monkeypatch.setattr(cg, "kget", lambda args: NODES_MIXED)
+    reasons = cg.check_runtimes({"containerd_min": {"1.36": "2.0"}}, (1, 36))
+    assert reasons == [r for r in reasons if "k8s-node5" in r] and len(reasons) == 1, reasons
+    assert reasons[0].startswith("[ACTIONABLE]") and "cri-o 1.35.2" in reasons[0], reasons
+
+
+def test_crio_node_at_target_passes(monkeypatch):
+    """The containerd floor does not apply to a CRI-O node."""
+    monkeypatch.setattr(cg, "kget", lambda args: NODES_MIXED)
+    assert cg.check_runtimes({"containerd_min": {"1.35": "9.9"}}, (1, 35)) == [
+        "[ACTIONABLE] node k8s-node4 containerd 2.3.5 < required 9.9 for k8s 1.35 — bump containerd first"]

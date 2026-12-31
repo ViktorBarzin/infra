@@ -464,6 +464,19 @@ alloy:
         max_age = "12h"
       }
 
+      // A CRI-O worker (stacks/k8s-flatcar-workers, runtime = "crio") runs
+      // crio.service instead of containerd.service; its pulls and image
+      // removals are INFO lines too.
+      loki.source.journal "crio_journal" {
+        forward_to    = [loki.process.runtime_journal.receiver]
+        relabel_rules = loki.relabel.journal.rules
+        labels = {
+          job = "node-runtime-journal",
+        }
+        matches = "_SYSTEMD_UNIT=crio.service"
+        max_age = "12h"
+      }
+
       // No level filter here — that is the whole point of the job. Only the
       // cluster label is added, matching loki.process.journal.
       loki.process "runtime_journal" {

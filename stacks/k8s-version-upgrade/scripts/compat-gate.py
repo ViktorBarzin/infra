@@ -11,8 +11,9 @@ classes of blocker:
                      target k8s minor (Calico is the usual blocker)
   2. removed APIs  — no in-use API (Prometheus apiserver_requested_deprecated_apis)
                      is removed at/before the target minor
-  3. containerd    — every node's containerd >= the target's floor, if the matrix
-                     declares one (e.g. the 1.7.x -> k8s 1.37 cliff)
+  3. runtimes      — every node's containerd >= the target's floor, if the matrix
+                     declares one (e.g. the 1.7.x -> k8s 1.37 cliff), and
+                     every CRI-O node at the target minor
 
 Each reason line is tagged with its class so the caller can act differently:
   [ACTIONABLE]  a newer addon version (present in the matrix) supports the
@@ -154,11 +155,12 @@ def check_removed_apis(tgt):
     return reasons
 
 
-def check_containerd(matrix, tgt):
+def check_runtimes(matrix, tgt):
+    """Each node's container runtime can run the target: containerd at or above
+    the matrix floor; CRI-O, whose minors follow Kubernetes, at the target minor
+    (the chain swaps only the kubernetes sysext, not crio's)."""
     reasons = []
     floor = matrix.get("containerd_min", {}).get(f"{tgt[0]}.{tgt[1]}")
-    if not floor:
-        return reasons
     out = kget(["get", "nodes", "-o",
                 "jsonpath={range .items[*]}{.metadata.name}{\" \"}"
                 "{.status.nodeInfo.containerRuntimeVersion}{\"\\n\"}{end}"])
@@ -166,9 +168,14 @@ def check_containerd(matrix, tgt):
         if not line.strip():
             continue
         name, _, ver = line.partition(" ")
-        cv = ver.replace("containerd://", "")
-        if minor(cv) and minor(cv) < minor(floor):
-            reasons.append(f"[ACTIONABLE] node {name} containerd {cv} < required {floor} "
+        runtime, _, v = ver.partition("://")
+        if runtime == "cri-o":
+            if minor(v) and minor(v) < tgt:
+                reasons.append(f"[ACTIONABLE] node {name} cri-o {v} is behind k8s "
+                               f"{tgt[0]}.{tgt[1]} — move its crio sysext first "
+                               f"(stacks/k8s-flatcar-workers crio_version)")
+        elif floor and minor(v) and minor(v) < minor(floor):
+            reasons.append(f"[ACTIONABLE] node {name} containerd {v} < required {floor} "
                            f"for k8s {tgt[0]}.{tgt[1]} — bump containerd first")
     return reasons
 
@@ -207,7 +214,7 @@ def main():
     running = running_minor()
     reasons = (check_addons(matrix, tgt, running)
                + check_removed_apis(tgt)
-               + check_containerd(matrix, tgt))
+               + check_runtimes(matrix, tgt))
     if reasons:
         for r in reasons:
             print(r)

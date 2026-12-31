@@ -168,7 +168,9 @@ locals {
 
   # One entry per worker. `generation` is bumped to rebuild a worker (new VM,
   # new bootstrap token); see the runbook first. `roles` are the role labels
-  # below. Each worker keeps the VMID, addresses and MAC of the Ubuntu VM it
+  # below. `runtime` is "containerd" or "crio"; a CRI-O worker reads images
+  # from the shared image store on the host (runbook, "CRI-O and the shared
+  # image store"); changing it is a rebuild. Each worker keeps the VMID, addresses and MAC of the Ubuntu VM it
   # replaced, so every list keyed on them still holds.
   workers = {
     "k8s-node2" = {
@@ -179,6 +181,7 @@ locals {
       cores      = 8
       memory_mb  = 32768
       roles      = ["gateway", "ci", "image"]
+      runtime    = "containerd"
       generation = 2
     }
     "k8s-node3" = {
@@ -189,6 +192,7 @@ locals {
       cores      = 8
       memory_mb  = 32768
       roles      = ["gateway"]
+      runtime    = "containerd"
       generation = 2
     }
     "k8s-node4" = {
@@ -199,6 +203,7 @@ locals {
       cores      = 8
       memory_mb  = 32768
       roles      = ["gateway", "ci", "image"]
+      runtime    = "containerd"
       generation = 3
     }
     "k8s-node5" = {
@@ -209,6 +214,7 @@ locals {
       cores      = 8
       memory_mb  = 32768
       roles      = ["gateway", "ci"]
+      runtime    = "crio"
       generation = 2
     }
   }
@@ -232,22 +238,32 @@ locals {
   # host path that writes belongs here too. Targets hold only [a-z0-9./-]: the
   # mount unit name is then the path with "-" turned into "\x2d" and "/" into
   # "-" (systemd-escape --path); the ct_config precondition enforces it.
-  data_binds = {
-    # Image layers and container writes. The snapshotter ROOT, not only its
-    # snapshots/: the kubelet sizes imagefs from the filesystem holding it.
-    "containerd-overlayfs" = { target = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs", mode = 448 }
-    # containerd's database. It takes about 38 KB of writes per transaction
-    # (bbolt rewrites each changed page's path to the root), several per
-    # container start, stop and layer pulled: most of what was left on the
-    # SSD. containerd reads it at start; containerd-prefetch reads it first in
-    # large requests.
-    "containerd-metadata" = { target = "/var/lib/containerd/io.containerd.metadata.v1.bolt", mode = 457 }
-    # Pulled layers, written whole before unpack and deleted after it.
-    # Not containerd's tmpmounts: containerd unmounts everything under it at
-    # start, the bind included, and systemd then removes the mount point, so
-    # every unpack fails (generation 4 of the pilot).
-    "containerd-content" = { target = "/var/lib/containerd/io.containerd.content.v1.content", mode = 493 }
-    "kubelet-pods"         = { target = "/var/lib/kubelet/pods", mode = 488 }
+  # The runtime's own directories first, by runtime, then the rest.
+  runtime_binds = {
+    containerd = {
+      # Image layers and container writes. The snapshotter ROOT, not only its
+      # snapshots/: the kubelet sizes imagefs from the filesystem holding it.
+      "containerd-overlayfs" = { target = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs", mode = 448 }
+      # containerd's database. It takes about 38 KB of writes per transaction
+      # (bbolt rewrites each changed page's path to the root), several per
+      # container start, stop and layer pulled: most of what was left on the
+      # SSD. containerd reads it at start; containerd-prefetch reads it first in
+      # large requests.
+      "containerd-metadata" = { target = "/var/lib/containerd/io.containerd.metadata.v1.bolt", mode = 457 }
+      # Pulled layers, written whole before unpack and deleted after it.
+      # Not containerd's tmpmounts: containerd unmounts everything under it at
+      # start, the bind included, and systemd then removes the mount point, so
+      # every unpack fails (generation 4 of the pilot).
+      "containerd-content" = { target = "/var/lib/containerd/io.containerd.content.v1.content", mode = 493 }
+    }
+    crio = {
+      # Image layers, container writes and CRI-O's image and container
+      # records. The images in the shared store take no room here.
+      "crio-storage" = { target = "/var/lib/containers/storage", mode = 448 }
+    }
+  }
+  common_binds = {
+    "kubelet-pods" = { target = "/var/lib/kubelet/pods", mode = 488 }
     # Pod logs, Calico's own log files, login records.
     "log" = { target = "/var/log", mode = 493 }
     # Not /opt/cni/bin: it stays on the SSD. calico-node's install-cni
@@ -264,7 +280,10 @@ locals {
     "local-path" = { target = "/opt/local-path-provisioner", mode = 493 }
     "ci-scratch" = { target = "/opt/ci-scratch", mode = 493 }
   }
-  bind_unit = { for dir, b in local.data_binds : dir => "${replace(replace(trimprefix(b.target, "/"), "-", "\\x2d"), "/", "-")}.mount" }
+  data_binds = { for name, w in local.workers : name => merge(local.runtime_binds[w.runtime], local.common_binds) }
+  bind_unit = { for name, binds in local.data_binds : name => {
+    for dir, b in binds : dir => "${replace(replace(trimprefix(b.target, "/"), "-", "\\x2d"), "/", "-")}.mount"
+  } }
 
   # Images a worker needs before it takes pods, by reference prefix (tag or
   # digest). boot-images-sync keeps an SSD copy of their layers and
@@ -282,6 +301,32 @@ locals {
     "registry.k8s.io/sig-storage/livenessprobe",
     "ghcr.io/sergelogvinov/proxmox-csi-node",
   ]
+
+  # CRI-O, for runtime = "crio" workers: the Flatcar sysext bakery's build of
+  # the upstream static bundle (unsigned; fetched over HTTPS and checked
+  # against this hash). Its minor must equal the cluster's; the
+  # k8s-version-upgrade compat gate refuses an upgrade until it does. The
+  # bakery's newest 1.35 is v1.35.2, eleven patches behind upstream v1.35.13
+  # on 2026-12-31.
+  crio_version       = "v1.35.2"
+  crio_sysext        = "crio-${local.crio_version}-x86-64.raw"
+  crio_sysext_sha256 = "aee4d578a4e0c337fc6f5d7721f1eea54bd95d02c6f802da244393120f1d45af"
+  cri_socket = {
+    containerd = "unix:///run/containerd/containerd.sock"
+    crio       = "unix:///var/run/crio/crio.sock"
+  }
+  # The shared image store: one containers-storage tree on the Proxmox host
+  # (playbooks/pve-host.yml, tag image-store), served read-only over virtiofs
+  # to each CRI-O worker, where CRI-O lists it as an additional image store.
+  image_store_mount = "/var/mnt/image-store"
+  image_store_unit  = "${replace(replace(trimprefix(local.image_store_mount, "/"), "-", "\\x2d"), "/", "-")}.mount"
+  # containerd's default capabilities and the two sysctls containerd 2 sets in
+  # each pod, so a pod behaves the same on either runtime. CRI-O's defaults
+  # lack NET_RAW, SYS_CHROOT, MKNOD, SETFCAP and AUDIT_WRITE, which ping,
+  # sshd and some images' entrypoints use. CRI-O skips the net sysctls for
+  # host-network pods, as containerd does.
+  crio_capabilities = ["CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP", "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE"]
+  crio_sysctls      = ["net.ipv4.ip_unprivileged_port_start=0", "net.ipv4.ping_group_range=0 2147483647"]
 
   ssh_keys = [trimspace(module.viktor_ssh_public_key.value)]
   # wizard also takes the upgrade chain's key.
@@ -415,20 +460,27 @@ locals {
         path = local.data_mount
       }]
 
-      directories = [for dir, b in local.data_binds : {
+      directories = [for dir, b in local.data_binds[name] : {
         path = "${local.data_mount}/${dir}"
         mode = b.mode
       }]
 
-      links = [
-        {
-          path   = "/etc/extensions/kubernetes.raw"
-          target = "/opt/extensions/kubernetes/${local.kubernetes_sysext}"
-          hard   = false
-        },
-        # Docker is unused: the kubelet runs on containerd.
-        { path = "/etc/extensions/docker-flatcar.raw", target = "/dev/null", hard = false, overwrite = true },
-      ]
+      links = concat(
+        [
+          {
+            path   = "/etc/extensions/kubernetes.raw"
+            target = "/opt/extensions/kubernetes/${local.kubernetes_sysext}"
+            hard   = false
+          },
+          # Docker is unused: the kubelet runs on containerd or CRI-O.
+          { path = "/etc/extensions/docker-flatcar.raw", target = "/dev/null", hard = false, overwrite = true },
+        ],
+        # A CRI-O worker turns the OS's containerd off the same way.
+        [for l in [
+          { path = "/etc/extensions/containerd-flatcar.raw", target = "/dev/null", hard = false, overwrite = true },
+          { path = "/etc/extensions/crio.raw", target = "/opt/extensions/crio/${local.crio_sysext}", hard = false, overwrite = false },
+        ] : l if w.runtime == "crio"],
+      )
 
       files = concat(
         [
@@ -515,6 +567,9 @@ locals {
             mode     = 420
             contents = { inline = "[Journal]\nStorage=volatile\nRuntimeMaxUse=200M\nCompress=yes\n" }
           },
+        ],
+        # containerd's files.
+        [for f in [
           {
             path     = "/opt/bin/containerd-prefetch"
             mode     = 493
@@ -580,6 +635,83 @@ locals {
             EOT
             }
           },
+        ] : f if w.runtime == "containerd"],
+        # CRI-O's files. The sysext's crio.service copies its defaults from
+        # /usr/share/crio/etc to /etc at each start, skipping newer files;
+        # these are drop-ins beside them.
+        [for f in [
+          {
+            path = "/opt/extensions/crio/${local.crio_sysext}"
+            mode = 420
+            contents = {
+              source       = "https://extensions.flatcar.org/extensions/${local.crio_sysext}"
+              verification = { hash = "sha256-${local.crio_sysext_sha256}" }
+            }
+          },
+          {
+            path = "/etc/crio/crio.conf.d/20-cluster.conf"
+            mode = 420
+            contents = { inline = <<-EOT
+              [crio.image]
+              pause_image = "registry.k8s.io/pause:3.10.1"
+              pinned_images = ["registry.k8s.io/pause:3.10.1"]
+
+              [crio.runtime]
+              default_capabilities = ${jsonencode(local.crio_capabilities)}
+              default_sysctls = ${jsonencode(local.crio_sysctls)}
+            EOT
+            }
+          },
+          {
+            # Images and containers on the data disk; the shared store is read
+            # only. CRI-O cannot remove an image that is in it.
+            path = "/etc/containers/storage.conf"
+            mode = 420
+            contents = { inline = <<-EOT
+              [storage]
+              driver = "overlay"
+              graphroot = "${local.runtime_binds.crio["crio-storage"].target}"
+              runroot = "/run/containers/storage"
+
+              [storage.options]
+              additionalimagestores = ["${local.image_store_mount}"]
+
+              [storage.options.overlay]
+              mountopt = "nodev"
+            EOT
+            }
+          },
+          {
+            # The pull-through caches and the Forgejo shortcut, as containerd's
+            # hosts.toml files below. A mirror that fails falls back to the
+            # registry itself.
+            path = "/etc/containers/registries.conf.d/50-mirrors.conf"
+            mode = 420
+            contents = { inline = join("\n", concat(
+              [for registry, m in local.registry_mirrors : <<-EOT
+                [[registry]]
+                prefix = "${registry}"
+                location = "${registry}"
+
+                [[registry.mirror]]
+                location = "${local.registry_cache_host}:${m.port}"
+                insecure = true
+              EOT
+              ],
+              [<<-EOT
+                [[registry]]
+                prefix = "forgejo.viktorbarzin.me"
+                location = "forgejo.viktorbarzin.me"
+
+                [[registry.mirror]]
+                location = "${local.traefik_lb_ip}"
+                insecure = true
+              EOT
+              ],
+            )) }
+          },
+        ] : f if w.runtime == "crio"],
+        [
           {
             path = "/etc/kubeadm/join.yaml"
             mode = 384
@@ -592,7 +724,7 @@ locals {
               }
               nodeRegistration = {
                 name      = name
-                criSocket = "unix:///run/containerd/containerd.sock"
+                criSocket = local.cri_socket[w.runtime]
                 kubeletExtraArgs = [
                   { name = "node-ip", value = "${w.ipv4},${w.ipv6}" },
                   { name = "node-labels", value = local.node_labels[name] },
@@ -635,7 +767,7 @@ locals {
               capabilities = ["pull", "resolve"]
           EOT
           }
-        }],
+        } if w.runtime == "containerd"],
       )
     }
 
@@ -651,8 +783,8 @@ locals {
           # writes/s per worker, docs/research/2026-12-29-r730-host-io/nodes.md).
           # A crash loses up to 60 s of metadata no program asked to keep.
           {
-            name    = "var-mnt-data.mount"
-            enabled = true
+            name     = "var-mnt-data.mount"
+            enabled  = true
             contents = <<-EOT
               [Unit]
               Description=Kubernetes data disk (local-lvm)
@@ -667,6 +799,8 @@ locals {
               WantedBy=local-fs.target
             EOT
           },
+        ],
+        [for u in [
           {
             name = "containerd.service"
             dropins = [
@@ -681,23 +815,52 @@ locals {
               },
               {
                 name     = "20-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "containerd-metadata", "cni-state"] : local.data_binds[d].target])}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "containerd-metadata", "cni-state"] : merge(local.runtime_binds.containerd, local.common_binds)[d].target])}\n"
               },
             ]
           },
+        ] : u if w.runtime == "containerd"],
+        [for u in [
+          {
+            # The sysext starts it (multi-user.target Upholds=crio.service).
+            # It requires the shared store: a worker without it would pull
+            # every image itself, unnoticed.
+            name = "crio.service"
+            dropins = [{
+              name     = "20-data-disk.conf"
+              contents = "[Unit]\nRequiresMountsFor=${join(" ", [local.runtime_binds.crio["crio-storage"].target, local.common_binds["cni-state"].target, local.image_store_mount])}\n"
+            }]
+          },
+          {
+            # The device is in the VM's args, set by playbooks/pve-host.yml
+            # (tag image-store) before the VM's first start.
+            name     = local.image_store_unit
+            contents = <<-EOT
+              [Unit]
+              Description=Shared image store (virtiofs from the Proxmox host)
+
+              [Mount]
+              What=image-store
+              Where=${local.image_store_mount}
+              Type=virtiofs
+              Options=ro
+            EOT
+          },
+        ] : u if w.runtime == "crio"],
+        [
           {
             name    = "kubelet.service"
             enabled = true
             dropins = [
               {
-                # Without this the kubelet starts before containerd answers and
+                # Without this the kubelet starts before the runtime answers and
                 # restarts every 10 s until it does.
-                name     = "30-after-containerd.conf"
-                contents = "[Unit]\nWants=containerd.service\nAfter=containerd.service\n"
+                name     = "30-after-${w.runtime}.conf"
+                contents = "[Unit]\nWants=${w.runtime}.service\nAfter=${w.runtime}.service\n"
               },
               {
                 name     = "40-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["kubelet-pods", "log"] : local.data_binds[d].target])}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["kubelet-pods", "log"] : local.common_binds[d].target])}\n"
               },
               {
                 # Longer than the graceful node shutdown it runs.
@@ -708,13 +871,13 @@ locals {
           },
           {
             # Joins once: kubeadm writes /etc/kubernetes/kubelet.conf.
-            name    = "kubeadm-join.service"
-            enabled = true
+            name     = "kubeadm-join.service"
+            enabled  = true
             contents = <<-EOT
               [Unit]
               Description=kubeadm join (stacks/k8s-flatcar-workers)
-              Wants=network-online.target containerd.service
-              After=network-online.target containerd.service
+              Wants=network-online.target ${w.runtime}.service
+              After=network-online.target ${w.runtime}.service
               ConditionPathExists=!/etc/kubernetes/kubelet.conf
 
               [Service]
@@ -728,15 +891,17 @@ locals {
               WantedBy=multi-user.target
             EOT
           },
+        ],
+        [for u in [
           {
             # Before containerd, after the snapshotter root is mounted:
             # containerd then mounts the boot-critical layers from the SSD.
-            name    = "boot-images-bind.service"
-            enabled = true
+            name     = "boot-images-bind.service"
+            enabled  = true
             contents = <<-EOT
               [Unit]
               Description=Mount SSD copies of boot-critical image layers
-              RequiresMountsFor=${local.data_binds["containerd-overlayfs"].target}
+              RequiresMountsFor=${local.runtime_binds.containerd["containerd-overlayfs"].target}
               Before=containerd.service
 
               [Service]
@@ -749,7 +914,7 @@ locals {
             EOT
           },
           {
-            name = "boot-images-sync.service"
+            name     = "boot-images-sync.service"
             contents = <<-EOT
               [Unit]
               Description=Keep SSD copies of boot-critical image layers
@@ -765,8 +930,8 @@ locals {
           },
           {
             # Hourly is enough: these images change a few times a year.
-            name    = "boot-images-sync.timer"
-            enabled = true
+            name     = "boot-images-sync.timer"
+            enabled  = true
             contents = <<-EOT
               [Unit]
               Description=Keep SSD copies of boot-critical image layers
@@ -779,14 +944,16 @@ locals {
               WantedBy=timers.target
             EOT
           },
+        ] : u if w.runtime == "containerd"],
+        [
           # kured reboots the node, after the kured-sentinel-gate checks.
           { name = "locksmithd.service", mask = true },
           {
             # As on the Ubuntu nodes (playbooks/k8s-node-tuning.yml): one
             # journal commit a minute for writes nobody fsyncs, and no atime
             # updates for files that are only read.
-            name    = "root-remount.service"
-            enabled = true
+            name     = "root-remount.service"
+            enabled  = true
             contents = <<-EOT
               [Unit]
               Description=Root filesystem: noatime, journal commit every 60 s
@@ -804,8 +971,8 @@ locals {
             EOT
           },
         ],
-        [for dir, b in local.data_binds : {
-          name     = local.bind_unit[dir]
+        [for dir, b in local.data_binds[name] : {
+          name     = local.bind_unit[name][dir]
           enabled  = true
           contents = <<-EOT
             [Unit]
@@ -840,7 +1007,7 @@ data "ct_config" "worker" {
       error_message = "${local.kubernetes_sysext} is not in the Flatcar sysext bakery's SHA256SUMS yet: a worker cannot be built at the cluster's version. Wait for the bakery (it builds daily)."
     }
     precondition {
-      condition     = alltrue([for b in local.data_binds : can(regex("^/[a-z0-9./-]+$", b.target))])
+      condition     = alltrue(flatten([for binds in local.data_binds : [for b in binds : can(regex("^/[a-z0-9./-]+$", b.target))]]))
       error_message = "data_binds targets may hold only [a-z0-9./-]: bind_unit escapes no other character."
     }
   }
@@ -875,7 +1042,11 @@ resource "proxmox_virtual_environment_vm" "worker" {
   pool_id = "k8s-flatcar-workers"
 
   on_boot = true
-  started = true
+  # A CRI-O worker is created stopped: the virtiofs device for the shared
+  # image store goes into its args, which only root@pam may set, so
+  # scripts/flatcar-rebuild-worker runs playbooks/pve-host.yml (tag
+  # image-store) and starts it. Read at creation only (ignore_changes).
+  started = each.value.runtime == "containerd"
   # Boot ordering (`startup`) is owned by playbooks/reboot-boot-order.yml:
   # PVE needs Sys.Modify on / to set it, which this stack's token lacks.
   stop_on_destroy = true
@@ -972,7 +1143,9 @@ resource "proxmox_virtual_environment_vm" "worker" {
     # initialization: Ignition runs only at first boot, so a new rendering
     # waits for the next rebuild. The image likewise: Flatcar updates itself.
     # description: it records the Ignition the VM was built from.
-    ignore_changes = [disk, initialization, startup, description]
+    # started, kvm_arguments: see `started` above; the args belong to
+    # playbooks/pve-host.yml.
+    ignore_changes = [disk, initialization, startup, description, started, kvm_arguments]
   }
 }
 
