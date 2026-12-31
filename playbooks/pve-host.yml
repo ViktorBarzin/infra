@@ -2095,8 +2095,10 @@
     # mounted over their HDD paths (scripts/image-store-ssd). One copy serves
     # every worker. scripts/image-store-fill picks the images and runs the
     # sync; the unit below mounts the copies at boot, before the VMs start.
+    # --yes --wipesignatures y: the free extents can hold an old filesystem's
+    # signature, and lvcreate would otherwise wait on a terminal prompt.
     - name: Image store | SSD volume for the boot-critical layers
-      ansible.builtin.command: lvcreate -L 32G -n image-store-ssd ssd
+      ansible.builtin.command: lvcreate --yes --wipesignatures y -L 32G -n image-store-ssd ssd
       args:
         creates: /dev/ssd/image-store-ssd
       register: image_store_ssd_lv
