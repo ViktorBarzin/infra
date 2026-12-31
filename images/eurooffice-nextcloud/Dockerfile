@@ -23,6 +23,9 @@
 #        about 95 ms after the click instead of 910 ms, and document-ready
 #        comes about 0.25 s sooner locally (more where a Nextcloud page load
 #        is slower). Remove once upstream ships the Files-page editor.
+#   0005 prepare the desktop editor on configured Files hosts. Requires
+#        web-apps/0001 for reuse. An older API still opens normally. Remove
+#        both patches when upstream supports preparing the editor.
 # With no patches left, drop the image volume in stacks/nextcloud so the
 # app-store copy on the PVC (custom_apps/eurooffice) returns, and delete this
 # directory and .github/workflows/build-eurooffice-nextcloud.yml.
