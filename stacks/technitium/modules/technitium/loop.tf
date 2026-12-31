@@ -88,6 +88,10 @@ locals {
     export PGPASSWORD="$DB_PASSWORD"
     export CLOUDFLARE_TOKEN="$(s internal-view-cloudflare/token)"
     export INTERNAL_VIEW_TSIG="$(s internal-view-tsig/secret)"
+    # This pod's IPv4 address, where internal-view-sync sends its AXFR and
+    # updates. Through the technitium-primary ClusterIP they would hairpin
+    # back to this pod SNATed to the node's address, outside the update ACL.
+    export TECHNITIUM_PRIMARY_IP="$(awk -v h="$(hostname)" '$2 == h && $1 ~ /^[0-9.]+$/ { print $1; exit }' /etc/hosts)"
 
     # One run of a job at a time, whichever task starts it.
     job() {
