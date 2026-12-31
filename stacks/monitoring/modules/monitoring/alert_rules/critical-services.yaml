@@ -1,13 +1,39 @@
 groups:
   - name: Critical Services
     rules:
+      # PostgreSQLDown means the active CNPG cluster (pg-cluster-v18, 2
+      # instances) has NO ready instance: Postgres is down for every app.
+      # One instance not ready is PostgreSQLInstanceNotReady below. Until
+      # 2026-12-31 this rule was per pod at critical/5m, and it paged on
+      # routine single-instance restarts of the HA pair: over the 30 days to
+      # 2026-12-31 an instance was unready 14 times (11 for <=4 min; 10 min on
+      # 12-26 and 12-28 when the primary failed over to -2 and -1 rejoined; 6
+      # min on 12-31 when kured drained k8s-node5 and the replica waited ~2
+      # min for its volume to detach on node4), firing 3 times, while
+      # min_over_time of the ready-instance count over those 30 days was 1.
+      # Pinned to pg-cluster-v18 like postgres-wal-archive.yaml; change it
+      # with var.pg_active_cluster. `or on() vector(0)` fires when the pods
+      # are gone entirely.
       - alert: PostgreSQLDown
-        expr: kube_pod_status_ready{namespace="dbaas", pod=~"pg-cluster-.*", condition="true"} != 1
+        expr: (sum(kube_pod_status_ready{namespace="dbaas", pod=~"pg-cluster-v18-[0-9]+", condition="true"}) or on() vector(0)) < 1
         for: 5m
         labels:
           severity: critical
         annotations:
-          summary: "PostgreSQL pod {{ $labels.pod }} is not ready"
+          summary: "PostgreSQL cluster pg-cluster-v18 has no ready instance"
+      # One CNPG instance not ready for 15m: the cluster still serves (the
+      # other instance is primary, or CNPG fails over to it), but HA is gone.
+      # 15m clears the longest routine restart measured above (10 min:
+      # failover plus the old primary rejoining as replica). A primary that
+      # stays down without a failover also lands here, and CNPGOperatorDown
+      # covers the operator that would fail it over.
+      - alert: PostgreSQLInstanceNotReady
+        expr: kube_pod_status_ready{namespace="dbaas", pod=~"pg-cluster-.*", condition="true"} != 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL pod {{ $labels.pod }} not ready for 15m; the cluster has lost its redundancy"
       - alert: RedisDown
         expr: (kube_statefulset_status_replicas_ready{namespace="redis", statefulset="redis-v2"} or on() vector(0)) < 1
         for: 5m
