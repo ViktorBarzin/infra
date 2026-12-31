@@ -42,7 +42,7 @@
     pve_devvm_tf_vmids: "{{ range(9100, 9110) | list }}"
     # The workers with runtime = "crio" in stacks/k8s-flatcar-workers: each
     # gets the shared image store (tasks under "shared image store").
-    image_store_vmids: [205]
+    image_store_vmids: [202, 203, 204, 205]
     # Outgoing mail relay (tasks under "outgoing mail"). Lazy: Vault is read
     # only when a task uses the password.
     pve_mail_relay_password: "{{ (lookup('pipe', 'vault kv get -field=mailserver_accounts secret/platform') | from_json)['info@viktorbarzin.me'] }}"

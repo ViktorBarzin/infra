@@ -46,7 +46,7 @@ A layer stays bound until the next boot. If containerd collects an image whose l
 
 ## CRI-O and the shared image store
 
-A worker with `runtime = "crio"` in `local.workers` runs CRI-O instead of containerd and reads images from one store on the Proxmox host that all CRI-O workers share, instead of pulling its own copy. k8s-node5 is the first, a test started 2026-12-31; node2 to node4 stay on containerd.
+A worker with `runtime = "crio"` in `local.workers` runs CRI-O instead of containerd and reads images from one store on the Proxmox host that all CRI-O workers share, instead of pulling its own copy. Every worker, k8s-node2 to k8s-node5, runs it since 2026-12-31 (node5 first as a test). `runtime = "containerd"` stays available as the way back; the containerd sections above (database on the HDD, boot-critical layers on the SSD) apply only to such a worker.
 
 ```
   registry caches (10.0.20.10)

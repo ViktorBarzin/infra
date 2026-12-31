@@ -181,7 +181,7 @@ locals {
       cores      = 8
       memory_mb  = 32768
       roles      = ["gateway", "ci", "image"]
-      runtime    = "containerd"
+      runtime    = "crio"
       generation = 2
     }
     "k8s-node3" = {
@@ -192,7 +192,7 @@ locals {
       cores      = 8
       memory_mb  = 32768
       roles      = ["gateway"]
-      runtime    = "containerd"
+      runtime    = "crio"
       generation = 2
     }
     "k8s-node4" = {
@@ -203,7 +203,7 @@ locals {
       cores      = 8
       memory_mb  = 32768
       roles      = ["gateway", "ci", "image"]
-      runtime    = "containerd"
+      runtime    = "crio"
       generation = 3
     }
     "k8s-node5" = {
