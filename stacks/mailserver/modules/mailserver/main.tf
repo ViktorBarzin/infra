@@ -689,7 +689,7 @@ resource "kubernetes_deployment" "mailserver" {
         }
         container {
           name              = "docker-mailserver"
-          image             = "mailserver/docker-mailserver:18.1.2"
+          image             = "mailserver/docker-mailserver:18.1.3"
           image_pull_policy = "IfNotPresent"
           # NET_ADMIN lets DMS install the nftables rules that restrict its
           # Postfix PROXY protocol ports to PROXY_PROTOCOL_TRUSTED_NETWORKS. DMS
