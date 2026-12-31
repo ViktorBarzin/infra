@@ -1142,15 +1142,25 @@
     # The key and the one-line source file the k8s-version-upgrade chain writes
     # (stacks/k8s-version-upgrade/scripts/upgrade-step.sh), so a minor upgrade
     # rewrites this file the same way it rewrites the VM nodes'.
+    # Fetched on every run, not once: the project extends the key's expiry
+    # in place, and a copy kept from install day stops apt reading the repo
+    # (EXPKEYSIG 234654DA9A296436 on dell-worker, 2026-12-31).
     - name: The Kubernetes apt signing key
       ansible.builtin.shell:
-        cmd: >-
-          set -o pipefail &&
-          curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_version.split('.')[:2] | join('.') }}/deb/Release.key
-          | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-        creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+        cmd: |
+          set -o pipefail
+          new=$(mktemp)
+          trap 'rm -f "$new"' EXIT
+          curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_version.split('.')[:2] | join('.') }}/deb/Release.key \
+            | gpg --dearmor --batch --yes -o "$new"
+          if cmp -s "$new" /etc/apt/keyrings/kubernetes-apt-keyring.gpg; then exit 0; fi
+          {% if not ansible_check_mode %}install -m 0644 "$new" /etc/apt/keyrings/kubernetes-apt-keyring.gpg{% endif %}
+
+          echo changed
         executable: /bin/bash
+      check_mode: false
       register: k8s_key
+      changed_when: "'changed' in k8s_key.stdout"
       tags: kubernetes
 
     - name: The Kubernetes apt source, at the cluster's minor version
@@ -1165,16 +1175,26 @@
       register: k8s_source
       tags: kubernetes
 
-    - name: Refresh apt when a source changed
+    # An Opportunistic worker can be off for weeks while the cluster takes a
+    # patch release; its cache then lacks the version the next task picks.
+    # Refreshing the cache changes no package, so it runs in check mode too.
+    - name: Refresh apt when a source changed or the cache is over an hour old
       ansible.builtin.apt:
         update_cache: true
-      when: docker_key.changed or docker_source.changed or k8s_key.changed or k8s_source.changed
+        cache_valid_time: >-
+          {{ 0 if (docker_key.changed or docker_source.changed or k8s_key.changed or k8s_source.changed)
+             else 3600 }}
+      check_mode: false
+      changed_when: false
+      when: not (ansible_check_mode and k8s_key.changed)
       tags: kubernetes
 
+    # In check mode a new source or key is not written yet, so apt cannot
+    # read the repo it names.
     - name: Which apt sources were just added
       ansible.builtin.set_fact:
         apt_sources_pending: >-
-          {{ ansible_check_mode and (docker_source.changed or k8s_source.changed) }}
+          {{ ansible_check_mode and (docker_source.changed or k8s_source.changed or k8s_key.changed) }}
       tags: kubernetes
 
     # ---- the exact package versions ----------------------------------------
