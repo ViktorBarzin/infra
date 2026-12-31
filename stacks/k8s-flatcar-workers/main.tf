@@ -649,6 +649,11 @@ locals {
             }
           },
           {
+            # selinux = false as containerd: CRI-O turns SELinux on whenever
+            # the host has it, and Flatcar's is permissive, so it enforced
+            # nothing but walked every file of an image's rootfs reading its
+            # label at each container create: 5 s for langfuse-worker, 23 s
+            # in a burst of ten (k8s-node5, 2026-12-31).
             path = "/etc/crio/crio.conf.d/20-cluster.conf"
             mode = 420
             contents = { inline = <<-EOT
@@ -657,6 +662,7 @@ locals {
               pinned_images = ["registry.k8s.io/pause:3.10.1"]
 
               [crio.runtime]
+              selinux = false
               default_capabilities = ${jsonencode(local.crio_capabilities)}
               default_sysctls = ${jsonencode(local.crio_sysctls)}
             EOT
