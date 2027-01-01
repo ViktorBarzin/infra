@@ -258,6 +258,10 @@
           - gpg
           - ca-certificates
           - systemd-coredump
+          # The CNI portmap plugin runs on the host and execs iptables for a
+          # pod's hostPort; without it the pod never gets a sandbox. The
+          # Maintenance window's Twins publish host ports on this node.
+          - iptables
         state: present
         update_cache: true
         cache_valid_time: 3600
