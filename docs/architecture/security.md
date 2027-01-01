@@ -176,7 +176,8 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   traefik pods plus forgejo, while `http-crawl-non_statics` fired **60 times**
   and every decision was discarded. A soft-fail that fails to nothing is worse
   than no rule, because the scenario metrics look like coverage. All four now
-  fall through to `default_ip_remediation` and ban for 4h. They are genuinely
+  fall through to `default_ip_remediation` and ban for 4h (48h for a returning
+  address). They are genuinely
   false-positive-prone, which is why the divert existed — the mitigation is the
   trusted-ips whitelist, which pins the origin. London's egress is not listed
   since 2026-10-02: `137.220.71.46` became a carrier-grade NAT address shared
@@ -289,6 +290,19 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   episodes, because these crawlers rotate addresses instead of coming back. If
   escalation is ever revisited it needs an episode count and a hard cap, and
   the flat per-scenario duration above should be tried first.
+- **A returning address gets 48h instead of 4h (2027-01-01).** Unbounded
+  escalation stays rejected for the reasons above; `default_ip_remediation`
+  has one step instead. Its `duration_expr` gives 48h when
+  `GetDecisionsSinceCount(value, "168h")` is larger than the same count over
+  `"4h"`, that is, when the address had a decision before the current episode
+  and within 7 days, and 4h otherwise. The test is yes/no, so a burst of rows
+  cannot grow the ban. In the 7 days to 2027-01-01, 22 of 238 banned addresses
+  returned after their ban lapsed (53 return visits, 47 of them within 48h),
+  most of them mail senders on a blocklist and web scanners. The look-back
+  stops at 7 days because `db_config.flush` deletes older alerts and their
+  decisions. Known cost: an address banned by mistake twice in a week, such as
+  the home WAN or a Site's shared address, stays banned for 48h until lifted
+  with `homelab crowdsec unban`.
 - **`viktor/immich-asset-paths-whitelist` was inert until 2026-09-09.** It read
   `evt.Parsed.target_fqdn`, which no traefik parser path creates, so Immich had
   no false-positive exemption at all. Now scoped by

@@ -483,12 +483,31 @@ config:
     # response, and a message per probing scanner was noise in #alerts. Only
     # c2_destination_block above still notifies, because it means one of OUR
     # hosts reached a botnet C2. Review bans with cscli alerts/decisions list.
+    #
+    # A first ban is 4h. An address that already had a decision more than 4h
+    # ago, within the last 7 days, is a returning attacker and gets 48h
+    # (Viktor, 2027-01-01). Measured over the 7 days to 2027-01-01: 22 of 238
+    # banned addresses came back after their ban lapsed, in 53 return visits;
+    # 38 of those came within 24h and 47 within 48h.
+    #
+    # The test is yes/no, not a count. GetDecisionsSinceCount counts raw
+    # decision rows, and this LAPI writes a new row on every overflow, even
+    # while a ban is active (20 rows in nine minutes from one burst), so a
+    # count-based formula turns one burst into a huge ban; see the
+    # persistent_crawl_remediation comment above. Rows from the last 4h belong
+    # to the current episode, so the address returned only if the 7-day count
+    # is larger than the 4h count. An address that keeps attacking for more
+    # than 4h through its ban also counts as returning. 7 days is as far back as
+    # the helper can see: db_config.flush deletes alerts, and their decisions,
+    # after 7d. The value is matched across origins, so an address already on
+    # the community list for over 4h gets 48h on its first local detection.
     name: default_ip_remediation
     filters:
       - Alert.Remediation == true && Alert.GetScope() == "Ip"
     decisions:
       - type: ban
         duration: 4h
+    duration_expr: 'GetDecisionsSinceCount(Alert.GetValue(), "168h") > GetDecisionsSinceCount(Alert.GetValue(), "4h") ? "48h" : "4h"'
     on_success: break
     ---
     name: default_range_remediation
