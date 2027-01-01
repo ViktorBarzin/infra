@@ -560,6 +560,66 @@ class Backstop(Harness):
         self.assertEqual(self.make().backstop_once(), 0)
 
 
+
+class RedMaster(Harness):
+    """A master build that has failed for a day stops that app's deploys with
+    no one looking: five apps sat red for days after the @viktorbarzin/auth v2
+    update (2026-12-29). The backstop pass exports when the current streak of
+    failed master runs began, and AppBuildRedOnMaster fires after a day."""
+
+    def setUp(self):
+        super().setUp()
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/jobs\n")
+        self.fj.tips[("viktor/jobs", "master")] = (C, "Change")
+
+    def runs(self, *runs):
+        self.gh.runs = [{"head_sha": sha, "head_branch": "master", "status": "completed", "conclusion": c,
+                         "created_at": at} for sha, c, at in runs]
+
+    def gauge(self, svc):
+        for line in svc.metrics.render().splitlines():
+            if line.startswith("ci_route_default_branch_failing_since_seconds{"):
+                return line
+        return None
+
+    def test_a_failing_streak_reports_when_it_began(self):
+        self.runs((C, "failure", "2026-12-31T10:00:00Z"), (B, "failure", "2026-12-30T09:00:00Z"),
+                  (A, "success", "2026-12-29T08:00:00Z"))
+        svc = self.make()
+        svc.backstop_once()
+        self.assertEqual(self.gauge(svc), 'ci_route_default_branch_failing_since_seconds'
+                         '{github="ViktorBarzin/jobs",repo="viktor/jobs",workflow="build.yml"} 1798621200')
+
+    def test_a_green_newest_run_reports_zero(self):
+        self.runs((C, "success", "2026-12-31T10:00:00Z"), (B, "failure", "2026-12-30T09:00:00Z"))
+        svc = self.make()
+        svc.backstop_once()
+        self.assertTrue(self.gauge(svc).endswith(" 0"), self.gauge(svc))
+
+    def test_cancelled_and_running_runs_do_not_end_or_start_a_streak(self):
+        self.gh.runs = [{"head_sha": C, "head_branch": "master", "status": "in_progress", "conclusion": None,
+                         "created_at": "2026-12-31T12:00:00Z"}]
+        self.gh.runs += [{"head_sha": C, "head_branch": "master", "status": "completed", "conclusion": "cancelled",
+                          "created_at": "2026-12-31T11:00:00Z"},
+                         {"head_sha": B, "head_branch": "master", "status": "completed", "conclusion": "failure",
+                          "created_at": "2026-12-30T09:00:00Z"}]
+        svc = self.make()
+        svc.backstop_once()
+        self.assertTrue(self.gauge(svc).endswith(" 1798621200"), self.gauge(svc))
+
+    def test_a_repo_taken_off_the_list_stops_reporting(self):
+        self.runs((C, "failure", "2026-12-31T10:00:00Z"))
+        svc = self.make()
+        svc.backstop_once()
+        self.assertIsNotNone(self.gauge(svc))
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/tv\n")
+        os.utime(self.tmp.name, (self.now[0] + 100, self.now[0] + 100))
+        svc.backstop_once()
+        self.assertNotIn("viktor/jobs", self.gauge(svc) or "")
+
+
 def sign(body):
     return hmac.new(b"s3cret", body, hashlib.sha256).hexdigest()
 

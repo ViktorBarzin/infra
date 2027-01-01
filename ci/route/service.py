@@ -81,6 +81,8 @@ HOMELAB_LIST_GRACE = 600
 RUNNER_STARTS_PER_JOB = 3
 # Woodpecker pipeline states that will still take a job.
 RUNNER_ACTIVE = {"created", "pending", "running"}
+# Run conclusions that leave a branch red.
+FAILED = {"failure", "timed_out", "startup_failure"}
 
 
 def log(what, /, **fields):
@@ -199,6 +201,15 @@ class Metrics:
         with self.lock:
             self.gauges[(name, tuple(sorted(labels.items())))] = value
 
+    def replace(self, name, series):
+        """Set every series of gauge `name` to `series` ({labels dict as sorted tuple: value}),
+        dropping the ones not in it."""
+        with self.lock:
+            for key in [k for k in self.gauges if k[0] == name]:
+                del self.gauges[key]
+            for labels, value in series.items():
+                self.gauges[(name, labels)] = value
+
     def render(self):
         out = []
         with self.lock:
@@ -259,6 +270,7 @@ class Service:
         self.homelab = {}  # GitHub repo, lower case -> (name, watched at least until this clock time)
         self.runner_starts = collections.Counter()  # GitHub job id -> pipelines the sweep started for it
         self.metrics = Metrics()
+        self.failing_since = {}  # labels -> start of the red streak, filled by each backstop pass
         self.lock = threading.RLock()
         self.active = {}  # key -> Route still pending or running
         self.routes = collections.OrderedDict()  # id -> Route, newest last
@@ -702,12 +714,15 @@ class Service:
     def backstop_once(self):
         """Route every listed repo's branch tip that should have built and did not."""
         missed = 0
+        self.failing_since = {}
         for repo in sorted(self.listed()):
             try:
                 missed += self._backstop_repo(repo)
             except Exception as e:  # noqa: BLE001 - one repo must not stop the pass
                 self.metrics.inc("ci_route_backstop_errors_total", repo=repo)
                 log("backstop-error", repo=repo, error=f"{type(e).__name__}: {e}")
+        # Only listed repos keep a series, so a repo taken off the list stops alerting.
+        self.metrics.replace("ci_route_default_branch_failing_since_seconds", self.failing_since)
         self.metrics.set("ci_route_backstop_last_run_timestamp_seconds", int(self.clock()))
         for owner, gh in list(self.githubs.items()):
             if getattr(gh, "expires_at", None):
@@ -735,6 +750,9 @@ class Service:
             return 0
         branches = {default} | {b for r in rule_list for b in (r.branches or ()) if not any(c in b for c in "*?[{")}
         gh = self.github_for(github)
+        for rule in rule_list:
+            if rules.ref_matches(rule, "branch", default, default):
+                self._record_failing_since(repo, github, gh, rule.workflow, default)
         missed = 0
         for branch in sorted(branches):
             tip = tip0 if branch == default else self.forgejo.branch(repo, branch)
@@ -757,6 +775,31 @@ class Service:
                 if self._backstop_missed(repo, github, gh, rule, branch, tip):
                     missed += 1
         return missed
+
+    def _branch_runs(self, gh, github, workflow, branch):
+        """The last 10 runs of a workflow on a branch, or None when GitHub has no such workflow."""
+        try:
+            return (gh.get(f"/repos/{github}/actions/workflows/{workflow}/runs?branch={urllib.parse.quote(branch)}&per_page=10") or {}).get("workflow_runs")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            return None
+
+    def _record_failing_since(self, repo, github, gh, workflow, branch):
+        """When the current streak of failed runs on the default branch began, 0 when the
+        newest finished run passed. A red master build stops that app's deploys, and the
+        first-failure Slack post is easy to miss (AppBuildRedOnMaster)."""
+        since = 0
+        runs = self._branch_runs(gh, github, workflow, branch) or []
+        for run in sorted(runs, key=lambda r: r.get("created_at", ""), reverse=True):
+            if run.get("status") != "completed" or run.get("conclusion") not in FAILED | {"success"}:
+                continue  # running, cancelled or skipped: says nothing about master
+            if run["conclusion"] == "success":
+                break
+            since = int(datetime.datetime.strptime(run["created_at"], "%Y-%m-%dT%H:%M:%SZ")
+                        .replace(tzinfo=datetime.timezone.utc).timestamp())
+        labels = tuple(sorted({"repo": repo, "github": github, "workflow": workflow}.items()))
+        self.failing_since[labels] = since
 
     def _seen(self, repo, branch, sha, workflow):
         """True when this service already decided this branch tip for this
@@ -783,12 +826,7 @@ class Service:
                 return False
         if self._seen(repo, branch, tip["sha"], rule.workflow):
             return False
-        try:
-            runs = (gh.get(f"/repos/{github}/actions/workflows/{rule.workflow}/runs?branch={urllib.parse.quote(branch)}&per_page=10") or {}).get("workflow_runs")
-        except urllib.error.HTTPError as e:
-            if e.code != 404:
-                raise
-            runs = None
+        runs = self._branch_runs(gh, github, rule.workflow, branch)
         if runs is None:
             log("backstop-no-workflow", repo=repo, github=github, workflow=rule.workflow)
             return False

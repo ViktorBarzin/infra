@@ -55,7 +55,7 @@ curl -s -X POST https://ci-route.viktorbarzin.me/route \
 
 ## Remove a repo
 
-When an app retires, delete its line from `repos.txt` in the same change. A listed repo keeps building on every push, and its Woodpecker deploy fails on the missing namespace.
+When an app retires, delete its line from `repos.txt` in the same change, and its line in `stacks/renovate/files/config-apps.js` or `not-renovated.txt` (`scripts/check-renovate-coverage.sh` fails on a `not-renovated.txt` line for a repo that no longer builds). A listed repo keeps building on every push, and its Woodpecker deploy fails on the missing namespace.
 
 ## Alerts
 
@@ -66,6 +66,7 @@ When an app retires, delete its line from `repos.txt` in the same change. A list
 | `CIRouteMissedBuild` | the backstop found a tip with no run and started it | no `push` log line for the commit: Forgejo did not deliver the hook |
 | `CIRouteMirrorBehind` | GitHub lacks the Forgejo tip | the push mirror's `last_error`; `POST /api/v1/repos/<repo>/push_mirrors-sync` |
 | `CIRouteBackstopStale` | no backstop pass in an hour | logs `|= "backstop"`; an API or token failure |
+| `AppBuildRedOnMaster` | a listed repo's master build has failed for over a day, so the app deploys nothing (gauge `ci_route_default_branch_failing_since_seconds`, set by each backstop pass) | `gh run view <id> -R <github repo> --log-failed`; fix it in the app repo, often a Renovate update it needs to follow |
 | `CIRouteGitHubTokenExpiring` | a GitHub token expires in under 14 days | make a new one (Tokens, below) |
 
 ## Tokens
