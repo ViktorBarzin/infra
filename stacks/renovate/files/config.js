@@ -17,6 +17,8 @@ const hostRules = [
   // refuse", seen in the 2026-10-10 dry run) and the default becomes `block`
   // in a future major, which would stop Renovate cold.
   { matchHost: 'forgejo.viktorbarzin.me', allowInternal: true },
+  // The endpoint below is Forgejo's in-cluster Service, also a private address.
+  { matchHost: 'forgejo.forgejo.svc.cluster.local', allowInternal: true },
   // Docker Hub (index.docker.io, auth.docker.io): one image used in several
   // stacks is looked up once per stack, in parallel, and each lookup asks
   // auth.docker.io for a token. On 2026-10-11 those bursts got 429 "too many
@@ -42,7 +44,14 @@ if (dockerhubUser && dockerhubToken) {
 module.exports = {
   platform: 'forgejo',
   // Renovate strips a trailing /api/v1 and re-adds it; either form works.
-  endpoint: 'https://forgejo.viktorbarzin.me/api/v1/',
+  endpoint: 'http://forgejo.forgejo.svc.cluster.local/api/v1/',
+  // API calls and git go to Forgejo's in-cluster Service, not through Traefik
+  // (cuts needless public-path requests). gitUrl 'endpoint' builds the clone
+  // URL from the endpoint; 'default' would take clone_url from the API, which
+  // Forgejo builds from its public ROOT_URL. Links Renovate writes into pull
+  // requests and the dashboard are relative or point at the dependency's own
+  // source, so no Service address reaches a person.
+  gitUrl: 'endpoint',
   // token: from RENOVATE_TOKEN
   repositories: ['viktor/infra'],
   autodiscover: false,
