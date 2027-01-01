@@ -175,8 +175,7 @@ resource "kubernetes_deployment" "crowdsec_agent" {
         annotations = {
           "checksum/acquisition"      = sha256(local.agent_acquisition)
           "checksum/simulation"       = sha256(local.agent_simulation)
-          "checksum/whitelist"        = sha256(local.crowdsec_whitelist_yaml)
-          "checksum/home-log-only"    = sha256(join("", [local.crowdsec_home_log_only_s00_yaml, local.crowdsec_home_log_only_s01_yaml]))
+          "checksum/whitelist"        = local.crowdsec_whitelists_checksum
           "checksum/custom-scenarios" = sha256(jsonencode(local.crowdsec_custom_scenarios))
         }
       }
@@ -282,18 +281,17 @@ resource "kubernetes_deployment" "crowdsec_agent" {
             sub_path   = "whitelist.yaml"
             read_only  = true
           }
-          # The crawl and rate-limit scenarios log only for the home address;
-          # the others may ban it (main.tf, crowdsec_home_log_only_*).
+          # The home address is never banned (main.tf, crowdsec_home_never_ban_*).
           volume_mount {
             name       = "whitelist"
-            mount_path = "/etc/crowdsec/postoverflows/s00-enrich/home-log-only-s00.yaml"
-            sub_path   = "home-log-only-s00.yaml"
+            mount_path = "/etc/crowdsec/postoverflows/s00-enrich/home-never-ban-s00.yaml"
+            sub_path   = "home-never-ban-s00.yaml"
             read_only  = true
           }
           volume_mount {
             name       = "whitelist"
-            mount_path = "/etc/crowdsec/postoverflows/s01-whitelist/home-log-only.yaml"
-            sub_path   = "home-log-only.yaml"
+            mount_path = "/etc/crowdsec/postoverflows/s01-whitelist/home-never-ban.yaml"
+            sub_path   = "home-never-ban.yaml"
             read_only  = true
           }
           resources {

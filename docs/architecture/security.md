@@ -301,8 +301,9 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   most of them mail senders on a blocklist and web scanners. The look-back
   stops at 7 days because `db_config.flush` deletes older alerts and their
   decisions. Known cost: an address banned by mistake twice in a week, such as
-  the home WAN or a Site's shared address, stays banned for 48h until lifted
-  with `homelab crowdsec unban`.
+  a Site's shared address, stays banned for 48h until lifted with
+  `homelab crowdsec unban`. The home WAN is never banned (2027-01-01,
+  `docs/runbooks/cloud.md`, "CrowdSec and the home address").
 - **`viktor/immich-asset-paths-whitelist` was inert until 2026-09-09.** It read
   `evt.Parsed.target_fqdn`, which no traefik parser path creates, so Immich had
   no false-positive exemption at all. Now scoped by

@@ -108,7 +108,7 @@ resource "kubernetes_deployment" "crowdsec_journals" {
         }
         annotations = {
           "checksum/config"    = sha256(local.journals_acquisition)
-          "checksum/whitelist" = sha256(local.crowdsec_whitelist_yaml)
+          "checksum/whitelist" = local.crowdsec_whitelists_checksum
         }
       }
       spec {
@@ -177,6 +177,19 @@ resource "kubernetes_deployment" "crowdsec_journals" {
             name       = "whitelist"
             mount_path = "/etc/crowdsec/parsers/s02-enrich/whitelist.yaml"
             sub_path   = "whitelist.yaml"
+            read_only  = true
+          }
+          # The home address is never banned (main.tf, crowdsec_home_never_ban_*).
+          volume_mount {
+            name       = "whitelist"
+            mount_path = "/etc/crowdsec/postoverflows/s00-enrich/home-never-ban-s00.yaml"
+            sub_path   = "home-never-ban-s00.yaml"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "whitelist"
+            mount_path = "/etc/crowdsec/postoverflows/s01-whitelist/home-never-ban.yaml"
+            sub_path   = "home-never-ban.yaml"
             read_only  = true
           }
           resources {

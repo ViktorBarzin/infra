@@ -383,9 +383,9 @@ denies the same ports. Project pods leave through the home WAN, SNATed to
 egress over IPv4 only. The console gets that address as
 `CLOUD_OUTBOUND_IPV4` (`deploy_rules.tf`) and shows it in `/help/apps`, the
 Connect dialog and `cloud help apps`. A new WAN address reaches Cloud with
-the next apply of `stacks/cloud`. Since 2026-11-19 CrowdSec may ban the
-home address for probing and attack scenarios; the crawl and rate-limit
-scenarios log only for it (`docs/agents/security.md`, "Open risk").
+the next apply of `stacks/cloud`. Since 2027-01-01 CrowdSec never bans the
+home address, so it never bans a Project App either; detection still runs
+and logs (`docs/runbooks/cloud.md`, "CrowdSec and the home address").
 
 ## A request to a Project App, and what admission allows
 
