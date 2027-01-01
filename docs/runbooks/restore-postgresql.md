@@ -171,7 +171,7 @@ kubectl -n garage exec deploy/garage -- /garage bucket info pg-cluster-v18-wal
 
 ## Restore test
 
-CronJob `dbaas/pg-restore-test`, Thursday 10:00 UTC. Its init container
+CronJob `dbaas/pg-restore-test`, Thursday 04:00 UTC. Its init container
 `marker` inserts a row in `verify_probe.wal_restore_marker` on the live
 primary, runs `pg_switch_wal()` and waits up to 10 minutes until
 `pg_stat_archiver` shows that segment archived; if not, the run fails. The
@@ -191,13 +191,15 @@ the marker step's is `-c marker`).
 The log names the target and the marker it found. A leftover Cluster or
 Deployment in `pg-restore-test` is deleted by the next run. Run it with a
 chosen target by setting `TARGET_TIME` on a copy of the Job. The throwaway
-Cluster's volume is on `proxmox-lvm-encrypted-sas-scratch-slow` (reclaim
+Cluster's volume (120Gi) is on `proxmox-lvm-encrypted-sas-scratch` (reclaim
 `Delete`), so its LV leaves the SAS pool with the Cluster; on a Retain class it
-stays behind as a Released PV. The class caps the volume at 150 IOPS each way and 20 MB/s, so the
-restore cannot starve the live primary on the same disks (sdd); an attempt takes
-up to about 2 hours instead of 25 minutes, and the script waits up to 5 hours
-(`READY_TIMEOUT`, Job deadline 6 hours). The first cap, 300 IOPS / 40 MB/s,
-still kept sdd about 90% busy alongside the primary's cache-miss reads.
+stays behind as a Released PV. The class is uncapped: the restore takes about
+45 minutes and keeps sdd about 99% busy, so the live primary on the same disks
+is slow while it runs, which is why it runs at night. A capped volume (300 IOPS
+/ 40 MB/s and 150 / 20 were tried) makes a new backend start take longer than
+the 5 s connect timeout CNPG 1.30's full-recovery Job uses to poll
+`pg_is_in_recovery()`, so the attempt fails as "instance in recovery". The
+script waits up to 3 hours (`READY_TIMEOUT`, Job deadline 4 hours).
 The throwaway Cluster runs with `fsync = off`: on the capped volume an fsync
 can wait close to a minute, and CNPG's full-recovery Job gives up on a 5 s
 connect timeout while it polls `pg_is_in_recovery()`, then retries by
