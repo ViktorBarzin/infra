@@ -45,6 +45,11 @@ Stack: `stacks/claude-breakglass/`. ADR: `claude-agent-service/docs/adr/0001-*`.
   both fields and Vaultwarden. The ExternalSecret `traefik/auth-proxy-htpasswd`
   copies the bcrypt line within its 1h refresh (annotate it `force-sync` to
   copy it at once), and Reloader then rolls the auth-proxy.
+- **Outage and CrowdSec:** a fallback 401 to a request without a password
+  is not scored, so tabs left open through an outage ban nobody. Five wrong
+  Emergency Access passwords from one address inside about a minute ban it
+  (`viktor/auth-fallback-bf`, 4h, 48h for a returning address); lift with
+  `homelab crowdsec unban`.
 
 ## The PVE forced-command (the reset path)
 
