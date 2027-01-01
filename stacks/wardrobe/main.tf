@@ -27,8 +27,8 @@ locals {
 
   # Renovate bumps both; a package rule in renovate.json5 keeps them in one
   # commit, so the frontend and backend stay on the same release.
-  backend_image  = "ghcr.io/anyesh/wardrowbe:1.16.0-backend@sha256:8ff89cd9a30f3a027341adb1b14eb375d59b28c4abc5ea7b0c7b82316500e53b"
-  frontend_image = "ghcr.io/anyesh/wardrowbe:1.16.0-frontend@sha256:c6e6526ce3f20f53b89d6310ebfa1b4bd5a2b26ca8b0e2aff1b0381f7a732869"
+  backend_image  = "ghcr.io/anyesh/wardrowbe:1.17.0-backend@sha256:f5e7e346a94dba095e0a72c9ab0c7e66015314eac4fbe202718a95248da350d7"
+  frontend_image = "ghcr.io/anyesh/wardrowbe:1.17.0-frontend@sha256:1cc41e8d999fe7cdba54221c237b0464da5511f41b4ad4d57c4bb2c18b559cd8"
 
   oidc_issuer_url       = "https://authentik.viktorbarzin.me/application/o/wardrobe/"
   oidc_client_id        = "wardrobe"
