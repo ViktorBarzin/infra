@@ -1,116 +1,389 @@
-#!/bin/bash
-# Copy images into the shared image store on the Proxmox host, which CRI-O
-# workers read instead of pulling (playbooks/pve-host.yml, tag image-store;
-# docs/runbooks/flatcar-workers.md, "CRI-O and the shared image store").
-#
-#   scripts/image-store-fill             every image a pod on a Flatcar worker uses
-#   scripts/image-store-fill IMAGE...    these images
-#
-# One image at a time, through the pull-through caches, its writes capped at
-# 30 MB/s: sdc runs mq-deadline, which ignores ionice's idle class.
-# Images already in the store are skipped. Private ghcr.io images are read with
-# the read-only token at Vault secret/viktor, ghcr_pull_token (vault login
-# first): it goes to the host over ssh stdin into a root-only file in /run,
-# which the run removes at exit. An image that still fails is listed at the end.
-#
-# Without arguments it then gives the host the images whose layers get SSD
-# copies (scripts/image-store-ssd): the node agents (DaemonSets) and the pods
-# in restart-group 1-critical namespaces, the ones a cold start waits for.
-# Left out, to keep SSD writes low: our own builds and :latest tags, which
-# change with every commit. The host enforces an SSD write budget on top.
-set -euo pipefail
-host=root@192.168.1.127
-ssd_exclude='^ghcr\.io/viktorbarzin/|:latest$'
+#!/usr/bin/env python3
+"""The only writer of the shared image store, run on the Proxmox host.
 
-# Pod specs name images the short way ("nginx:1", "bitnami/redis"); the store
-# keeps full names, as CRI-O resolves them. A reference with a digest is
-# copied by digest. Order is kept; repeats are dropped.
-normalize() {
-  python3 -c '
+CRI-O workers read the store (/srv/image-store) as an additional, read-only
+image store over 9p (playbooks/pve-host.yml, tag image-store;
+docs/runbooks/flatcar-workers.md, "CRI-O and the shared image store"). An
+image missing from it is downloaded by each worker into its own disk.
+
+  image-store-fill follow          the service (image-store-fill.service)
+  image-store-fill sync            copy every image a pod on a worker uses now
+  image-store-fill copy IMAGE...   copy these images
+
+`follow` watches the kubelets' events. "Successfully pulled" means a worker
+did not find the image and downloaded it; the service then copies that image
+into the store, so the next worker and the next cold start find it. It waits
+until no worker has been downloading that image for QUIET seconds: one
+worker's CRI-O broke when it downloaded an image while the store received the
+same one (container-libs#1496, alert CrioSharedStoreLayerDelete). Nothing is
+copied while a cold start runs (ConfigMap cold-start-state), when the HDD is
+busiest. Once a day it also runs `sync`, which catches what the events missed
+and gives the host the images whose layers get SSD copies
+(/usr/local/sbin/image-store-ssd): the node agents (DaemonSets) and the pods
+in restart-group 1-critical namespaces. Left out of the SSD, to keep its
+writes low: our own builds and :latest tags, which change with every commit.
+
+Copies go one at a time through the pull-through caches, writes capped at
+30 MB/s: the HDD runs mq-deadline, which ignores ionice's idle class. Private
+ghcr.io images are read with the read-only token in AUTH. The cluster login
+(KUBE) may only read pods, nodes, namespaces, events and cold-start-state
+(stacks/rbac, image-store-fill-sa.tf).
+"""
+import json
+import os
+import queue
+import re
+import ssl
+import subprocess
 import sys
-for line in sys.stdin.read().split():
-    name, _, digest = line.partition("@")
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+STORE_IMAGES = "/srv/image-store/overlay-images/images.json"
+STORAGE_CONF = "/etc/image-store/storage.conf"
+REGISTRIES_CONF = "/etc/image-store/registries.conf"
+AUTH = "/etc/image-store/auth.json"
+KUBE = "/etc/image-store/kube.json"
+LAST_SYNC = "/var/lib/image-store-fill/last-sync"
+PROM = "/var/lib/node_exporter/textfile/image_store_fill.prom"
+PAUSE = "registry.k8s.io/pause:3.10.1"
+SSD_EXCLUDE = re.compile(r"^ghcr\.io/viktorbarzin/|:latest$")
+QUIET = 120          # s with no download of an image before it is copied
+STALE = 1800         # s after which a download that never reported back stops counting
+SYNC_EVERY = 86400   # s between full syncs
+TICK = 10            # s
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def normalize(ref):
+    """The store's full name for a pod spec's image ("nginx:1" ->
+    docker.io/library/nginx:1). A reference with a digest is copied by digest."""
+    name, _, digest = ref.partition("@")
     first = name.split("/")[0]
     if "/" not in name or not ("." in first or ":" in first or first == "localhost"):
         name = "docker.io/" + ("library/" + name if "/" not in name else name)
     elif name.count("/") == 1 and first == "docker.io":
         name = "docker.io/library/" + name.split("/", 1)[1]
+    last = name.rsplit("/", 1)[-1]
     if digest:
-        last = name.rsplit("/", 1)
-        if ":" in last[-1]:
-            name = name[: name.rindex(":")]
-        print(name + "@" + digest)
-    else:
-        print(name if ":" in name.rsplit("/", 1)[-1] else name + ":latest")
-' | awk '!seen[$0]++'
+        return (name[: name.rindex(":")] if ":" in last else name) + "@" + digest
+    return name if ":" in last else name + ":latest"
+
+
+_EVENT = {
+    "Pulling": (re.compile(r'^Pulling image "([^"]+)"'), "pulling"),
+    "Pulled": (re.compile(r'^Successfully pulled image "([^"]+)"'), "pulled"),
+    "Failed": (re.compile(r'^Failed to pull image "([^"]+)"'), "failed"),
 }
+_PRESENT = re.compile(r'^Container image "([^"]+)" already present on machine')
 
-hot=
-if [ $# -gt 0 ]; then
-  images=$(printf '%s\n' "$@")
-else
-  workers=$(kubectl get nodes -o json \
-    | jq -c '[.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar")) | .metadata.name]')
-  critical=$(kubectl get ns -l restart-group=1-critical -o json | jq -c '[.items[].metadata.name]')
-  pods=$(kubectl get pods -A -o json | jq -c --argjson w "$workers" \
-    '[.items[] | select(.spec.nodeName as $n | $w | index($n))]')
-  images=$(jq -r '.[] | (.spec.initContainers // [])[].image, .spec.containers[].image' <<< "$pods")
-  images=$(printf '%s\nregistry.k8s.io/pause:3.10.1\n' "$images")
-  hot=$(jq -r --argjson c "$critical" '
-      .[] | ((.metadata.ownerReferences // [])[0].kind == "DaemonSet") as $ds
-      | select($ds or (.metadata.namespace as $ns | $c | index($ns)))
-      | ((.spec.initContainers // [])[].image, .spec.containers[].image) as $i
-      | "\(if $ds then 0 else 1 end) \($i)"' <<< "$pods" \
-    | sort -s -k1,1 | cut -d' ' -f2)
-  hot=$(printf 'registry.k8s.io/pause:3.10.1\n%s\n' "$hot" | normalize | grep -Ev "$ssd_exclude" || true)
-fi
 
-refs=$(normalize <<< "$images" | sort -u)
+def parse_event(ev):
+    """(kind, node, image) for a kubelet image event on a pod, else None.
+    kind: pulling, pulled (a download finished), present (found), failed."""
+    if (ev.get("involvedObject") or {}).get("kind") != "Pod":
+        return None
+    msg = ev.get("message") or ""
+    reason = ev.get("reason")
+    node = (ev.get("source") or {}).get("host") or ev.get("reportingInstance")
+    m = _PRESENT.match(msg) if reason == "Pulled" else None
+    if m:
+        return ("present", node, normalize(m.group(1)))
+    pattern, kind = _EVENT.get(reason, (None, None))
+    m = pattern.match(msg) if pattern else None
+    return (kind, node, normalize(m.group(1))) if m else None
 
-have=$(ssh "$host" python3 - <<'PY'
-import json, os
-p = "/srv/image-store/overlay-images/images.json"
-for img in (json.load(open(p)) if os.path.exists(p) else []):
-    for n in img.get("names") or []:
-        print(n)
-    for d in img.get("digests") or []:
+
+class Tracker:
+    """Which images workers downloaded, and whether any worker still does."""
+
+    def __init__(self, quiet=QUIET, stale=STALE):
+        self.quiet, self.stale = quiet, stale
+        self.inflight = {}   # (node, image) -> time the download started
+        self.last = {}       # image -> time of its last download activity
+        self.pending = set()
+        self.counts = {"pulled": 0, "present": 0}
+
+    def see(self, kind, node, image, now):
+        if kind == "present":
+            self.counts["present"] += 1
+            return
+        self.last[image] = now
+        if kind == "pulling":
+            self.inflight[(node, image)] = now
+            return
+        self.inflight.pop((node, image), None)
+        if kind == "pulled":
+            self.counts["pulled"] += 1
+            self.pending.add(image)
+
+    def busy(self, image, now):
+        for (_, img), started in list(self.inflight.items()):
+            if img == image and now - started < self.stale:
+                return True
+        return now - self.last.get(image, -self.quiet) < self.quiet
+
+    def due(self, now):
+        for key, started in list(self.inflight.items()):
+            if now - started >= self.stale:
+                del self.inflight[key]
+                self.last[key[1]] = max(self.last.get(key[1], 0), started + self.stale)
+        return sorted(i for i in self.pending if not self.busy(i, now))
+
+    def done(self, image):
+        self.pending.discard(image)
+
+
+def _images(pod):
+    spec = pod["spec"]
+    return [c["image"] for c in (spec.get("initContainers") or []) + spec["containers"]]
+
+
+def _unique(refs):
+    return list(dict.fromkeys(refs))
+
+
+def worker_images(pods, workers):
+    """Every image a pod on a worker uses, plus the pause image."""
+    refs = [normalize(i) for p in pods if p["spec"].get("nodeName") in workers for i in _images(p)]
+    return _unique(refs + [PAUSE])
+
+
+def hot_images(pods, workers, critical):
+    """The SSD picks, most important first: pause, DaemonSets, critical pods."""
+    ds, crit = [], []
+    for p in pods:
+        if p["spec"].get("nodeName") not in workers:
+            continue
+        owner = (p["metadata"].get("ownerReferences") or [{}])[0].get("kind")
+        if owner == "DaemonSet":
+            ds += _images(p)
+        elif p["metadata"]["namespace"] in critical:
+            crit += _images(p)
+    refs = _unique([PAUSE] + [normalize(i) for i in ds + crit])
+    return [r for r in refs if not SSD_EXCLUDE.search(r)]
+
+
+def store_names(images):
+    names = set()
+    for img in images:
         for n in img.get("names") or []:
-            print(n.rsplit(":", 1)[0] if ":" in n.rsplit("/", 1)[-1] else n, d, sep="@")
-PY
-)
+            names.add(n)
+            repo = n.rsplit(":", 1)[0] if ":" in n.rsplit("/", 1)[-1] else n
+            for d in img.get("digests") or []:
+                names.add(f"{repo}@{d}")
+    return names
 
-todo=$(comm -23 <(echo "$refs") <(sort -u <<< "$have"))
-echo "$(wc -l <<< "$refs") images, $(grep -c . <<< "$todo" || true) to copy"
-failed=()
-err=$(mktemp)
-auth=
-trap 'rm -f "$err"; [ -z "$auth" ] || ssh -n "$host" rm -f "$auth"' EXIT
-if grep -q '^ghcr\.io/' <<< "$todo"; then
-  token=$(vault kv get -field=ghcr_pull_token secret/viktor)
-  auth=$(printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' \
-      "$(printf 'ViktorBarzin:%s' "$token" | base64 -w0)" \
-    | ssh "$host" 'umask 077; f=$(mktemp /run/image-store-auth.XXXXXX); cat >"$f"; echo "$f"')
-  unset token
-fi
-while read -r ref; do
-  [ -n "$ref" ] || continue
-  start=$(date +%s)
-  if ssh -n "$host" "CONTAINERS_STORAGE_CONF=/etc/image-store/storage.conf \
-      systemd-run --quiet --scope -p 'IOWriteBandwidthMax=/dev/mapper/pve-image--store 30M' \
-      -p 'IOWriteBandwidthMax=/dev/mapper/pve-root 30M' nice -n 10 \
-      skopeo --registries-conf /etc/image-store/registries.conf copy --quiet --retry-times 2 \
-      ${auth:+--src-authfile $auth} docker://$ref containers-storage:$ref" 2>"$err"; then
-    echo "$(date -u +%H:%M:%S) copied $ref in $(( $(date +%s) - start )) s"
-  else
-    echo "$(date -u +%H:%M:%S) FAILED $ref: $(tail -1 "$err")"
-    failed+=("$ref")
-  fi
-done <<< "$todo"
-echo "done; ${#failed[@]} failed"
-[ ${#failed[@]} -eq 0 ] || printf '  %s\n' "${failed[@]}"
 
-[ -n "$hot" ] || exit 0
-echo "SSD copies: $(grep -c . <<< "$hot") images"
-ssh "$host" "systemd-run --quiet --scope -p 'IOReadBandwidthMax=/dev/mapper/pve-image--store 30M' \
-    -p 'IOWriteBandwidthMax=/dev/mapper/ssd-image--store--ssd 30M' nice -n 10 \
-    image-store-ssd sync ${SSD_DRY_RUN:+--dry-run}" <<< "$hot"
+def in_store():
+    if not os.path.exists(STORE_IMAGES):
+        return set()
+    with open(STORE_IMAGES) as f:
+        return store_names(json.load(f))
+
+
+def copy(ref):
+    """Copy one image into the store; True when it is there."""
+    start = time.time()
+    auth = ["--src-authfile", AUTH] if os.path.exists(AUTH) else []
+    r = subprocess.run(
+        ["systemd-run", "--quiet", "--scope",
+         "-p", "IOWriteBandwidthMax=/dev/mapper/pve-image--store 30M",
+         "-p", "IOWriteBandwidthMax=/dev/mapper/pve-root 30M",
+         "nice", "-n", "10",
+         "skopeo", "--registries-conf", REGISTRIES_CONF, "copy", "--quiet", "--retry-times", "2",
+         *auth, f"docker://{ref}", f"containers-storage:{ref}"],
+        env={**os.environ, "CONTAINERS_STORAGE_CONF": STORAGE_CONF},
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if r.returncode == 0:
+        log(f"copied {ref} in {time.time() - start:.0f} s")
+        return True
+    log(f"FAILED {ref}: {(r.stderr.strip().splitlines() or ['?'])[-1]}")
+    return False
+
+
+def ssd_sync(hot):
+    log(f"SSD copies: {len(hot)} images")
+    subprocess.run(
+        ["systemd-run", "--quiet", "--scope",
+         "-p", "IOReadBandwidthMax=/dev/mapper/pve-image--store 30M",
+         "-p", "IOWriteBandwidthMax=/dev/mapper/ssd-image--store--ssd 30M",
+         "nice", "-n", "10", "image-store-ssd", "sync"],
+        input="".join(h + "\n" for h in hot), text=True, check=True)
+
+
+class Kube:
+    """The few API reads the fill needs, with the token in KUBE."""
+
+    def __init__(self, path=KUBE):
+        with open(path) as f:
+            c = json.load(f)
+        self.server, self.token = c["server"].rstrip("/"), c["token"]
+        self.ctx = ssl.create_default_context(cadata=c["ca"])
+
+    def open(self, path, timeout=60, **query):
+        url = f"{self.server}{path}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {self.token}"})
+        return urllib.request.urlopen(req, context=self.ctx, timeout=timeout)
+
+    def get(self, path, **query):
+        with self.open(path, **query) as r:
+            return json.load(r)
+
+    def workers(self):
+        return {n["metadata"]["name"] for n in self.get("/api/v1/nodes")["items"]
+                if n["status"]["nodeInfo"]["osImage"].startswith("Flatcar")}
+
+    def cold_start_idle(self):
+        cm = self.get("/api/v1/namespaces/cold-start-controller/configmaps/cold-start-state")
+        return (cm.get("data") or {}).get("phase") == "idle"
+
+    def watch_events(self, out):
+        """Put every kubelet image event into `out`, forever. Events from
+        before the watch started are skipped: they were counted before."""
+        sel = {"fieldSelector": "involvedObject.kind=Pod"}
+        while True:
+            try:
+                rv = self.get("/api/v1/events", limit=1, **sel)["metadata"]["resourceVersion"]
+                with self.open("/api/v1/events", timeout=400, watch=1, resourceVersion=rv,
+                               allowWatchBookmarks="true", timeoutSeconds=300, **sel) as r:
+                    for line in r:
+                        ev = json.loads(line)
+                        if ev["type"] == "ERROR":
+                            break
+                        if ev["type"] in ("ADDED", "MODIFIED"):
+                            parsed = parse_event(ev["object"])
+                            if parsed:
+                                out.put(parsed)
+            except Exception as e:  # the watch reconnects; the daily sync covers a gap
+                log(f"event watch: {e}")
+                time.sleep(5)
+
+
+def sync(kube, tracker=None, drain=lambda: None):
+    """Copy every image a pod on a worker uses and is missing, then refresh
+    the SSD copies. With a tracker, an image some worker is downloading is
+    left for `follow`. Returns the number of failed copies."""
+    workers = kube.workers()
+    pods = kube.get("/api/v1/pods")["items"]
+    critical = {n["metadata"]["name"] for n in kube.get(
+        "/api/v1/namespaces", labelSelector="restart-group=1-critical")["items"]}
+    have = in_store()
+    todo = [r for r in worker_images(pods, workers) if r not in have]
+    log(f"sync: {len(todo)} images to copy")
+    failed = 0
+    for ref in todo:
+        drain()
+        if tracker and tracker.busy(ref, time.time()):
+            log(f"skipped {ref}: a worker is downloading it")
+            continue
+        if not copy(ref):
+            failed += 1
+    ssd_sync(hot_images(pods, workers, critical))
+    return failed
+
+
+class Metrics:
+    def __init__(self):
+        self.copies = {"copied": 0, "failed": 0}
+        self.last_sync = 0
+        self.last_sync_failed = 0
+
+    def write(self, tracker):
+        lines = [
+            "# HELP image_store_fill_heartbeat_timestamp_seconds Last loop of image-store-fill follow.",
+            "# TYPE image_store_fill_heartbeat_timestamp_seconds gauge",
+            f"image_store_fill_heartbeat_timestamp_seconds {time.time():.0f}",
+            "# HELP image_store_worker_images_total Images a worker started a container from: present (no download) or pulled.",
+            "# TYPE image_store_worker_images_total counter",
+            *(f'image_store_worker_images_total{{result="{k}"}} {v}' for k, v in tracker.counts.items()),
+            "# HELP image_store_fill_copies_total Images the follow service copied into the store.",
+            "# TYPE image_store_fill_copies_total counter",
+            *(f'image_store_fill_copies_total{{result="{k}"}} {v}' for k, v in self.copies.items()),
+            "# HELP image_store_fill_pending Downloaded images waiting to be copied.",
+            "# TYPE image_store_fill_pending gauge",
+            f"image_store_fill_pending {len(tracker.pending)}",
+            "# HELP image_store_fill_last_sync_timestamp_seconds End of the last full sync.",
+            "# TYPE image_store_fill_last_sync_timestamp_seconds gauge",
+            f"image_store_fill_last_sync_timestamp_seconds {self.last_sync:.0f}",
+            "# HELP image_store_fill_last_sync_failed Images the last full sync could not copy.",
+            "# TYPE image_store_fill_last_sync_failed gauge",
+            f"image_store_fill_last_sync_failed {self.last_sync_failed}",
+        ]
+        tmp = PROM + ".tmp"
+        with open(tmp, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, PROM)
+
+
+def follow():
+    kube = Kube()
+    events = queue.Queue()
+    threading.Thread(target=kube.watch_events, args=(events,), daemon=True).start()
+    tracker, metrics = Tracker(), Metrics()
+    workers, workers_at, retry_sync_at = set(), 0, 0
+    try:
+        with open(LAST_SYNC) as f:
+            metrics.last_sync = float(f.read())
+    except (OSError, ValueError):
+        pass
+
+    def drain():
+        while True:
+            try:
+                kind, node, image = events.get_nowait()
+            except queue.Empty:
+                return
+            if node in workers:
+                tracker.see(kind, node, image, time.time())
+
+    log("following kubelet image events")
+    while True:
+        try:
+            now = time.time()
+            if now - workers_at > 600:
+                workers, workers_at = kube.workers(), now
+            drain()
+            if kube.cold_start_idle():
+                due = tracker.due(time.time())
+                have = in_store() if due else set()
+                for image in due:
+                    if image not in have:
+                        metrics.copies["copied" if copy(image) else "failed"] += 1
+                    tracker.done(image)
+                if time.time() >= max(metrics.last_sync + SYNC_EVERY, retry_sync_at):
+                    retry_sync_at = time.time() + 1800  # a sync that throws waits 30 min
+                    metrics.last_sync_failed = sync(kube, tracker, drain)
+                    metrics.last_sync = time.time()
+                    os.makedirs(os.path.dirname(LAST_SYNC), exist_ok=True)
+                    with open(LAST_SYNC, "w") as f:
+                        f.write(f"{metrics.last_sync:.0f}\n")
+            metrics.write(tracker)
+        except Exception as e:  # an API or disk error: try again next tick
+            log(f"tick: {e}")
+        time.sleep(TICK)
+
+
+def main(argv):
+    if argv[:1] == ["follow"] and len(argv) == 1:
+        follow()
+    elif argv[:1] == ["sync"] and len(argv) == 1:
+        failed = sync(Kube())
+        log(f"done; {failed} failed")
+        return 1 if failed else 0
+    elif argv[:1] == ["copy"] and len(argv) > 1:
+        have = in_store()
+        refs = [r for r in _unique(normalize(a) for a in argv[1:]) if r not in have]
+        return 0 if all([copy(r) for r in refs]) else 1
+    else:
+        sys.exit(__doc__.split("\n\n")[2])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

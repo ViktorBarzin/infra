@@ -12,7 +12,7 @@ CRI-O and containers-storage do not see the difference.
   image-store-ssd status
 
 `sync` takes image references, most important first, one per line
-(scripts/image-store-fill picks them). It copies the layers that are missing,
+(image-store-fill picks them at its daily sync). It copies the layers that are missing,
 drops the copies no reference needs, and binds. Every byte it copies is
 logged in writes.log, and it copies nothing that would take the last 30 days
 past the SSD write budget (/etc/image-store/ssd-budget-gb): an image over

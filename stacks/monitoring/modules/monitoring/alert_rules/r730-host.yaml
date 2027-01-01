@@ -272,7 +272,31 @@ groups:
         labels:
           severity: info
         annotations:
-          summary: "{{ $value }} boot-critical images stayed on the HDD at the last image-store-fill because the 30-day SSD write budget is spent: those images change more often than planned. See which with image-store-ssd status on the host and consider leaving them out (ssd_exclude in scripts/image-store-fill). Runbook: docs/runbooks/flatcar-workers.md"
+          summary: "{{ $value }} boot-critical images stayed on the HDD at the last image-store-fill because the 30-day SSD write budget is spent: those images change more often than planned. See which with image-store-ssd status on the host and consider leaving them out (SSD_EXCLUDE in scripts/image-store-fill). Runbook: docs/runbooks/flatcar-workers.md"
+      # The store's writer, image-store-fill.service (scripts/image-store-fill,
+      # textfile metrics every 10 s). Runbook: docs/runbooks/flatcar-workers.md,
+      # "CRI-O and the shared image store".
+      - alert: ImageStoreFillDown
+        expr: (time() - image_store_fill_heartbeat_timestamp_seconds{job="proxmox-host"}) > 600 or absent(image_store_fill_heartbeat_timestamp_seconds{job="proxmox-host"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "image-store-fill on the Proxmox host has not run for 10 minutes, so images the workers download no longer reach the shared store and the next cold start downloads them again. On 192.168.1.127: systemctl status image-store-fill, journalctl -u image-store-fill. Runbook: docs/runbooks/flatcar-workers.md"
+      - alert: ImageStoreFillSyncStale
+        expr: (time() - image_store_fill_last_sync_timestamp_seconds{job="proxmox-host"}) > 30 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "image-store-fill has not finished its daily full sync for 30 hours (it waits while a cold start runs, and retries a failed sync after 30 minutes). journalctl -u image-store-fill on 192.168.1.127 names the error. Runbook: docs/runbooks/flatcar-workers.md"
+      - alert: ImageStoreFillCopiesFailing
+        expr: image_store_fill_last_sync_failed{job="proxmox-host"} > 0
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} images a worker pod uses could not be copied into the shared image store at the last daily sync, so each worker downloads them itself. journalctl -u image-store-fill on 192.168.1.127 lists them with their errors (a private image of an owner the ghcr.io pull token cannot read, a deleted tag). Runbook: docs/runbooks/flatcar-workers.md"
       - alert: FanFailure
         expr: r730_idrac_coolingDeviceStatus != 3
         for: 5m

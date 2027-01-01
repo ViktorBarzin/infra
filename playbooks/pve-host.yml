@@ -43,6 +43,8 @@
     # The workers with runtime = "crio" in stacks/k8s-flatcar-workers: each
     # gets the shared image store (tasks under "shared image store").
     image_store_vmids: [202, 203, 204, 205]
+    # The API server image-store-fill reads (stacks/rbac, image-store-fill-sa.tf).
+    image_store_kube_server: https://10.0.20.100:6443
     # SSD copies of the boot-critical images' layers (scripts/image-store-ssd):
     # at most this many GB copied to the SSD in any 30 days.
     image_store_ssd_budget_gb: 20
@@ -1955,8 +1957,8 @@
     # pulling and unpacking its own copy of each image: CRI-O lists it as an
     # additional, read-only image store (stacks/k8s-flatcar-workers,
     # runtime = "crio"; docs/runbooks/flatcar-workers.md, "CRI-O and the
-    # shared image store"). scripts/image-store-fill is its only writer, with
-    # skopeo and the config files below.
+    # shared image store"). image-store-fill.service (scripts/image-store-fill)
+    # is its only writer, with skopeo and the config files below.
     #
     # Transport: virtio-9p, served by the VM's own QEMU process (-fsdev
     # local). Image layers mark opaque directories with trusted.overlay.*
@@ -2093,8 +2095,8 @@
 
     # SSD copies of the layers of the images a cold start waits for, bind-
     # mounted over their HDD paths (scripts/image-store-ssd). One copy serves
-    # every worker. scripts/image-store-fill picks the images and runs the
-    # sync; the unit below mounts the copies at boot, before the VMs start.
+    # every worker. image-store-fill picks the images and runs the sync once a
+    # day; the unit below mounts the copies at boot, before the VMs start.
     # --yes --wipesignatures y: the free extents can hold an old filesystem's
     # signature, and lvcreate would otherwise wait on a terminal prompt.
     - name: Image store | SSD volume for the boot-critical layers
@@ -2162,6 +2164,97 @@
       ansible.builtin.systemd_service:
         name: image-store-ssd-bind
         enabled: true
+        daemon_reload: true
+      when: not ansible_check_mode or image_store_ssd_lv is not changed
+      tags: image-store
+
+    # The writer: a service that copies into the store each image a worker
+    # had to download, once no worker is downloading it, and once a day every
+    # image the workers' pods use (scripts/image-store-fill). Its two
+    # credentials are read-only and root's alone: the cluster login from
+    # stacks/rbac (pods, nodes, namespaces, events, cold-start-state) and the
+    # ghcr.io pull token (Vault secret/viktor, ghcr_pull_token; read:packages).
+    - name: Image store | writer program
+      ansible.builtin.copy:
+        src: ../scripts/image-store-fill
+        dest: /usr/local/sbin/image-store-fill
+        mode: "0755"
+        owner: root
+        group: root
+      notify: restart image-store-fill
+      tags: image-store
+
+    - name: Image store | read the writer's cluster login
+      ansible.builtin.command: kubectl -n default get secret image-store-fill-token -o json
+      delegate_to: localhost
+      become: false
+      register: image_store_kube_secret
+      changed_when: false
+      check_mode: false
+      no_log: true
+      tags: image-store
+
+    - name: Image store | read the ghcr.io pull token
+      ansible.builtin.command: vault kv get -field=ghcr_pull_token secret/viktor
+      delegate_to: localhost
+      become: false
+      register: image_store_ghcr_token
+      changed_when: false
+      check_mode: false
+      no_log: true
+      tags: image-store
+
+    - name: Image store | writer's cluster login
+      ansible.builtin.copy:
+        dest: /etc/image-store/kube.json
+        mode: "0600"
+        owner: root
+        group: root
+        content: "{{ {'server': image_store_kube_server,
+                      'ca': (image_store_kube_secret.stdout | from_json).data['ca.crt'] | b64decode,
+                      'token': (image_store_kube_secret.stdout | from_json).data.token | b64decode} | to_json }}"
+      no_log: true
+      notify: restart image-store-fill
+      tags: image-store
+
+    - name: Image store | writer's ghcr.io login
+      ansible.builtin.copy:
+        dest: /etc/image-store/auth.json
+        mode: "0600"
+        owner: root
+        group: root
+        content: "{{ {'auths': {'ghcr.io': {'auth': ('ViktorBarzin:' ~ image_store_ghcr_token.stdout) | b64encode}}} | to_json }}"
+      no_log: true
+      tags: image-store
+
+    - name: Image store | writer service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/image-store-fill.service
+        mode: "0644"
+        content: |
+          # playbooks/pve-host.yml, tag image-store
+          [Unit]
+          Description=Copy into the shared image store what the CRI-O workers download
+          RequiresMountsFor=/srv/image-store /srv/image-store-ssd
+          After=network-online.target image-store-ssd-bind.service
+          Wants=network-online.target
+
+          [Service]
+          Environment=HOME=/root
+          ExecStart=/usr/local/sbin/image-store-fill follow
+          Restart=always
+          RestartSec=30
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: restart image-store-fill
+      tags: image-store
+
+    - name: Image store | writer service enabled and running
+      ansible.builtin.systemd_service:
+        name: image-store-fill
+        enabled: true
+        state: started
         daemon_reload: true
       when: not ansible_check_mode or image_store_ssd_lv is not changed
       tags: image-store
@@ -2434,6 +2527,12 @@
       tags: emo-vms
 
   handlers:
+    - name: restart image-store-fill
+      ansible.builtin.systemd_service:
+        name: image-store-fill
+        state: restarted
+        daemon_reload: true
+
     - name: postmap sasl_passwd
       ansible.builtin.command: postmap /etc/postfix/sasl_passwd
       notify: reload postfix
