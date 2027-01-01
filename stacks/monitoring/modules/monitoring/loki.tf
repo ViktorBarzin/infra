@@ -494,11 +494,23 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # stuck path reached 3 about 10 min in and stayed at 3-5; every
               # healthy path stayed at 1 or 2.
               #
+              # A volume that is staged and unstaged several times in a row
+              # also reaches 3, with every call returning: a pg-restore-test
+              # run (full-recovery job, then the instance pod,
+              # then its restart, all on one PVC) did 3 complete unstages in
+              # 90 s on 2027-01-01, as did a path on 2026-12-28. So the rule
+              # drops any path that reached `unmounting "<path>"`: the plugin
+              # logs that only after the trim returns, and a stuck call never
+              # does. Replayed over 2026-12-22..2027-01-01: the 2026-12-23
+              # stuck paths still fire (14:53-15:25), both false positives do
+              # not. A path stuck right after a clean unstage fires once the
+              # clean one leaves the 15m window.
+              #
               # Loki has no node label on these streams, so the alert names
               # the plugin pod; `kubectl -n proxmox-csi get pod <pod> -o wide`
               # gives the node.
               alert = "ProxmoxCsiUnstageStuck"
-              expr  = "sum by (pod, path) (count_over_time({namespace=\"proxmox-csi\", container=\"proxmox-csi-plugin-node\"} |= \"NodeUnstageVolume: called\" | regexp `staging_target_path\\\\\":\\\\\"(?P<path>[^\\\\]+)` [15m])) >= 3"
+              expr  = "sum by (pod, path) (count_over_time({namespace=\"proxmox-csi\", container=\"proxmox-csi-plugin-node\"} |= \"NodeUnstageVolume: called\" | regexp `staging_target_path\\\\\":\\\\\"(?P<path>[^\\\\]+)` [15m])) >= 3 unless sum by (pod, path) (count_over_time({namespace=\"proxmox-csi\", container=\"proxmox-csi-plugin-node\"} |= \"unmounting \\\"\" | regexp `unmounting \"(?P<path>[^\"]+)\"` [15m]))"
               for   = "5m"
               labels = {
                 severity = "warning"
