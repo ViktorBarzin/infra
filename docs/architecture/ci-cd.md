@@ -508,8 +508,12 @@ pods from 2026-12-05.
   of only name, schedule and branch makes a cron that never fires (its
   `next_exec` stays put). Send `"enabled": true`, then `GET` the cron to check.
   The crons live in `local.woodpecker_crons` (`stacks/woodpecker/main.tf`),
-  which the `vault-woodpecker-sync` job creates or updates; a cron dropped from
-  that list stays in Woodpecker until it is deleted through the API.
+  which the `vault-woodpecker-sync` job (every 6 hours at :30) creates or
+  updates; a cron dropped from that list stays in Woodpecker until it is
+  deleted through the API. **A `PATCH` recomputes the cron's `next_exec` from
+  now**, so patching `ci-scheduled` in the seconds before its :00 slot fires
+  skips that hour. The sync patches only a cron that differs from the list,
+  and runs off the hour.
 - **Locks wait, then fail** (since 2026-12-26): `scripts/tg` waits up to 10
   minutes on both tiers in CI (`TG_LOCK_TIMEOUT=10m` for the Tier-1 PG lock,
   `TG_VAULT_LOCK_WAIT=600` for the Tier-0 Vault lock a person holds; CI reads

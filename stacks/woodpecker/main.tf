@@ -380,7 +380,7 @@ resource "null_resource" "forgejo_forge_oauth_secret" {
 # --- Vault → Woodpecker Secret Sync ---
 # Copies keys of Vault KV secret/ci/global into Woodpecker as REPO secrets,
 # each into only the repos that use it, and keeps the Woodpecker crons
-# (local.woodpecker_crons). Runs every 6 hours.
+# (local.woodpecker_crons). Runs every 6 hours at :30.
 #
 # Until 2026-11-15 every key went in as a GLOBAL secret, which any pipeline in
 # any repo could read, and the keys included Viktor's Forgejo admin token and
@@ -486,14 +486,23 @@ resource "kubernetes_config_map" "vault_woodpecker_sync" {
 
       # Crons: create, or set schedule, branch and enabled. A cron made
       # without "enabled": true never fires, so it is always sent.
+      # A PATCH makes Woodpecker recompute next_exec from now, so patching
+      # a cron just before it is due skips that slot: until 2027-01-01 this
+      # sync ran at :00 and patched ci-scheduled every time, and the 18:00,
+      # 00:00 and 06:00 Scheduled runs never started
+      # (InfraCIScheduledRunMissing). Only a cron that differs is patched.
       ncron=0
       while IFS='|' read -r REPO NAME SCHEDULE ENABLED; do
         [ -n "$NAME" ] || continue
         BODY=$(jq -nc --arg n "$NAME" --arg s "$SCHEDULE" --argjson e "$ENABLED" \
           '{name: $n, schedule: $s, branch: "master", enabled: $e}')
-        ID=$(wp "$WP_API/repos/$REPO/cron" | jq -r --arg n "$NAME" '[.[] | select(.name == $n) | .id][0] // empty')
+        CUR=$(wp "$WP_API/repos/$REPO/cron" | jq -c --arg n "$NAME" '[.[] | select(.name == $n)][0] // empty')
+        ID=$(echo "$CUR" | jq -r '.id // empty')
         if [ -n "$ID" ]; then
-          wp -o /dev/null -X PATCH "$WP_API/repos/$REPO/cron/$ID" -d "$BODY"
+          if [ "$(echo "$CUR" | jq -c '{name, schedule, branch, enabled}')" != "$BODY" ]; then
+            wp -o /dev/null -X PATCH "$WP_API/repos/$REPO/cron/$ID" -d "$BODY"
+            echo "Updated cron $NAME on repo $REPO"
+          fi
         else
           wp -o /dev/null -X POST "$WP_API/repos/$REPO/cron" -d "$BODY"
           echo "Created cron $NAME on repo $REPO"
@@ -511,7 +520,8 @@ resource "kubernetes_cron_job_v1" "vault_secret_sync" {
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
   }
   spec {
-    schedule                      = "0 */6 * * *"
+    # Off the hour: a cron it must change is patched away from its :00 slot.
+    schedule                      = "30 */6 * * *"
     successful_jobs_history_limit = 3
     failed_jobs_history_limit     = 3
     concurrency_policy            = "Forbid"

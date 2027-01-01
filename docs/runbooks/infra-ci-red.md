@@ -56,9 +56,10 @@ Why it exists: from 2026-11-26 12:08, every infra pipeline ended `error` at lint
 ## When InfraCIScheduledRunMissing fires
 
 1. Is the cron there and enabled? `curl -s -H "Authorization: Bearer $(vault kv get -field=woodpecker_api_token secret/ci/global)" https://ci.viktorbarzin.me/api/repos/1/cron` must list `ci-scheduled` with `enabled: true` and a `next_exec` in the next hour. If not, run the sync now: `kubectl -n woodpecker create job --from=cronjob/vault-woodpecker-sync vws-now`.
-2. Is a run stuck? The newest repo-1 pipelines with `event: cron`. A run holding the apply lock makes every later one skip: `kubectl -n woodpecker get cm infra-apply-lock -o yaml` names the holder's pod. A lock whose pod is gone is taken over by the next run.
-3. Is a Maintenance window open? The runs skip green while one is and still report, so this alert does not fire for a window.
-4. Did the runs finish but not report? The apply step log ends with `[ci-run] status: green`, or `[ci-run] WARN: could not report this run to the Pushgateway`. Read what the Pushgateway holds: `curl -s http://<any node>:30091/metrics | grep '^infra_ci_'`.
+2. Was the cron patched just before its slot? A `PATCH` to the cron resets `next_exec` to the next slot after now, so a slot whose run never appeared, right after something changed the cron, was skipped by that change. The sync patches only a cron that differs from `local.woodpecker_crons`.
+3. Is a run stuck? The newest repo-1 pipelines with `event: cron`. A run holding the apply lock makes every later one skip: `kubectl -n woodpecker get cm infra-apply-lock -o yaml` names the holder's pod. A lock whose pod is gone is taken over by the next run.
+4. Is a Maintenance window open? The runs skip green while one is and still report, so this alert does not fire for a window.
+5. Did the runs finish but not report? The apply step log ends with `[ci-run] status: green`, or `[ci-run] WARN: could not report this run to the Pushgateway`. Read what the Pushgateway holds: `curl -s http://<any node>:30091/metrics | grep '^infra_ci_'`.
 
 ## Who hears about it
 
