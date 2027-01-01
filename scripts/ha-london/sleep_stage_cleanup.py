@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Repair double-counted sleep stages in Home Assistant's recorder database.
 
-Runs on ha-london inside the Home Assistant container, hourly, as the command of
-the `command_line` sensor `sensor.sleep_stage_cleanup` (see
-docs/architecture/london-site.md, "Sleep stage cleanup"). The recorder database
-is Postgres in Sofia since 2026-11-28 (`--db-secret recorder_db_url` reads its
-URL from secrets.yaml); a SQLite file path works too.
+Runs hourly in the Sofia cluster as the `sleep-stage-cleanup` task of the
+ha-london-jobs Loop (stacks/health/ha_london_jobs.tf; docs/architecture/london-site.md,
+"Sleep stage cleanup"). The recorder database is Postgres in Sofia since
+2026-11-28; `--db-env` names the environment variable that holds its URL. A
+SQLite file path works too. Until 2027-01-01 it ran on the Pi itself, which has
+too little memory to start a Python process every hour.
 
 Why: the iOS companion app (2026.10.3) builds each sleep stage sensor by merging
 that stage's samples across every source. When the Apple Watch and Sleep Cycle
@@ -30,10 +31,10 @@ Safety:
   compares it with HA's. Any difference stops the run (`self_check_failed`),
   since the model of HA's statistics compiler no longer holds.
 - Each run that writes saves the original rows to an undo file first.
-- It always prints one JSON line and exits 0, so the sensor shows the status.
+- It always prints one JSON line with the status. It exits 0 for `ok` and
+  `dry_run` and 1 otherwise, so the Loop's LoopTaskFailing alert sees a failure.
 
-Standard library only, plus psycopg2 for Postgres: the HA container has Python
-and the driver the recorder itself uses, nothing else we control.
+Standard library only, plus psycopg2 for Postgres (in the job-runtime image).
 """
 import argparse
 import contextlib
@@ -41,7 +42,6 @@ import datetime as dt
 import io
 import json
 import os
-import re
 import sqlite3
 import sys
 import time
@@ -121,16 +121,6 @@ class Db:
 
     def close(self):
         self.conn.close()
-
-
-def read_secret(path, name):
-    """The value of `name: value` in HA's secrets.yaml, None when absent."""
-    pattern = re.compile(rf"^{re.escape(name)}:\s*(.+?)\s*$")
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        m = pattern.match(line)
-        if m:
-            return m.group(1).strip("'\"")
-    return None
 
 
 def as_number(state):
@@ -393,7 +383,7 @@ def sql_literal(value, postgres):
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def run(db_path, prefix, now=None, undo_dir="/config/sleep_stage_cleanup", lookback_hours=72, dry_run=False):
+def run(db_path, prefix, now=None, undo_dir="/undo", lookback_hours=72, dry_run=False):
     now = time.time() if now is None else now
     since = now - lookback_hours * 3600
     try:
@@ -438,29 +428,29 @@ def run(db_path, prefix, now=None, undo_dir="/config/sleep_stage_cleanup", lookb
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--db", default="/config/home-assistant_v2.db", help="SQLite file or Postgres URL")
-    parser.add_argument("--db-secret", help="take the database URL from this secrets.yaml key instead")
-    parser.add_argument("--secrets", default="/config/secrets.yaml")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--db", help="SQLite file or Postgres URL")
+    source.add_argument("--db-env", help="the environment variable that holds the database URL")
     parser.add_argument("--prefix", required=True, help="entity id prefix, e.g. sensor.viktor_barzins_iphone_17")
-    parser.add_argument("--undo-dir", default="/config/sleep_stage_cleanup")
+    parser.add_argument("--undo-dir", default="/undo")
     parser.add_argument("--lookback-hours", type=float, default=72)
     parser.add_argument("--dry-run", action="store_true", help="report the changes, write nothing")
     args = parser.parse_args(argv)
     started = time.time()
     try:
         db = args.db
-        if args.db_secret:
-            db = read_secret(args.secrets, args.db_secret)
+        if args.db_env:
+            db = os.environ.get(args.db_env)
             if not db:
-                raise ValueError(f"{args.db_secret} not found in {args.secrets}")
+                raise ValueError(f"environment variable {args.db_env} is not set")
         out = run(db, args.prefix, undo_dir=args.undo_dir, lookback_hours=args.lookback_hours,
                   dry_run=args.dry_run)
-    except Exception as exc:  # the sensor must always get a status line
+    except Exception as exc:  # every run prints a status line
         out = {"status": "error", "detail": f"{type(exc).__name__}: {exc}"}
     out["run_at"] = dt.datetime.fromtimestamp(started, dt.UTC).isoformat(timespec="seconds")
     out["seconds"] = round(time.time() - started, 2)
     print(json.dumps(out))
-    return 0
+    return 0 if out["status"] in ("ok", "dry_run") else 1
 
 
 def main_for_test(argv):

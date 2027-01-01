@@ -19,6 +19,7 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -397,6 +398,29 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(line)["status"], "ok")
 
+    def test_main_exits_nonzero_when_the_run_fails(self):
+        self.rec.conn.execute("ALTER TABLE states RENAME COLUMN last_updated_ts TO updated_at")
+        self.rec.conn.commit()
+
+        code, line = sc.main_for_test(
+            ["--db", str(self.db), "--prefix", PREFIX, "--undo-dir", str(self.undo)]
+        )
+
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(line)["status"], "schema_changed")
+
+    def test_main_reads_the_database_url_from_an_environment_variable(self):
+        night(self.rec, 10, 400, 250, 50, 100, 10)
+        self.rec.compile(12)
+
+        with unittest.mock.patch.dict(os.environ, {"CLEANUP_DB": str(self.db)}):
+            code, line = sc.main_for_test(
+                ["--db-env", "CLEANUP_DB", "--prefix", PREFIX, "--undo-dir", str(self.undo)]
+            )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(line)["status"], "ok")
+
 
 
     def test_a_missing_database_file_is_reported_not_created(self):
@@ -420,16 +444,9 @@ class PostgresCleanupTest(CleanupTest):
 
 
 class HelpersTest(unittest.TestCase):
-    def test_secret_is_read_from_secrets_yaml(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            f = Path(tmp) / "secrets.yaml"
-            f.write_text('other: x\nrecorder_db_url: "postgresql://u:p@h:5432/db"\n')
-            self.assertEqual(sc.read_secret(str(f), "recorder_db_url"), "postgresql://u:p@h:5432/db")
-            self.assertIsNone(sc.read_secret(str(f), "missing"))
-
     def test_driver_suffix_is_dropped_from_the_url(self):
         self.assertTrue(sc.is_postgres("postgresql+psycopg2://u@h/db"))
-        self.assertFalse(sc.is_postgres("/config/home-assistant_v2.db"))
+        self.assertFalse(sc.is_postgres("/tmp/home-assistant_v2.db"))
 
     def test_bytes_literal_per_database(self):
         self.assertEqual(sc.sql_literal(b"\x01\xab", postgres=False), "X'01ab'")
