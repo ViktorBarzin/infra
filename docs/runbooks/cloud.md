@@ -829,44 +829,39 @@ If Cloud's `APP_PORT` changes, change `cloud_app_port` in the same release.
 
 Project pods leave through the home WAN, so a request from a Project App to
 a homelab host through Cloudflare reaches Traefik with the household's
-address. Since 2026-11-19 (Viktor's decision, V8 follow-up) probing and
-attack scenarios may ban that address. These four log only for it:
-
-- `crowdsecurity/http-crawl-non_statics` and `viktor/distributed-crawl-range`
-  (crawl, named in the decision);
-- `crowdsecurity/http-429-abuse` and `crowdsecurity/http-403-abuse` (rate
-  limits). They are neither probing nor attack, so the lead read the
-  decision as log-only for them, the conservative reading for the household.
-
-Evidence: a log-only shadow CrowdSec counted 0 overflows for the address in
-3 days (2026-11-16 to 11-19); it was removed with this change.
+address. Since 2027-01-01 CrowdSec never bans that address, for the
+household and for Project Apps alike (Viktor: assume nothing malicious runs
+on Cloud). Detection still runs on its traffic, so what it trips stays
+visible in the agents' logs. From 2026-11-19 to 2027-01-01 probing and
+attack scenarios could ban it, and it locked the household out twice
+(2026-12-23 a calendar sync, 2026-12-27 a Terminal tab during a sign-in
+outage).
 
 How it works (`stacks/crowdsec/modules/crowdsec/main.tf`,
-`crowdsec_home_log_only_*`, and `lapi-reconcile.sh`):
+`crowdsec_home_never_ban_*`, and `lapi-reconcile.sh`):
 
 - The address is in neither the parser whitelist nor the LAPI allowlist
-  `trusted-infra`. The value comes from `config.tfvars` `public_ip` and is
-  never in git.
-- Two postoverflow whitelists on the cluster agents (stages `s00-enrich` and
-  `s01-whitelist`) drop the overflows of those four scenarios whose source is
-  the address or a registered prefix that holds it. The agent logs each one
-  and sends no alert: no decision, no Central API signal.
-- Blocklists may not ban the address. Every 5 minutes the
-  `crowdsec-reconciler` Deployment deletes decisions that hold it with
-  origin `CAPI`, `lists` or `cscli-import`. It keeps origin `crowdsec` (our
-  scenarios) and `cscli` (manual bans). A blocklist ban can last up to 5
-  minutes before the CronJob deletes it.
-- `docs/agents/security.md`, "Open risk", lists the other effects of leaving
-  the allowlist (AppSec 403s, signals).
-
-A ban on the address locks the household and every Project App out of every
-homelab host behind Cloudflare for its duration, 4h by default.
+  `trusted-infra`: both would stop detection, and the allowlist would also
+  skip AppSec. The value comes from `config.tfvars` `public_ip` and is never
+  in git.
+- Two postoverflow whitelists (stages `s00-enrich` and `s01-whitelist`) on
+  the pod-log agent, the AppSec pods and the journals agent drop every
+  overflow whose source is the address or a registered prefix that holds it.
+  The agent logs "Ban for ... whitelisted" and sends no alert: no decision,
+  no Central API signal. A LAPI profile cannot do this: it still sends the
+  alert to the Central API.
+- AppSec still refuses each attack request from the address with a 403;
+  only the ban is skipped.
+- Every 5 minutes the `crowdsec-reconciler` Deployment deletes decisions
+  that hold the address with origin `CAPI`, `lists`, `cscli-import` or
+  `crowdsec` (the last covers an agent without the whitelists, such as
+  OPNsense's). Manual `cscli` bans stay. Such a ban can last up to 5 minutes.
 
 ```sh
 HOME_IP=$(sed -n 's/^public_ip *= *"\([^"]*\)".*/\1/p' ~/code/infra/config.tfvars)
 
-# Overflows that logged only:
-homelab logs query '{namespace="crowdsec", container="crowdsec-agent"} |= "home address, log-only scenario"' --since 7d
+# What the address tripped (logged, not banned):
+homelab logs query '{namespace="crowdsec"} |= "home address, never banned"' --since 7d
 
 # Is the address banned? Prints each decision that holds it, an Ip or a
 # Range, Central API ones included (--all). Do not use --ip here: it also
@@ -885,34 +880,6 @@ homelab crowdsec unban "$HOME_IP"
 
 A hand-added allowlist entry does not last: the CronJob makes
 `trusted-infra` equal to `lapi_allowlist` every 5 minutes.
-
-Verified live on 2026-11-20 after the apply of `stacks/crowdsec` (from the
-workstation: Woodpecker pipeline #4183 was killed by the next push, and
-#4184 did not apply this stack):
-
-- All 5 agents list `viktor/home-log-only` and `viktor/home-log-only-s00`
-  as enabled, and their logs have no error lines.
-- `cscli explain` of one access line from the address: the parser
-  whitelist leaves it unchanged, and it reaches the
-  `http-crawl-non_statics` and `distributed-crawl-range` buckets. Before,
-  the whitelist dropped it.
-- The CronJob run at 00:50 UTC succeeded: 0 CAPI, lists and cscli-import
-  decisions deleted, `trusted-infra` 48 entries with 1 removed, and the
-  address is no longer in it.
-- The check above found no decision that holds the address among 16,783.
-
-Rollback: revert the commit that removed the address from the whitelist and
-the allowlist, then apply `stacks/crowdsec`. The agents restart with the
-address whitelisted again, and the CronJob adds it back to `trusted-infra`
-within 5 minutes. The revert also recreates the `crowdsec-shadow` instance.
-Decisions made before the revert stay until they expire: lift each with
-`homelab crowdsec unban <ip|cidr>`.
-
-Follow-up: the crawl alert in
-`stacks/monitoring/modules/monitoring/alert_rules/scrape-and-traffic-anomalies.yaml` still has
-a comment about `crowdsec-shadow`. Its `job="crowdsec-agent"` filter is
-still correct. Fix the comment with the next change to that stack, because
-any change to it applies the whole monitoring stack.
 
 ## Restart
 

@@ -380,9 +380,10 @@ appsec:
       cpu: null
       # 512Mi -> 1Gi with the core rule set loaded on the second listener.
       memory: 1Gi
-  # The trusted-IP whitelist, so the appsec-vpatch scenario running in these
-  # pods can never ban home, London, Meta corp or an internal range. It does
-  # NOT stop a per-request 403: in-band blocks ignore whitelists.
+  # The trusted-IP whitelist and the home address's never-ban postoverflows,
+  # so the AppSec scenarios running in these pods never ban a trusted range
+  # or the home address. Neither stops a per-request 403: in-band blocks
+  # ignore whitelists. The checksum covers all three files.
   podAnnotations:
     checksum/whitelist: "${whitelist_checksum}"
   extraVolumes:
@@ -393,6 +394,15 @@ appsec:
     - name: whitelist
       mountPath: /etc/crowdsec/parsers/s02-enrich/whitelist.yaml
       subPath: "whitelist.yaml"
+      readOnly: true
+    # main.tf, crowdsec_home_never_ban_*.
+    - name: whitelist
+      mountPath: /etc/crowdsec/postoverflows/s00-enrich/home-never-ban-s00.yaml
+      subPath: "home-never-ban-s00.yaml"
+      readOnly: true
+    - name: whitelist
+      mountPath: /etc/crowdsec/postoverflows/s01-whitelist/home-never-ban.yaml
+      subPath: "home-never-ban.yaml"
       readOnly: true
   # Scraped by the crowdsec-appsec job in the monitoring stack; this cluster
   # has no Prometheus Operator, so the chart's PodMonitor stays off.

@@ -5,9 +5,8 @@
 variable "tls_secret_name" { type = string }
 variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
-# The home WAN IPv4 (config.tfvars): the crawl and rate-limit scenarios log
-# only for it, the others may ban it (modules/crowdsec/main.tf,
-# crowdsec_home_log_only_*).
+# The home WAN IPv4 (config.tfvars): CrowdSec never bans it
+# (modules/crowdsec/main.tf, crowdsec_home_never_ban_*).
 variable "public_ip" { type = string }
 
 module "crowdsec" {
