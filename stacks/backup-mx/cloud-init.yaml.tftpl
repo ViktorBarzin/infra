@@ -396,11 +396,15 @@ write_files:
         # host (TCP succeeds against the CF edge even with the tunnel dead),
         # so the tripwire is the CF origin-error band: 520-530 = "Cloudflare
         # could not reach/understand the origin". App-level 5xx pass through
-        # as <= 511 and must NOT page from here.
+        # as <= 511 and must NOT page from here. The root answers a 307 to
+        # the Anubis challenge; ignore-redirect stops at it, so each check is
+        # one origin request (following it made a second, to Anubis).
         - name: "tunnel (viktorbarzin.me)"
           group: edge
           url: "https://viktorbarzin.me"
           interval: 60s
+          client:
+            ignore-redirect: true
           conditions:
             - "[CONNECTED] == true"
             - "[STATUS] < 520"

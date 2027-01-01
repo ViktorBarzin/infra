@@ -105,13 +105,13 @@ PROM='http://prometheus-server.monitoring.svc.cluster.local:80'
 # reviewable place and no risk of a monitoring edit silently changing upgrade
 # behaviour.
 UPGRADE_GATE_ALERTS='AuthentikDown|CSIDriverCrashLoop|CalicoNodeNotReady|ContainerdDown|'\
-'IngressAllTargetsUnreachable|InternetEgressDown|KernelPanic|KernelSoftLockup|'\
+'InternetEgressDown|KernelPanic|KernelSoftLockup|'\
 'KubeAPIServerDown|KubeStateMetricsDown|KubeletImagePullErrors|KubeletPLEGUnhealthy|'\
 'KubeletRunningContainersDrop|LowUPSBattery|NFSCSIControllerDown|NFSCSINodeDown|'\
 'NFSMountFailures|NFSServerUnresponsive|NodeDown|NodeExporterDown|NodeNotReady|'\
 'OnBattery|PVFillingUp|EdgeFirewallVMDown|PodUnschedulable|PostgreSQLDown|PowerOutage|'\
 'PrometheusRuleEvaluationFailing|BlockVolumeHeadroomLow|NodeBlockVolumesOverCap|'\
-'TraefikDown|WANGatewayUnreachable'
+'TraefikDown|TraefikPathDown|WANGatewayUnreachable'
 KUBECTL=kubectl
 JOB_TEMPLATE=/template/job-template.yaml
 UPDATE_K8S_SH=/scripts/update_k8s.sh
