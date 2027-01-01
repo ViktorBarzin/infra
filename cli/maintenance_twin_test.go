@@ -472,6 +472,9 @@ func TestMaintenance_moveRules_twinBlockers(t *testing.T) {
 		{"no memory size", func(s *mtSource) {
 			s.Deployment.Spec.Template.Spec.Containers[0].Resources = corev1.ResourceRequirements{}
 		}, "memory"},
+		{"gpu", func(s *mtSource) {
+			s.Deployment.Spec.Template.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"] = resource.MustParse("1")
+		}, "nvidia.com/gpu"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

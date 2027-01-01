@@ -70,6 +70,7 @@ A Deployment stays in Sofia, with the reason in `check`'s report, when:
 - a host of it uses the Authentik public outpost;
 - a volume is NFS, hostPath, iSCSI or another type the Island cannot copy, or a PVC is on an NFS StorageClass or requests more than 1Gi. Exactly 1Gi passes; Vaultwarden's PVC is 1Gi. Volumes only the Loop mounts do not count (**twin.no-loop**), so Vaultwarden's NFS backup volume keeps it movable;
 - a container has neither a memory request nor a limit, or a Service targets a port that no container declares;
+- a container asks for a GPU or another device resource (a resource name with a domain, such as `nvidia.com/gpu`). The Precision offers none, and GPU work stays in Sofia;
 - it uses a Postgres database over 1 GiB, a database that does not exist, or MySQL. If the Prometheus query fails, every Deployment with a database stays;
 - a Garage bucket it can write has more than 1 GiB used;
 - a value it reads names something outside the **Island** that is not an **Absent service** (see "The scan"). A same-namespace Deployment that stays counts as an Absent service (**move.siblings**), so a namespace can move in part;

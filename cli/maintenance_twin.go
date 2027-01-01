@@ -67,7 +67,8 @@ func mtMergeLabels(base map[string]string, extra map[string]string) map[string]s
 }
 
 // mtBuildTwin builds the Twin of one Moved app and lists its structural
-// blockers: a container with no memory size, a volume the Island cannot
+// blockers: a container with no memory size or asking for a device such
+// as a GPU, a volume the Island cannot
 // copy, and a Service target port with nowhere to put its hostPort. The
 // move rules (data, names, hosts) are the moved-set walk's; it calls this
 // for the structural part.
@@ -87,6 +88,9 @@ func mtBuildTwin(_ context.Context, src mtSource, p mtPrecision) (mtTwin, []mtBl
 		for i := range cs {
 			if !mtPinMemory(&cs[i]) {
 				block(fmt.Sprintf("container %s has no memory request or limit", cs[i].Name))
+			}
+			for _, r := range mtDeviceResources(cs[i].Resources) {
+				block(fmt.Sprintf("container %s asks for %s, which the Precision does not run", cs[i].Name, r))
 			}
 		}
 	}
@@ -365,6 +369,22 @@ func mtPinMemory(c *corev1.Container) bool {
 	c.Resources.Limits[corev1.ResourceMemory] = lim.DeepCopy()
 	c.Resources.Requests[corev1.ResourceMemory] = lim.DeepCopy()
 	return true
+}
+
+// mtDeviceResources lists, sorted, the device resources (GPUs and other
+// extended resources, any name with a domain) a container requests or
+// limits. An app that needs one stays in Sofia (move.rules): the
+// Precision offers no device resources, and GPU work is kept off it.
+func mtDeviceResources(r corev1.ResourceRequirements) []string {
+	seen := map[string]bool{}
+	for _, l := range []corev1.ResourceList{r.Requests, r.Limits} {
+		for name := range l {
+			if strings.Contains(string(name), "/") {
+				seen[string(name)] = true
+			}
+		}
+	}
+	return sortedKeys(seen)
 }
 
 // mtRenameSecretRefs points every Secret reference at its <name>-twin copy.
