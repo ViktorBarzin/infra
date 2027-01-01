@@ -134,6 +134,14 @@ flowchart TD
 - The same AppSec pods serve a second listener with the CRS
   (`crowdsecurity/crs` behind a small `viktor/crs-setup` rule file). The
   bouncer picks the listener per host; each listener has its own breaker.
+- Plain static-asset fetches on a CRS host go to the default listener: a GET
+  or HEAD with no body and no query string, whose path uses only letters,
+  digits and `/._-`, has no `..`, and ends in a script, style, image or font
+  extension (`plainStaticAsset` in the plugin). A page of unbundled modules
+  (dawarich's importmap, about 300 files) sent 329 CRS checks in 2 seconds,
+  timed the CRS listener out and opened its breaker for every CRS host
+  (2026-12-31). Those requests carry nothing for the CRS to read beyond
+  headers, and virtual patching still checks them.
 - `appsecCrsHosts` is computed at plan time in
   `stacks/traefik/modules/traefik/crs-hosts.tf` from the live Ingresses: a host
   qualifies when none of its Ingresses carries Authentik forward-auth, it is not
