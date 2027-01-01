@@ -126,6 +126,7 @@ flowchart TD
   hosts --> dns["phpipam-import:<br/>name.viktorbarzin.lan"]
   agent -->|"presence, retained"| mq["Mosquitto on the Flint<br/>192.168.8.1:1883"]
   mq --> ha["ha-london MQTT integration"]
+  sofia["ha-sofia's Mosquitto<br/>192.168.1.8:1883"] -->|"bridge in: frigate/reviews only"| mq
 ```
 
 The role table is one list in the wifi app (`src/lib/roles.ts`,
@@ -249,7 +250,7 @@ devices away from laptops on one SSID (`role.leaves-lan-only`).
 | `/etc/site-agent.presence` | the trackers published, so a reboot does not leave a stale one |
 | `/etc/site-agent.mqtt/mosquitto_pub` | the agent's MQTT login as a `mosquitto_pub` options file, so the password is never on a command line |
 | `/etc/rc.d/S99site-agent` | boot link of the service; listed in `sysupgrade.conf` too, because sysupgrade keeps the init script but not its link |
-| `/etc/mosquitto/mosquitto.conf`, `/etc/mosquitto/passwd` | the broker for presence (below) |
+| `/etc/mosquitto/mosquitto.conf`, `/etc/mosquitto/passwd` | the broker for presence and the Frigate bridge (below); both mode 600, because the conf holds the bridge password |
 | uci `firewall.sa_guest_signin`, `firewall.sa_guest_tunnel` | the guest network's static rules |
 
 The report the agent sends holds the dynamic range, the DHCP leases and
@@ -324,6 +325,18 @@ ha-london's MQTT integration uses. The WAN and guest zones drop 1883.
 `/etc/mosquitto/passwd` (mode 600) holds the passwords in plain text:
 `mosquitto-nossl` is built without OpenSSL and compares the file as written,
 so a hashed line from `mosquitto_passwd` never matches.
+
+**Frigate bridge.** The same broker bridges in one topic, `frigate/reviews`,
+from ha-sofia's broker (the HAOS Mosquitto add-on at 192.168.1.8:1883, where
+Frigate in the Sofia cluster publishes). ha-london's kitchen alert triggers
+on it instead of polling Frigate's API. The bridge logs in as
+`frigate-london-bridge` (password Vault `secret/wifi` `mqtt_london_bridge`, a
+login in the add-on's `logins` list) and binds to 10.3.2.6
+(`bridge_bind_address`), because only traffic from 10.3.2.6 takes the tunnel
+table to 192.168.1.0/24. Nothing goes out. The add-on has no ACL file, so
+the login itself could read other topics; the direction `in` and the single
+topic are set on the London side. Check: `netstat -tn | grep 192.168.1.8:1883`
+on the router, or `mosquitto_sub -h 192.168.8.1 -u ha-london -P ... -t frigate/reviews -v`.
 
 **Checks.** On the router: `logread -e site-agent | tail`,
 `/usr/bin/site-agent status` (`mode=enforce jumps=1` while the agent runs),
