@@ -1121,16 +1121,29 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           # Redis liveness probe (stacks/immich) cover that case. A second
           # outage within 1h of a reconnect waits for the "connected" line to
           # age out before it fires.
+          #
+          # WORKER START COUNTS AS A RECONNECT (2027-01-01). The "connected"
+          # line comes only from an api process that logged the warning
+          # itself; a freshly started api process begins with no state and
+          # stays silent when it finds the worker there. On the 2027-01-01
+          # cold start an old api pod warned at 01:31:39, all api pods
+          # restarted at 01:46, the worker started at 01:47:25 with 60 Redis
+          # connections, and no "connected" line ever came, so the alert held
+          # on a healthy worker until the warning aged out at 02:31. The
+          # worker's "Immich Microservices is running" line (logged after
+          # BullModule is up, so after it reached Redis) now clears it too.
+          # A worker that starts and later dies is caught as before, after
+          # that line ages out, or by the Redis liveness probe.
           name = "Immich"
           rules = [
             {
               alert  = "ImmichNoJobWorker"
-              expr   = "sum(count_over_time({namespace=\"immich\"} |= \"No microservices worker is connected\" [1h])) unless sum(count_over_time({namespace=\"immich\"} |= \"Microservices worker connected\" [1h]))"
+              expr   = "sum(count_over_time({namespace=\"immich\"} |= \"No microservices worker is connected\" [1h])) unless sum(count_over_time({namespace=\"immich\"} |~ \"Microservices worker connected|Immich Microservices is running\" [1h]))"
               for    = "5m"
               labels = { severity = "warning", subsystem = "immich" }
               annotations = {
                 summary     = "Immich job tier down — thumbnails/transcodes/ML jobs silently paused"
-                description = "An immich-api pod logged 'No microservices worker is connected' and no api pod has logged 'Microservices worker connected.' since, for 5m+: the single immich-worker (GPU job tier) is dead or can't reach Redis. Photo viewing keeps working; background jobs buffer in Redis until the worker returns. Check: kubectl -n immich get pods -l app=immich-worker. Design: docs/plans/2026-07-12-immich-horizontal-scaling-design.md §7. Worker gaps under 5m (rollouts, restarts) do not fire it."
+                description = "An immich-api pod logged 'No microservices worker is connected' and neither has an api pod logged 'Microservices worker connected.' nor the worker logged 'Immich Microservices is running' since, for 5m+: the single immich-worker (GPU job tier) is dead or can't reach Redis. Photo viewing keeps working; background jobs buffer in Redis until the worker returns. Check: kubectl -n immich get pods -l app=immich-worker. Design: docs/plans/2026-07-12-immich-horizontal-scaling-design.md §7. Worker gaps under 5m (rollouts, restarts) do not fire it."
               }
             },
           ]

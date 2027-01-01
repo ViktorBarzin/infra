@@ -148,9 +148,16 @@ resource "kubernetes_deployment" "subnet_router_probe" {
             name       = "tsbin"
             mount_path = "/tsbin"
           }
+          # cp writes the ~35 MB binary into the emptyDir, and on cgroup v2
+          # the dirty page cache is charged to this container's memcg. At
+          # 32Mi the copy was OOMKilled on the 2027-01-01 cold start, when
+          # the busy disk flushed slowly (KernelOOMKiller proc=cp on
+          # k8s-node5). The same fix as woodpecker-log-purge's cli init
+          # container; the pod's containers already request more than 64Mi,
+          # so the request costs nothing.
           resources {
-            requests = { cpu = "10m", memory = "16Mi" }
-            limits   = { memory = "32Mi" }
+            requests = { cpu = "10m", memory = "64Mi" }
+            limits   = { memory = "128Mi" }
           }
         }
         container {
