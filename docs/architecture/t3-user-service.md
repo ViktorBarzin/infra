@@ -44,7 +44,7 @@ systemd (system)
 
 ## Logs and alerts
 
-The unit appends the launcher's and the server's output to `~/.t3/userdata/logs/boot-service.log`, not the journal. Promtail ships it as `{job="devvm-t3", user="<user>"}`; `t3-update` logs to the journal (`identifier="t3-update"`).
+The unit appends the launcher's and the server's output to `~/.t3/userdata/logs/boot-service.log`, not the journal. Alloy ships it as `{job="devvm-t3", user="<user>"}` (`scripts/devvm-alloy.alloy`); `t3-update` logs to the journal (`identifier="t3-update"`).
 
 | Alert | Fires when |
 |---|---|

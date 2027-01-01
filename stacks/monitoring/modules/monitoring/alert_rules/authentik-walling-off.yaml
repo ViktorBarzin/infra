@@ -16,9 +16,13 @@ groups:
         # probe_success==0: with the broad valid_status_codes, a 404 carve-out
         # is success, and a 5xx/DNS/TLS failure is a DIFFERENT failure mode
         # already covered by reachability alerts — not a forward-auth wall.)
-        # for:10m rides out scrape blips / brief Traefik restarts.
-        expr: probe_failed_due_to_regex{job="blackbox-authentik-walloff"} == 1
-        for: 10m
+        # The job scrapes every 10m, so a plain instant selector sees a
+        # sample only in the 5m after each scrape and `for` would never
+        # accumulate. last_over_time over 15m always holds the latest probe;
+        # for: 20m then needs two failed probes in a row (10m apart), riding
+        # out one blip or a brief Traefik restart.
+        expr: last_over_time(probe_failed_due_to_regex{job="blackbox-authentik-walloff"}[15m]) == 1
+        for: 20m
         labels:
           severity: warning
           lane: security

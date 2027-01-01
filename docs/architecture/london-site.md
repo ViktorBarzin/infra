@@ -89,6 +89,7 @@ hardcoded in `/usr/share/gl-ngx/oui-access.lua`). A browser on the LAN using
 | WAN brute-force bans | A source that opens 5 new SSH connections within 60 s is dropped on SSH for 24 h; 20 new admin-page connections within 10 s drop it on 443 for 1 h. Each new attempt during a ban restarts the timer. Sofia's IPv6 ranges (`2001:470:5a7f::/48`, `2001:470:6f:43d::/64`) are exempt | firewall include `/etc/firewall.bruteforce` from `scripts/london-flint/wan-bruteforce.sh`, kept across upgrades via `/etc/sysupgrade.conf`; set by `provision.sh` | Kernel `recent` lists, IPv4 and IPv6, WAN (`eth1`) only, so the tunnel and the LAN are never counted. The exemption keeps `provision.sh` working over IPv6, which opens about ten connections in a row. Chosen over fail2ban and CrowdSec, which would need Python or a Go agent on a router with about 480 MB free, and which a firmware upgrade removes. A ban logs `wan-bruteforce ban ssh` or `ban admin` (kernel, `{job="syslog", host="flint-london"} |= "wan-bruteforce"`). Lift one with `echo -<address> > /proc/net/xt_recent/bf_ssh_ban` (or `bf_admin_ban`). Tested 2026-11-22 with the exemption removed: the 5th SSH connection and the 20th admin request from the devvm timed out. |
 | IPv6 | Native with the delegated /56 (set 2026-10-02) | GL → Network → IPv6 | Real addresses skip NAT and the ISP's IPv4 CGNAT. |
 | Tunnel MTU | `wireguard.peer_855.mtu '1350'`, as on OPNsense's `wg0` | GL's VPN client page shows it; `provision.sh` sets it | 1280 bytes of IPv6 pod packet plus 70 bytes of IPv6 VXLAN, so Calico's IPv6 traffic to dell-worker is never fragmented (`vpn.md`, "MTU"). Below 1280 Linux keeps no IPv6 on `wgclient1`; at the old 1200 the tunnel carried none. |
+| Router's own traffic to ha-sofia | IPv4 rule `router_to_ha_sofia_via_tunnel`: from loopback, to 192.168.1.8/32, table 1001, priority 5991 | `provision.sh` | The Mosquitto bridge that brings in `frigate/reviews` connects to 192.168.1.8:1883, which only the tunnel reaches from London (Sofia admits 10.3.2.6). mosquitto 2.0.15 ignores `bridge_bind_address`, so the rule picks the path and the source. |
 | IPv6 for dell-worker | London's `2001:470:5a7f:8::/64`, carved from Sofia's HE /48. `wireguard.peer_855.allowed_ips` adds `2001:470:5a7f::/48`; rule6 `london_v6_from_dell` (from the /64, table 1001, priority 5989) and `london_v6_to_dell` (to the /64, table main, 5988); route6 `sofia_v6_via_tunnel` (the /48 on `wgclient1`, table 1001) and `dell_worker_v6` (`::20/128` via the Precision's static link-local `fe80::8:20` on `lan`) | `provision.sh` sets all of them, so GL restarts and reboots keep them (netifd owns rule6 and route6 sections) | Only dell-worker's Calico IPv6 address, `2001:470:5a7f:8::20`, lives in the /64; it sits on the Precision's dummy `k8s-v6`, and its Wi-Fi routes the /48 to the Flint's link-local address (`playbooks/host_vars/dell-worker.yml`). The rules match by source and destination, not GL's `dst_net10_6` set, which stays empty: that set would send every household device's IPv6 to Sofia into the tunnel, where OPNsense admits only the /64, and break their IPv6 to Traefik. The 5988 rule sits ahead of GL's mark rules at 6000, which would send replies from Sofia to table 1001. No RA announces the /64 and `br-lan` holds no address in it, so no household device gets one. GL's IPv6 switch for the VPN client (`ipv6_enable`) stays off for the same reason. |
 
 ## Device roles
@@ -126,6 +127,7 @@ flowchart TD
   hosts --> dns["phpipam-import:<br/>name.viktorbarzin.lan"]
   agent -->|"presence, retained"| mq["Mosquitto on the Flint<br/>192.168.8.1:1883"]
   mq --> ha["ha-london MQTT integration"]
+  sofia["ha-sofia's Mosquitto<br/>192.168.1.8:1883"] -->|"bridge in: frigate/reviews only"| mq
 ```
 
 The role table is one list in the wifi app (`src/lib/roles.ts`,
@@ -249,7 +251,7 @@ devices away from laptops on one SSID (`role.leaves-lan-only`).
 | `/etc/site-agent.presence` | the trackers published, so a reboot does not leave a stale one |
 | `/etc/site-agent.mqtt/mosquitto_pub` | the agent's MQTT login as a `mosquitto_pub` options file, so the password is never on a command line |
 | `/etc/rc.d/S99site-agent` | boot link of the service; listed in `sysupgrade.conf` too, because sysupgrade keeps the init script but not its link |
-| `/etc/mosquitto/mosquitto.conf`, `/etc/mosquitto/passwd` | the broker for presence (below) |
+| `/etc/mosquitto/mosquitto.conf`, `/etc/mosquitto/passwd` | the broker for presence and the Frigate bridge (below); both mode 600, because the conf holds the bridge password |
 | uci `firewall.sa_guest_signin`, `firewall.sa_guest_tunnel` | the guest network's static rules |
 
 The report the agent sends holds the dynamic range, the DHCP leases and
@@ -324,6 +326,19 @@ ha-london's MQTT integration uses. The WAN and guest zones drop 1883.
 `/etc/mosquitto/passwd` (mode 600) holds the passwords in plain text:
 `mosquitto-nossl` is built without OpenSSL and compares the file as written,
 so a hashed line from `mosquitto_passwd` never matches.
+
+**Frigate bridge.** The same broker bridges in one topic, `frigate/reviews`,
+from ha-sofia's broker (the HAOS Mosquitto add-on at 192.168.1.8:1883, where
+Frigate in the Sofia cluster publishes). ha-london's kitchen alert triggers
+on it instead of polling Frigate's API. The bridge logs in as
+`frigate-london-bridge` (password Vault `secret/wifi` `mqtt_london_bridge`, a
+login in the add-on's `logins` list). The router's own traffic to
+192.168.1.8 takes the tunnel table by the uci rule
+`router_to_ha_sofia_via_tunnel` (priority 5991), so it leaves as 10.3.2.6;
+`bridge_bind_address` has no effect in mosquitto 2.0.15. Nothing goes out. The add-on has no ACL file, so
+the login itself could read other topics; the direction `in` and the single
+topic are set on the London side. Check: `netstat -tn | grep 192.168.1.8:1883`
+on the router, or `mosquitto_sub -h 192.168.8.1 -u ha-london -P ... -t frigate/reviews -v`.
 
 **Checks.** On the router: `logread -e site-agent | tail`,
 `/usr/bin/site-agent status` (`mode=enforce jumps=1` while the agent runs),
@@ -632,6 +647,7 @@ backup agent `hassio.proxmox`).
 | left out | `core_whisper` and `core_piper` since 2026-11-04 (about 520 MB of writes). Version Control (`4ab554b2_home-assistant-version-control`) since 2026-12-08 (Viktor): it has no published image, so each backup exported its locally built image, 93 s of the 2.9-minute run on 2026-12-07. The Pi froze at 05:01:30 on 2026-12-06 straight after that export finished, and the watchdog reset it at about 05:11. The config it tracks is in git (ha-london-config). To restore it, install it again from its repository and enter its options again, with the GitHub token from Vault `secret/viktor` `github_pat` |
 | missed run | A failed Sunday run is retried at 05:00 the next day (HA's catch-up backup): the 2026-12-06 freeze was followed by a good run on 2026-12-07 |
 | export | `scripts/pve-nfs-exports`, clients `10.3.2.6`, the Flint's tunnel address while it masquerades into the tunnel, and `192.168.8.103`, the Pi's own address when it does not, since ADR-0049 (2026-12-16). Until then the export named `192.168.1.2`, because OPNsense source-NATed London traffic to the Sofia home LAN to that address. An export limited to the Pi's own address would refuse it, which is how the Synology mount hung the Pi for 4 minutes on 2026-09-18 |
+| config in git | `/config` is a clone of GitHub `ViktorBarzin/ha-london-config`, committed by hand. It pushes over SSH with a per-repo deploy key with write access (`/config/.ssh/ha_london_config_deploy`, mode 600, set in the clone's `core.sshCommand` with `/config/.ssh/known_hosts`; a copy in Vault `secret/ha-london` `config_repo_deploy_key`). No token sits in the remote URL. |
 | copies | nfs-mirror carries the directory to sda nightly and offsite-sync (a legacy name for the On-site copy job) to the Synology (`docs/architecture/backup-dr.md`) |
 | alert | `HomeAssistantLondonBackupStale` pages when the newest `*.tar` there is over 8 days old or the metric is missing, from `ha-london-backup-status` on the host (hourly, `playbooks/pve-host.yml` tag `ha-london-backup`) |
 
@@ -778,7 +794,9 @@ time, so falling asleep after midnight counts for the evening before.
   then 36673). `/set_users.cgi` there changes the password, and the camera
   applies it only after `/reboot.cgi`. ONVIF answers on 10080.
 - **Frigate poll**: the REST sensor `sensor.day_kitchen_first_sighting` asks
-  `/api/events` for the first `Viktor` sighting since Wake every 30 s. It reads
+  `/api/events` for the first `Viktor` sighting since Wake every 5 minutes;
+  the step records the event's own start time,
+  so the interval only delays it. It reads
   `none` when there is none and `error` when Frigate does not answer. It calls
   `https://10.0.20.203` with `Host: frigate-london.viktorbarzin.lan` and basic
   auth as `ha-london` (password in Vault `secret/frigate` and in the Pi's
@@ -824,9 +842,14 @@ person comes into the kitchen. Package `/homeassistant/packages/kitchen_people.y
   alert gets their own push. Frigate's own web push is not used: it sends
   when the alert opens, before a face is matched, and not again when the name
   arrives, and its only repeat filter is a cooldown per camera.
-- `sensor.kitchen_people` polls `/api/review?cameras=london_kitchen&severity=alert`
-  every 10 s, by the same route and login as the Day timeline poll. Its state
-  lists `<alert id>=<name>`. Automation `kitchen_people_push` pushes;
+- `sensor.kitchen_people` is a trigger-based template sensor fed by MQTT
+  topic `frigate/reviews` (messages `new`, `update`, `end`, one per change of
+  a review item), filtered to camera `london_kitchen`, severity `alert` and
+  zone `kitchen`. Frigate publishes to ha-sofia's broker; the London router's
+  Mosquitto bridges in that one topic ("Frigate bridge" above), so nothing
+  polls Frigate. A 5-second local re-render turns a nameless alert into
+  `other` 45 s after it started. Attribute `reviews` holds the alerts of the
+  last 10 minutes. Its state lists `<alert id>=<name>`. Automation `kitchen_people_push` pushes;
   `input_text.kitchen_push_last` holds the start of the alert each name last
   pushed for.
 - Add a person: `POST /api/faces/<name>/create`, then

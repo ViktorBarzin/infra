@@ -21,7 +21,14 @@
 
 module.exports = {
   platform: 'forgejo',
-  endpoint: 'https://forgejo.viktorbarzin.me/api/v1/',
+  endpoint: 'http://forgejo.forgejo.svc.cluster.local/api/v1/',
+  // API calls and git go to Forgejo's in-cluster Service, not through Traefik
+  // (cuts needless public-path requests). gitUrl 'endpoint' builds the clone
+  // URL from the endpoint; 'default' would take clone_url from the API, which
+  // Forgejo builds from its public ROOT_URL. Links Renovate writes into pull
+  // requests and the dashboard are relative or point at the dependency's own
+  // source, so no Service address reaches a person.
+  gitUrl: 'endpoint',
   // Every Forgejo repo whose image runs in the cluster (40 on 2026-12-08).
   // Renovate works through them in this order, and prCommitsPerRunLimit is
   // shared, so the repos at the top land first. Each needs renovate-bot as a
@@ -106,7 +113,12 @@ module.exports = {
   // cache onto whichever node the pod lands on, and carries whatever Bun its
   // tag ships rather than the app's pin.
   binarySource: 'install',
-  hostRules: [{ matchHost: 'forgejo.viktorbarzin.me', allowInternal: true }],
+  // Both Forgejo names resolve to private addresses; the Service one is the
+  // endpoint, the public one stays for image and package references to it.
+  hostRules: [
+    { matchHost: 'forgejo.viktorbarzin.me', allowInternal: true },
+    { matchHost: 'forgejo.forgejo.svc.cluster.local', allowInternal: true },
+  ],
 
   // CVE fixes from osv.dev. They skip minimumReleaseAge (Renovate's
   // vulnerabilityAlerts defaults), but the app's own bunfig.toml wait still
@@ -146,7 +158,7 @@ module.exports = {
         'Our @viktorbarzin/* packages come from Forgejo\'s npm registry, where the apps install them from (app-stack ADR-0003, 2026-11-12); npmjs.org only carries a mirror that can lag',
       matchDatasources: ['npm'],
       matchPackageNames: ['@viktorbarzin/**'],
-      registryUrls: ['https://forgejo.viktorbarzin.me/api/packages/viktor/npm/'],
+      registryUrls: ['http://forgejo.forgejo.svc.cluster.local/api/packages/viktor/npm/'],
     },
     {
       description:

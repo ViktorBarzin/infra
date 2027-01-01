@@ -19,7 +19,7 @@
 # WHAT THIS COVERS
 #   the whole machine outside /home, as of the 2026-11-11 inventory
 #   (docs/plans/2026-11-11-disposable-devvm.md): the apt toolset and every
-#   third-party apt source, node, bun, bd, helm and promtail, the machine-wide
+#   third-party apt source, node, bun, bd, helm and alloy, the machine-wide
 #   PATH, the OIDC/secrets tooling, the enforced Claude config, /etc/skel, the
 #   apt source that delivers terminal-lobby, resource containment, the t3
 #   service layer and its units, the lobby's identity boundary, and the
@@ -82,14 +82,15 @@
     # beads_<version>_linux_amd64.tar.gz line of the release's checksums.txt.
     devvm_bd_version: "1.3.1"
     devvm_bd_sha256: 3219443a9734b89b93fb16ee8d65844759fa1b3cd3cf139c606b7353cfb0715c
-    # helm and promtail, pinned at the versions that were hand-installed here
-    # (adopted 2026-11-11). Checksums: get.helm.sh's helm-v<ver>-linux-amd64
-    # .tar.gz.sha256sum, and the promtail-linux-amd64.zip line of Loki's
-    # release SHA256SUMS.
+    # helm, pinned at the version that was hand-installed here (adopted
+    # 2026-11-11), and alloy, the log shipper (2027-01-01), at the version the
+    # cluster's Alloy runs. Checksums: get.helm.sh's helm-v<ver>-linux-amd64
+    # .tar.gz.sha256sum, and the alloy-linux-amd64.zip line of the Alloy
+    # release's SHA256SUMS.
     devvm_helm_version: "3.13.1"
     devvm_helm_sha256: 98c363564d00afd0cc3088e8f830f2a0eeb5f28755b3d8c48df89866374a1ed0
-    devvm_promtail_version: "3.5.1"
-    devvm_promtail_sha256: b70d5a5e259a64f6f9b6805bd42d725e50978bcd520fb46113a86cd8b418bbca
+    devvm_alloy_version: "1.23.0"
+    devvm_alloy_sha256: 4f29754be839b01d336fc5cc1432a78f8e8c1dc6b827cc92d9f5adfcea5a7863
     # Latest, not pinned: a tool, and nothing reads what it writes.
     kubelogin_url: https://github.com/int128/kubelogin/releases/latest/download/kubelogin_linux_amd64.zip
     # The toolchain behind scripts/tg and `homelab tf`. It writes shared state,
@@ -5420,7 +5421,7 @@
     # (after any transient timeout on 10.0.10.1) it never rotates back, and every
     # *.viktorbarzin.lan lookup on the box silently fails. That is exactly what
     # killed devvm->Loki journal shipping on 2026-09-26 22:42 UTC (infra#104):
-    # promtail could no longer resolve loki.viktorbarzin.lan while .me names,
+    # the shipper could no longer resolve loki.viktorbarzin.lan while .me names,
     # already pinned below, kept working.
     #
     # Fix: pin BOTH internal zones to Technitium (10.0.20.201 -- authoritative
@@ -5456,125 +5457,143 @@
       notify: restart systemd-resolved
 
     # ---- 8a-bis) the log shipper ---------------------------------------------
-    # scripts/devvm-promtail.yaml has described itself as the source of truth
-    # since it was written, but nothing applied it: /etc/promtail/config.yml was
-    # hand-deployed and dated 2026-07-09. The two were byte-identical when checked
-    # on 2026-09-01, so this task takes ownership without changing behaviour --
-    # and a committed change to the shipper now reaches the box instead of waiting
-    # for someone to remember.
-    #
-    # The identifier allowlist in that file is what gives Loki rules a label to
-    # select on. A rule keyed to an identifier missing from the allowlist matches
-    # nothing and reports no error, so the two files have to move together.
-    # The binary and unit, adopted 2026-11-11. Both were hand-installed; the
-    # unit is scripts/devvm-promtail.service, which setup-devvm.sh never
-    # installed either. Pinned at the running 3.5.1, whose release zip holds a
-    # byte-identical binary. The checksum is the release's SHA256SUMS line.
-    - name: Create the promtail release folder
-      tags: [promtail]
+    # Grafana Alloy ships the journal and two log files to Loki; the config,
+    # scripts/devvm-alloy.alloy, says what and why. It replaced promtail on
+    # 2027-01-01 (deprecated, and it pushed to Loki once a second; Alloy
+    # batches for 10 s). The identifier allowlist in the config is what gives
+    # Loki rules a label to select on. A rule keyed to an identifier missing
+    # from the allowlist matches nothing and reports no error, so the two
+    # files have to move together. Pinned release zip, checked against the
+    # release's SHA256SUMS; the zip goes once unpacked (146 MB).
+    - name: Create the alloy release folder
+      tags: [alloy]
       ansible.builtin.file:
-        path: "/usr/local/lib/promtail/{{ devvm_promtail_version }}"
+        path: "/usr/local/lib/alloy/{{ devvm_alloy_version }}"
         state: directory
         owner: root
         group: root
         mode: "0755"
       check_mode: false
 
-    - name: Look for the unpacked promtail
-      tags: [promtail]
+    - name: Look for the unpacked alloy
+      tags: [alloy]
       ansible.builtin.stat:
-        path: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64"
+        path: "/usr/local/lib/alloy/{{ devvm_alloy_version }}/alloy-linux-amd64"
         get_checksum: false
         get_mime: false
-      register: devvm_promtail_unpacked
+      register: devvm_alloy_unpacked
 
-    - name: Download promtail
-      tags: [promtail]
-      when: not devvm_promtail_unpacked.stat.exists
-      ansible.builtin.get_url:
-        url: "https://github.com/grafana/loki/releases/download/v{{ devvm_promtail_version }}/promtail-linux-amd64.zip"
-        dest: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64.zip"
-        checksum: "sha256:{{ devvm_promtail_sha256 }}"
-        mode: "0644"
+    - name: Download, unpack and make alloy executable
+      tags: [alloy]
+      when: not devvm_alloy_unpacked.stat.exists
       check_mode: false
+      block:
+        - name: Download alloy
+          ansible.builtin.get_url:
+            url: "https://github.com/grafana/alloy/releases/download/v{{ devvm_alloy_version }}/alloy-linux-amd64.zip"
+            dest: "/usr/local/lib/alloy/{{ devvm_alloy_version }}/alloy-linux-amd64.zip"
+            checksum: "sha256:{{ devvm_alloy_sha256 }}"
+            mode: "0644"
 
-    - name: Unpack promtail
-      tags: [promtail]
-      ansible.builtin.unarchive:
-        src: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64.zip"
-        dest: "/usr/local/lib/promtail/{{ devvm_promtail_version }}"
-        remote_src: true
-        creates: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64"
+        - name: Unpack alloy
+          ansible.builtin.unarchive:
+            src: "/usr/local/lib/alloy/{{ devvm_alloy_version }}/alloy-linux-amd64.zip"
+            dest: "/usr/local/lib/alloy/{{ devvm_alloy_version }}"
+            remote_src: true
+            creates: "/usr/local/lib/alloy/{{ devvm_alloy_version }}/alloy-linux-amd64"
 
-    - name: Make the unpacked promtail executable
-      tags: [promtail]
+        - name: Make the unpacked alloy executable
+          ansible.builtin.file:
+            path: "/usr/local/lib/alloy/{{ devvm_alloy_version }}/alloy-linux-amd64"
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Remove the alloy release zip
+          ansible.builtin.file:
+            path: "/usr/local/lib/alloy/{{ devvm_alloy_version }}/alloy-linux-amd64.zip"
+            state: absent
+
+    - name: Point alloy at the pinned version
+      tags: [alloy]
       ansible.builtin.file:
-        path: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64"
-        owner: root
-        group: root
-        mode: "0755"
-      when: not ansible_check_mode
-
-    - name: Point promtail at the pinned version
-      tags: [promtail]
-      ansible.builtin.file:
-        src: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64"
-        dest: /usr/local/bin/promtail
+        src: "/usr/local/lib/alloy/{{ devvm_alloy_version }}/alloy-linux-amd64"
+        dest: /usr/local/bin/alloy
         state: link
         force: true
-      notify: restart promtail
+      notify: restart alloy
 
-    - name: Install the promtail unit
-      tags: [promtail]
+    - name: Install the alloy unit
+      tags: [alloy]
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../scripts/devvm-promtail.service"
-        dest: /etc/systemd/system/promtail.service
+        src: "{{ playbook_dir }}/../scripts/alloy-host.service"
+        dest: /etc/systemd/system/alloy.service
         owner: root
         group: root
         mode: "0644"
-      notify: [reload systemd, restart promtail]
+      notify: [reload systemd, restart alloy]
 
-    - name: Create the promtail config directory
-      tags: [promtail]
+    - name: Create the alloy config directory
+      tags: [alloy]
       ansible.builtin.file:
-        path: /etc/promtail
+        path: /etc/alloy
         state: directory
         owner: root
         group: root
         mode: "0755"
 
-    # The positions file lives here. A new box lacks it, and promtail then
-    # logs "error writing positions file" and re-ships the last 12 h of the
-    # journal on every restart (seen on the 2026-11-11 drill).
-    - name: Create the promtail positions directory
-      tags: [promtail]
-      ansible.builtin.file:
-        path: /var/lib/promtail
-        state: directory
-        owner: root
-        group: root
-        mode: "0755"
-
-    # The config carries the secret masking (2026-11-11), so a file promtail
-    # rejects must not replace a working one: promtail would stop shipping
-    # and the masking would go with it on the next start.
-    - name: Deploy the promtail config
-      tags: [promtail]
+    # The config carries the secret masking, so a file Alloy rejects must not
+    # replace a working one: Alloy would stop shipping and the masking would
+    # go with it on the next start.
+    - name: Deploy the alloy config
+      tags: [alloy]
       ansible.builtin.copy:
-        src: ../scripts/devvm-promtail.yaml
-        dest: /etc/promtail/config.yml
+        src: ../scripts/devvm-alloy.alloy
+        dest: /etc/alloy/config.alloy
         owner: root
         group: root
         mode: "0644"
-        validate: /usr/local/bin/promtail -check-syntax -config.file=%s
-      notify: restart promtail
+        validate: /usr/local/bin/alloy validate %s
+      notify: restart alloy
 
-    - name: Enable promtail
-      tags: [promtail]
+    # promtail, the shipper before Alloy (2026-06-11 to 2027-01-01). Stopped
+    # before Alloy starts, so the two never ship the same lines.
+    - name: Look for the retired promtail unit
+      tags: [alloy]
+      ansible.builtin.stat:
+        path: /etc/systemd/system/promtail.service
+        get_checksum: false
+        get_mime: false
+      register: devvm_promtail_unit
+
+    - name: Stop and disable promtail
+      tags: [alloy]
+      when: devvm_promtail_unit.stat.exists
       ansible.builtin.systemd_service:
         name: promtail
+        state: stopped
+        enabled: false
+
+    - name: Remove promtail
+      tags: [alloy]
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/promtail.service
+        - /usr/local/bin/promtail
+        - /usr/local/lib/promtail
+        - /etc/promtail
+        - /var/lib/promtail
+      notify: reload systemd
+
+    - name: Enable alloy
+      tags: [alloy]
+      ansible.builtin.systemd_service:
+        name: alloy
         enabled: true
         state: started
+        daemon_reload: true
 
     # ---- 8b) node_exporter textfile collector -------------------------------
     # tl-session-watch (terminal-lobby package) writes per-session pane memory
@@ -6850,14 +6869,14 @@
     # container's networking with it. This owns one table and deletes only that.
 
     # agent-api's trace is the record of everything a caller asked this box to
-    # do, so it is kept for 30 days on disk and then it goes. Promtail ships the
+    # do, so it is kept for 30 days on disk and then it goes. Alloy ships the
     # same file to Loki, which is where cluster-wide search and the longer
     # history live; this only bounds the local copy.
     # 0700, not 0755. The trace holds Muse's verbatim request and a full
     # replay of the run, and ancamilea, emo and breakglass all have shells on
     # this box. agent-api picks the trace file's own mode, and a Go
     # os.OpenFile(..., 0666) under the default umask lands at 0644, so the
-    # directory is what has to close it. Promtail reads it as root either way,
+    # directory is what has to close it. Alloy reads it as root either way,
     # and logrotate is told `su {{ devvm_agent_api_user }}` below, so nothing
     # needs group access — which is also why this is 0700 rather than 0750
     # root:adm: adm membership can grow later without anyone rereading this.
@@ -7259,9 +7278,9 @@
         name: prometheus-node-exporter
         state: restarted
 
-    - name: restart promtail
+    - name: restart alloy
       ansible.builtin.systemd_service:
-        name: promtail
+        name: alloy
         state: restarted
 
     # Re-reads /etc/systemd/resolved.conf.d and drops the pinned-to-public

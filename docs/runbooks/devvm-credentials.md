@@ -172,7 +172,7 @@ sudo VAULT_ADDR=https://vault.viktorbarzin.me bash -c 'VAULT_TOKEN="$(cat "/home
 ```
 
 sudo writes every `VAR=value` on its command line, and every variable named
-in `--preserve-env=`, into `/var/log/auth.log` as `ENV=...`, and promtail ships
+in `--preserve-env=`, into `/var/log/auth.log` as `ENV=...`, and Alloy ships
 that to Loki for 26 weeks. So root reads the token from the admin's
 `~/.vault-token` inside the command; the logged line holds only the path.
 

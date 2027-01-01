@@ -200,7 +200,7 @@ func fleetRun(e fleetEnv, slug string, all bool) error {
 	if err != nil {
 		return err
 	}
-	creds, err := readFleetCreds(e.kv)
+	creds, err := e.creds()
 	if err != nil {
 		return err
 	}
@@ -488,7 +488,7 @@ func fleetStatusRows(e fleetEnv, cursors map[string]string) ([]fleetSiteStatus, 
 	var sitesErr error
 	var wg sync.WaitGroup
 	wg.Go(func() { sites, _, sitesErr = readFleetSites(e.kv) })
-	creds, credsErr := readFleetCreds(e.kv)
+	creds, credsErr := e.creds()
 	var nodes []headscaleNode
 	var nodesErr error
 	if credsErr == nil {

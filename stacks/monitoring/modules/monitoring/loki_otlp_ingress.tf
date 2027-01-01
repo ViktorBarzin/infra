@@ -3,7 +3,7 @@
 # devvm POST OTLP/HTTP to /otlp/v1/logs, which Loki 3.x serves directly — no
 # collector and no Alloy receiver in between.
 #
-# Separate from loki-write-ingress (the .lan host rpi-sofia's promtail uses)
+# Separate from loki-write-ingress (the .lan push endpoint)
 # for a TLS reason. The wildcard certificate covers *.viktorbarzin.me only, so
 # a .lan host fails hostname verification; promtail and curl work around that
 # with insecure_skip_verify and -k. Claude's exporter runs inside the Claude
