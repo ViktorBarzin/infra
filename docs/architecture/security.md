@@ -547,6 +547,13 @@ tile; on 2026-11-22 that was 46 requests in 21 s, which tripped
 itself (`OriginStatus` 0 in the access log), so a banned client's retries
 cannot renew its own ban; before it, one false positive stacked 24 decisions
 over five hours.
+`viktor/auth-fallback-no-credentials` drops the 401s the auth-proxy's
+Emergency Access fallback sends, during an Authentik outage, to requests that
+carried no password (`downstream_X-Auth-Fallback-Credentials: none` in the
+access log). Those are signed-in tabs and apps still polling, and they banned
+the home address twice (2026-12-27, 2027-01-01). A wrong Emergency Access
+password (`sent`) still counts: `viktor/auth-fallback-bf` bans after 5 inside
+about a minute, which the POST-only `http-generic-401-bf` never caught.
 The local `crowdsecurity/http-429-abuse` override does not count the 429s the
 Wrongmove app answers itself under `/api/` (`OriginStatus` 429 on the
 `wrongmove-wrongmove-wrongmove-viktorbarzin-me` router). The app limits each

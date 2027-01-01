@@ -69,7 +69,7 @@ resource "helm_release" "traefik" {
   namespace        = kubernetes_namespace.traefik.metadata[0].name
   create_namespace = false
   name             = "traefik"
-  repository = "oci://ghcr.io/traefik/helm"
+  repository       = "oci://ghcr.io/traefik/helm"
   chart            = "traefik"
   # Pinned so a refreshed helm repo index never upgrades the chart implicitly.
   # Bump deliberately, with a values migration and a re-vendor of crds/.
@@ -682,8 +682,11 @@ resource "helm_release" "traefik" {
             "Referer"              = "keep"
             "X-Authentik-Username" = "keep"
             "X-Auth-Fallback"      = "keep"
-            "Sec-Fetch-Dest"       = "keep"
-            "Sec-Fetch-Mode"       = "keep"
+            # Response-only, set by the auth-proxy @fallback_auth (none|sent);
+            # CrowdSec tells outage 401s from password guesses with it.
+            "X-Auth-Fallback-Credentials" = "keep"
+            "Sec-Fetch-Dest"              = "keep"
+            "Sec-Fetch-Mode"              = "keep"
           }
         }
       }
@@ -1299,6 +1302,20 @@ resource "kubernetes_config_map" "auth_proxy_config" {
       # rule AuthentikForwardAuthFallbackActive (stacks/monitoring loki.tf)
       # can tell a break-glass response from a 401 the outpost itself passed
       # through. Same fields as the image's "main" format plus the marker.
+      # Whether a request answered by @fallback_auth carried a password. A
+      # request with none is a page or poll that was signed in through
+      # Authentik and is now challenged because Authentik is down; a request
+      # with one that still gets 401 is a wrong Emergency Access password.
+      # CrowdSec reads the response header below from Traefik's access log: it
+      # ignores the first kind (stacks/crowdsec viktor/auth-fallback-no-
+      # credentials whitelist), so an Authentik outage bans nobody, and bans
+      # on the second (viktor/auth-fallback-bf). Only presence is exposed,
+      # never the value.
+      map $http_authorization $fallback_credentials {
+          ""      none;
+          default sent;
+      }
+
       log_format fallback '$remote_addr - $remote_user [$time_local] "$request" '
                           '$status $body_bytes_sent "$http_referer" '
                           '"$http_user_agent" "$http_x_forwarded_for" auth_fallback=1';
@@ -1441,6 +1458,7 @@ resource "kubernetes_config_map" "auth_proxy_config" {
               add_header X-authentik-name "" always;
               add_header X-authentik-groups "" always;
               add_header X-Auth-Fallback "true" always;
+              add_header X-Auth-Fallback-Credentials $fallback_credentials always;
               root /usr/share/nginx/fallback;
               try_files /ok =403;
           }

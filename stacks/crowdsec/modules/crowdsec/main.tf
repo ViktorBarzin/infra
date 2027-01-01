@@ -77,6 +77,28 @@ locals {
         behavior: http:bruteforce
         remediation: true
     YAML
+    # Emergency Access password guessing. While the Authentik outpost is down
+    # the auth-proxy nginx (stacks/traefik, @fallback_auth) gates every
+    # forward-auth host with one basic-auth password. A browser sends that as
+    # a GET with an Authorization header, which LePresidente/http-generic-
+    # 401-bf (POST only) never counted. A wrong password answers 401 with
+    # X-Auth-Fallback-Credentials: sent; 5 inside roughly a minute from one
+    # address bans (Viktor, 2027-01-01). Requests with no password are the
+    # outage itself and are dropped by viktor/auth-fallback-no-credentials.
+    "auth-fallback-bf.yaml" = <<-YAML
+      type: leaky
+      name: viktor/auth-fallback-bf
+      description: "Repeated wrong Emergency Access passwords on the sign-in proxy fallback"
+      filter: "evt.Meta.log_type == 'http_access-log' && evt.Parsed.status == '401' && evt.Unmarshaled.traefik?.['downstream_X-Auth-Fallback'] == 'true' && evt.Unmarshaled.traefik?.['downstream_X-Auth-Fallback-Credentials'] == 'sent'"
+      groupby: "evt.Meta.source_ip"
+      leakspeed: "12s"
+      capacity: 5
+      blackhole: 5m
+      labels:
+        service: http
+        behavior: http:bruteforce
+        remediation: true
+    YAML
     # Actual Budget (budget-viktor / budget-anca) password guessing. A wrong
     # password on POST /account/login answers 400 (reason invalid-password),
     # and Actual's own limiter answers 429 after 5 failures in 15 minutes
@@ -570,6 +592,33 @@ locals {
         - >
           evt.Parsed.status == '403' &&
           evt.Unmarshaled.traefik?.OriginStatus == 0
+    ---
+    name: viktor/auth-fallback-no-credentials
+    description: "Don't score the sign-in proxy's outage 401s to requests without a password"
+    # When the Authentik outpost fails, the auth-proxy nginx (stacks/traefik,
+    # @fallback_auth) answers every forward-auth request with a 401 Emergency
+    # Access challenge, marked X-Auth-Fallback: true. A healthy Authentik never
+    # answers 401 (it redirects), so these 401s come from the outage, not from
+    # the client: an open tab or app polling a signed-in host. Scored, they
+    # banned the home address twice, on 2026-12-27 (Terminal, 79 fallback
+    # 401s) and 2027-01-01 (26), through LePresidente/http-generic-401-bf; any
+    # other client polling through an outage would be banned the same way.
+    #
+    # Only requests that sent no password are exempt
+    # (X-Auth-Fallback-Credentials: none, set by nginx from the Authorization
+    # header). A wrong Emergency Access password (sent) is still scored, by
+    # viktor/auth-fallback-bf. 401s an app returns itself have OriginStatus
+    # set and no marker, so they are untouched, as are OwnTracks' Traefik
+    # basic-auth 401s. The downstream_* keys are in evt.Unmarshaled.traefik
+    # only (Traefik's accessLog.fields.headers keeps them, stacks/traefik).
+    whitelist:
+      reason: "sign-in proxy outage 401 to a request without a password, not client behaviour"
+      expression:
+        - >
+          evt.Parsed.status == '401' &&
+          evt.Unmarshaled.traefik?.OriginStatus == 0 &&
+          evt.Unmarshaled.traefik?.["downstream_X-Auth-Fallback"] == 'true' &&
+          evt.Unmarshaled.traefik?.["downstream_X-Auth-Fallback-Credentials"] == 'none'
   YAML
 }
 
