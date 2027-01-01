@@ -27,3 +27,26 @@ groups:
         annotations:
           summary: "Loki is discarding log samples ({{ $value | printf \"%.2f\" }}/s)"
           description: "loki_discarded_samples_total is increasing, so log lines are being dropped and will never be queryable. Check the `reason` label: stream_limit means the global stream cap (see LokiStreamLimitNear); rate_limit means ingestion throughput; per_stream_rate_limit means one very chatty stream. Runbook: docs/architecture/monitoring.md."
+      - alert: LokiRulerEvaluationsFailing
+        # The Loki ruler runs every Loki-ruler alert and recording rule
+        # (loki.tf, ~30 groups), through the same read path as Grafana and
+        # ad-hoc queries. This is the read-path alert that matters: a slow
+        # ad-hoc query is accepted, a Loki alert that cannot evaluate is a
+        # blind spot. It replaces ContainerMemoryThrashing for Loki, which
+        # is left out of that rule because long history scans fill Loki's
+        # limit with chunk page cache (2027-01-01). Iterations were never
+        # missed in the 26 weeks to 2027-01-01, not even while Loki thrashed
+        # on 2026-12-28 and 2027-01-01; backtested, this expression was true
+        # 6 times in those 26 weeks, 20-35 min each (2026-09-06, 09-09,
+        # 12-02, 12-06, 12-07 twice), while single failures stay below it.
+        expr: |
+          (sum(increase(loki_prometheus_rule_evaluation_failures_total[30m])) > 3)
+          or
+          (sum(increase(loki_prometheus_rule_group_iterations_missed_total[30m])) > 0)
+        for: 10m
+        labels:
+          severity: warning
+          subsystem: loki
+        annotations:
+          summary: "Loki ruler: {{ $value | printf \"%.0f\" }} failed or missed rule evaluations in 30m"
+          description: "The Loki ruler failed or skipped rule evaluations, so some Loki-ruler alerts or recording rules are not running. Find the groups with `sum by (rule_group) (increase(loki_prometheus_rule_evaluation_failures_total[30m]))` and `... iterations_missed_total`. One group failing: its LogQL is broken or too heavy (Loki logs the error at warn). Every group failing or missing: Loki's read path is down or starved; check loki-0's restarts, `rate(container_pressure_io_stalled_seconds_total{container=\"loki\"}[10m])` and who is running heavy queries (docs/architecture/monitoring.md, Loki row)."

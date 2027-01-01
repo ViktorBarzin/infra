@@ -703,10 +703,19 @@ groups:
       # and runs the full test monthly at 04:00, so during a restore this
       # alert only restates a known, accepted cost. Outside a restore the
       # primary is alerted as before.
+      # Loki (monitoring/loki, the only container named loki) is left out
+      # (2027-01-01, Viktor's call). Its limit is also its read cache: every
+      # chunk a query reads is page cache charged to its cgroup, so any long
+      # history query fills the limit and then waits on disk. Its Go heap
+      # stayed at 0.69 GiB while usage rose from 1.45 to 7.1 GiB of 8Gi under
+      # a 2-month query_range sweep (IO stall 0.52), and at ~0.5 GB of
+      # chunks per day no limit holds a multi-month scan. Long scans are
+      # accepted as disk-bound; LokiRulerEvaluationsFailing (alert_rules/
+      # loki.yaml) watches the cost that matters, the Loki alert lane.
       - alert: ContainerMemoryThrashing
         expr: |
           max by (namespace, container) (
-            sum by (namespace, pod, container) (rate(container_pressure_io_stalled_seconds_total{container!="", pod!~"scan-vulnerabilityreport-.+", namespace!="pg-restore-test"}[10m])) > 0.2
+            sum by (namespace, pod, container) (rate(container_pressure_io_stalled_seconds_total{container!~"|loki", pod!~"scan-vulnerabilityreport-.+", namespace!="pg-restore-test"}[10m])) > 0.2
             and on (namespace, pod, container)
             (
               max by (namespace, pod, container) (container_memory_usage_bytes{container!=""})

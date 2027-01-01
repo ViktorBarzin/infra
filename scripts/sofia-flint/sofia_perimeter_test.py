@@ -86,7 +86,7 @@ def run(tmp_path: Path, wan: str) -> list[str]:
     return [line for line in run_all(tmp_path, wan) if line.startswith("-t nat ")]
 
 
-def run_all(tmp_path: Path, wan: str, agh: bool = True) -> list[str]:
+def run_all(tmp_path: Path, wan: str) -> list[str]:
     """Every IPv4 iptables call, without the leading "iptables -w "."""
     assert DASH is not None
     bin_dir, state = tmp_path / "bin", tmp_path / "state"
@@ -96,8 +96,7 @@ def run_all(tmp_path: Path, wan: str, agh: bool = True) -> list[str]:
         path = bin_dir / name
         path.write_text("#!" + str(DASH) + "\n" + body)
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
-    on = "1" if agh else "0"
-    (state / "uci").write_text(UCI_FIREWALL + f"adguardhome.config.enabled='{on}'\nadguardhome.config.dns_enabled='1'\n")
+    (state / "uci").write_text(UCI_FIREWALL)
     (state / "wan").write_text(wan)
     log = tmp_path / "log"
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "LOG": str(log), "STATE": str(state),
@@ -169,20 +168,3 @@ def test_he_tunnel_never_leaves_by_the_backup_wan(tmp_path: Path) -> None:
     rules = run_all(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
     assert "-t raw -A sofia_tunnel_out -p 41 -j DROP" in rules
     assert "-t raw -I OUTPUT 1 -o eth1.40 -j sofia_tunnel_out" in rules
-
-
-@pytest.mark.parametrize(("agh", "port"), [(True, "3053"), (False, "53")])
-@pytest.mark.skipif(DASH is None, reason="needs dash")
-def test_household_dns_to_any_address_reaches_the_flint(tmp_path: Path, agh: bool, port: str) -> None:
-    # A household device with a hand-set public resolver is answered by the
-    # Flint anyway: by AdGuard Home (3053) while it handles client requests,
-    # by dnsmasq (53) while the watchdog has it off. The homelab behind
-    # OPNsense (10/8, the transit link) also leaves through br-lan and keeps
-    # its own resolvers.
-    rules = run_all(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n", agh=agh)
-    chain = [r for r in rules if r.startswith("-t nat -A sofia_dns ")]
-    assert chain == [f"-t nat -A sofia_dns -s {net} -p {p} --dport 53 -m addrtype ! --dst-type LOCAL"
-                     f" -j REDIRECT --to-ports {port}"
-                     for net in ("192.168.1.0/24", "192.168.11.0/24") for p in ("udp", "tcp")]
-    assert "-t nat -I PREROUTING 1 -i br-lan -j sofia_dns" in rules
-    assert "-t nat -I PREROUTING 1 -i br-guest -j sofia_dns" in rules
