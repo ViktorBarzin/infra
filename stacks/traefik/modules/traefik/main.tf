@@ -1399,6 +1399,13 @@ resource "kubernetes_config_map" "auth_proxy_config" {
           # and the ClusterIP load-balances, so the second attempt lands on the
           # other endpoint in almost every case.
           location /outpost.goauthentik.io/auth/traefik {
+              # Without this nginx ignores @retry_auth's own error_page (a
+              # second error_page hop), so a refused or unavailable outpost
+              # ended in a bare 502 after the retry instead of Emergency
+              # Access; only a first-try timeout (504) ever reached the
+              # fallback. Measured 2027-01-01 by running this config against
+              # a closed port: 2 connects, then 502; with this on, 401.
+              recursive_error_pages on;
               proxy_pass http://authentik;
               proxy_http_version 1.1;
               proxy_set_header Connection "";
