@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,7 +76,7 @@ func mtWantCheckBlocker(t *testing.T, blockers []mtBlocker, want string) {
 func TestMaintenance_checkReadOnly_onlyThePrecisionBlocksToday(t *testing.T) {
 	env, _, _, _ := mtCheckFixture(t)
 	rep, out := mtRunCheck(t, env)
-	if len(rep.Apps) != len(rep.Set.Moved) || len(rep.Apps) != 12 {
+	if len(rep.Apps) != len(rep.Set.Moved) || len(rep.Apps) != 14 {
 		t.Fatalf("apps %d moved %d", len(rep.Apps), len(rep.Set.Moved))
 	}
 	for _, b := range rep.Blockers {
@@ -141,7 +142,7 @@ func TestMaintenance_checkReportsSet_printsSetTwinsAndStays(t *testing.T) {
 	env, _, _, _ := mtCheckFixture(t)
 	_, out := mtRunCheck(t, env)
 	for _, want := range []string{
-		"Moved set: 12 Deployments, 4.1 GiB of memory (the Precision has 48 GB)",
+		"Moved set: 14 Deployments, 4.2 GiB of memory (the Precision has 48 GB)",
 		"GROUP          MOVED APP",
 		"no group       vaultwarden/vaultwarden        512.0 MiB  vaultwarden.viktorbarzin.me",
 		"1-critical     ledger/ledger",
@@ -163,6 +164,8 @@ func TestMaintenance_checkReportsSet_printsSetTwinsAndStays(t *testing.T) {
 		"  bigdata/bigdata: database bigdata uses 2.0 GiB, over 1 GiB",
 		"  orders/worker: env QUEUE_URL (container worker) calls moved sibling Service cache.orders",
 		"  pages/sync: volume data is NFS",
+		"  stremio/stremio: container stremio asks for nvidia.com/gpu, which the Precision does not run",
+		"Note: island-proxy answers 503 on these paths, whose Deployments stay: stremio.viktorbarzin.me/\n",
 		"Note: island-proxy answers 503 on these paths, whose Deployments stay: pages.viktorbarzin.me/_state, pages.viktorbarzin.me/sync",
 		"Blockers (3)",
 	} {
@@ -416,4 +419,40 @@ func TestMaintenance_checkBlocksDatabaseRoundTrip(t *testing.T) {
 		}
 	}
 	t.Fatalf("blockers %v lack %q", rep.Blockers, want)
+}
+
+// check.fits: a trial Twin requests only cpu 10m and memory 32Mi
+// (drill.trial), so no trial shows the moved set overflowing the
+// Precision. check notes when the Twins' summed requests exceed the
+// node's allocatable, without blocking: start still opens the window and
+// the scheduler places Twins by restart group (tier.placement). It says
+// nothing when they fit.
+func TestMaintenance_checkNotesTwinsThatDoNotFit(t *testing.T) {
+	node := func(cpu, mem string) []byte {
+		return []byte(`{"metadata":{"name":"dell-worker"},"status":{"allocatable":{"cpu":"` + cpu + `","memory":"` + mem + `"},"conditions":[{"type":"Ready","status":"True"}]}}`)
+	}
+	env, kube, ha, _ := mtCheckFixture(t)
+	mtReady(t, &env, kube, ha)
+	kube.put("", "nodes", "dell-worker", node("50m", "1Mi"))
+	rep, _ := mtRunCheck(t, env)
+	for _, want := range []string{"request cpu ", "request memory "} {
+		if !slices.ContainsFunc(rep.Info, func(i string) bool { return strings.Contains(i, want) }) {
+			t.Fatalf("check.fits: notes %v lack %q", rep.Info, want)
+		}
+	}
+	for _, b := range rep.Blockers {
+		if strings.Contains(b.Reason, "allocatable") {
+			t.Fatalf("check.fits: blocker %q; an overcommit must not stop start (tier.placement)", b.Reason)
+		}
+	}
+
+	env, kube, ha, _ = mtCheckFixture(t)
+	mtReady(t, &env, kube, ha)
+	kube.put("", "nodes", "dell-worker", node("64", "256Gi"))
+	rep, _ = mtRunCheck(t, env)
+	for _, i := range rep.Info {
+		if strings.Contains(i, "allocatable") {
+			t.Fatalf("check.fits: note %q for a set that fits", i)
+		}
+	}
 }

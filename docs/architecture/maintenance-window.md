@@ -78,7 +78,7 @@ A Deployment stays in Sofia, with the reason in `check`'s report, when:
 
 The relational rules repeat until nothing changes, because a Deployment that stays can make a caller stay.
 
-Hosts come from Ingress rules and from the `Host(...)` matches of Traefik IngressRoutes (**move.hosts**). A host outside every tunnel's domains is noted, and the Island does not serve it. When a moved Deployment shares a host with one that stays, the host still moves, and `island-proxy` answers 503 on the staying Deployment's paths (**move.partial-host**).
+Hosts come from Ingress rules and from the `Host(...)` matches of Traefik IngressRoutes (**move.hosts**). A host outside every tunnel's domains is noted, and the Island does not serve it. When a moved Deployment shares a host with one that stays, the host still moves, and `island-proxy` answers 503 on the staying Deployment's paths (**move.partial-host**). stremio.viktorbarzin.me is one: the player, which asks for a GPU, stays, so `/` answers 503, and stremio-setup serves `/setup` from its Twin.
 
 ### Priority and start order
 
@@ -269,12 +269,19 @@ A **Twin trial** checks that a Twin starts and answers, with Sofia untouched (**
 | Labels | `island-trial: <app>` in place of the app's labels, so no Sofia Service selects it | the app's labels plus `island-twin: "true"`, so the app's Service selects it |
 | NetworkPolicy | ingress only from the node IP; egress only to the node IP and to DNS on the public resolvers | Ingress only: the node IP, namespace `traefik` and the Twins of the namespace |
 | Reached by | `island-proxy`, by hostPort | `island-proxy` by hostPort, and Sofia Traefik through the Service |
+| Requests | its limits, but cpu 10m and memory 32Mi, or less when the container asks for less, and `0` ephemeral storage when it has a limit | memory request pinned to the limit |
 
 Because a trial Twin reaches nothing outside the Island, an app that calls an outside API as it starts can fail its trial and still work in a window.
+
+A trial Twin runs in the app's namespace beside the running Sofia app, so its requests count against Kyverno's per-namespace ResourceQuota `tier-quota` (requests.cpu, requests.memory, limits.memory, pods). A window scales the Sofia app to 0 first; a trial does not. So a trial Twin, and each copy helper of a trial (database copy job, volume sender and receiver, rclone), keeps its limits and requests as little as the namespace LimitRange `tier-defaults` allows, which sets no minimum. The trial then does not exhaust requests.cpu or requests.memory, so the quota does not refuse the trial Twin, or a replacement Sofia pod, on those. The trial Twin's limits still count in full against limits.memory and pods. So before the trials the CLI keeps room in each quota for one more pod of the namespace's largest Sofia Deployment, a Sablier-parked one at 0 included, since a visit wakes it, and for the trial's copy helpers. An app whose trial Twin does not fit in what is left sits the trial out, and its skip line names the quota key. The quota then never refuses a Sofia pod because of the trial. The trial checks that the app starts and answers with its data; whether the moved set fits the Precision is `check`'s memory sum.
 
 ### Probes
 
 Each batch judges itself by the status class of `/` (2xx to 5xx), fetched over public HTTPS from the devvm (**drill.pass**): every moved host before the batch opens, which is the baseline; each app's hosts after its `twin` step, every 5 s until the class matches the baseline, for 60 s at most; every Protected app host every 30 s while a `drill` verb or `end` runs; every moved host and every Protected app host after `end`. Nothing probes between the return of `drill app` or `drill nice-to-have` and the start of `end`. A batch passes when its steps and `end` exit 0 and no probe drifts. In `outage`, a host served from the Island or by a **Saved page** is not drift. The HTTP client and the clock are injected, so the tests run with neither.
+
+### Degraded hosts
+
+Some Moved apps work only in part without a Sofia service that Viktor accepted they lose, and the list names that service under `absent.namespaces.<ns>`. cinemeta-proxy's nginx resolves names through kube-dns at `10.96.0.10`, which forwards to CoreDNS in Sofia, so on the Island it answers 502. A host whose serving Moved apps all read such a namespace Absent service may answer 5xx at `local-gate`, `public-gate`, the switch probe and `outage-hold` (**gate.absent-degraded**). The CLI prints `<host>/ answered <code>: degraded: needs <names>`, and a Drill batch records `<host>: needs <names>` in its `degraded` list, beside `skipped`, instead of a failure. A shared Absent service does not count, because every app loses it. No answer, or a 5xx from any other host, still fails. The probe after `end` stays strict, because Sofia runs the service again. Trial Twins get no outside egress to hide this.
 
 ### The cut
 

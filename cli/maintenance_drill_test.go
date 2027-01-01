@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	sigsyaml "sigs.k8s.io/yaml"
 )
@@ -980,5 +981,240 @@ func TestDrillIslandFit_SkipReasonNamesAMemberBlocker(t *testing.T) {
 	moved, skipped, _ := mtDrillIslandFit(mtPrecision{}, rep, mtDrillNiceToHave, []mtApp{x, y}, nil)
 	if len(moved) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0], "x/x with its Database group: x/y: host y.viktorbarzin.me") {
 		t.Fatalf("moved %v skipped %q", moved, skipped)
+	}
+}
+
+// drill.trial: a trial Twin runs beside the Sofia app in its namespace, so
+// it keeps its limits but requests as little as it may: cpu 10m and
+// memory 32Mi, or its limit when that is lower, and no ephemeral storage.
+// Then it does not exhaust the requests.cpu and requests.memory of the
+// namespace's ResourceQuota; its limits count in full. An extended resource keeps its request, which must
+// equal its limit. The window's Twin is untouched.
+func TestDrillTrial_TwinRequestsLittle(t *testing.T) {
+	q := resource.MustParse
+	a := wfMoved()[1]
+	tw := wfTwins()[a.key()]
+	tw.Deployment.Spec.Template.Spec = corev1.PodSpec{
+		InitContainers: []corev1.Container{{Name: "migrate", Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: q("500m"), corev1.ResourceMemory: q("1Gi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: q("1Gi")}}}},
+		Containers: []corev1.Container{
+			{Name: "app", Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: q("1"), corev1.ResourceMemory: q("2Gi"), corev1.ResourceEphemeralStorage: q("2Gi"), "nvidia.com/gpu": q("1")},
+				Limits:   corev1.ResourceList{corev1.ResourceCPU: q("2"), corev1.ResourceMemory: q("2Gi"), corev1.ResourceEphemeralStorage: q("20Gi"), "nvidia.com/gpu": q("1")}}},
+			{Name: "tiny", Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: q("5m"), corev1.ResourceMemory: q("16Mi")},
+				Limits:   corev1.ResourceList{corev1.ResourceCPU: q("5m"), corev1.ResourceMemory: q("16Mi")}}},
+			{Name: "bare", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: q("64Mi")}}},
+		},
+	}
+	list, err := parseMtList([]byte(wfListYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep, _ := mtTrialTwin(tw, list.Precision)
+	spec := dep.Spec.Template.Spec
+	str := func(l corev1.ResourceList) string {
+		var out []string
+		for k, v := range l {
+			out = append(out, string(k)+"="+v.String())
+		}
+		slices.Sort(out)
+		return strings.Join(out, ",")
+	}
+	for _, c := range []struct {
+		got       corev1.ResourceRequirements
+		req, lims string
+	}{
+		{spec.InitContainers[0].Resources, "cpu=10m,memory=32Mi", "memory=1Gi"},
+		{spec.Containers[0].Resources, "cpu=10m,ephemeral-storage=0,memory=32Mi,nvidia.com/gpu=1", "cpu=2,ephemeral-storage=20Gi,memory=2Gi,nvidia.com/gpu=1"},
+		{spec.Containers[1].Resources, "cpu=5m,memory=16Mi", "cpu=5m,memory=16Mi"},
+		{spec.Containers[2].Resources, "cpu=10m,memory=32Mi", "memory=64Mi"},
+	} {
+		if got := str(c.got.Requests); got != c.req {
+			t.Errorf("drill.trial: requests %s, want %s", got, c.req)
+		}
+		if got := str(c.got.Limits); got != c.lims {
+			t.Errorf("drill.trial: limits %s, want %s", got, c.lims)
+		}
+	}
+	if r := tw.Deployment.Spec.Template.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory]; r.String() != "2Gi" {
+		t.Fatalf("mtTrialTwin changed the Twin it copied: %s", r.String())
+	}
+}
+
+// drill.trial: the trial's copy helpers run in the app's namespace beside
+// the Sofia app, so they request little and keep their limit; a window's
+// helpers, which run while the Sofia app is at 0, request their limit.
+func TestDrillTrial_HelpersRequestLittle(t *testing.T) {
+	helpers := func(w *wfWorld) map[string]corev1.ResourceRequirements {
+		out := map[string]corev1.ResourceRequirements{}
+		for _, a := range w.applied {
+			var p corev1.Pod
+			if err := sigsyaml.Unmarshal([]byte(a.yaml), &p); err != nil || p.Kind != "Pod" || !strings.Contains(p.Name, "mt-") {
+				continue
+			}
+			out[a.name] = p.Spec.Containers[0].Resources
+		}
+		if len(out) == 0 {
+			t.Fatal("no helper pod was applied")
+		}
+		return out
+	}
+	w := newWfWorld(t)
+	if err := wfDrill(t, w.env(&bytes.Buffer{}), "trial"); err != nil {
+		t.Fatalf("trial: %v", err)
+	}
+	for name, r := range helpers(w) {
+		mem, cpu, lim := r.Requests[corev1.ResourceMemory], r.Requests[corev1.ResourceCPU], r.Limits[corev1.ResourceMemory]
+		if mem.String() != "32Mi" || cpu.String() != "10m" || lim.String() != "512Mi" {
+			t.Errorf("drill.trial: helper %s requests cpu %s memory %s, limit %s", name, cpu.String(), mem.String(), lim.String())
+		}
+	}
+	w = newWfWorld(t)
+	if err := mtStart(context.Background(), w.env(&bytes.Buffer{})); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	for name, r := range helpers(w) {
+		if mem := r.Requests[corev1.ResourceMemory]; mem.String() != "512Mi" {
+			t.Errorf("start: helper %s requests memory %s", name, mem.String())
+		}
+	}
+}
+
+// wfCinemeta adds cinemeta, an app that resolves names through kube-dns
+// (10.96.0.10), which the list records as an Absent service of namespace
+// stremio, and wfAbsentEnv is the fake env with that list: with Sofia
+// gone, cinemeta answers 502.
+func wfCinemeta(w *wfWorld, group string) mtApp {
+	a := mtApp{Namespace: "stremio", Deployment: "cinemeta", Absent: []string{"10.96.0.10"},
+		Routes: []mtRoute{{Host: "cinemeta.viktorbarzin.me", Path: "/", Tunnel: "sof", Auth: mtAuthAnonymous, Service: "cinemeta", ServicePort: 80, TargetPort: 8080}},
+		Ports:  []mtPort{{Service: "cinemeta", Port: 80, TargetPort: 8080, HostPort: 18105, HTTP: true}}}
+	w.moved = append(w.moved, a)
+	w.twins[a.key()] = mtTwin{App: a, Deployment: wfTwinDeploy(a), NetworkPolicy: wfNetpol(a)}
+	w.putDeploy("stremio", "cinemeta", 1, "cinemeta", "nginx:1")
+	w.putNS("stremio", group)
+	return a
+}
+
+func wfAbsentEnv(t *testing.T, w *wfWorld, out *bytes.Buffer) mtWindowEnv {
+	t.Helper()
+	raw := wfListYAML + "absent:\n  shared: [mail.viktorbarzin.me]\n  namespaces:\n    stremio: [10.96.0.10]\n"
+	list, err := parseMtList([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := w.env(out)
+	env.List, env.ListYAML = list, []byte(raw)
+	return env
+}
+
+// gate.absent-degraded: a host whose serving Moved apps all need an Absent
+// service of their own namespace may answer 5xx at the local and public
+// gates; start reports it as degraded and goes on.
+func TestMaintenanceStart_GateAbsentDegraded_NamespaceAbsentMay5xx(t *testing.T) {
+	w := newWfWorld(t)
+	wfCinemeta(w, "2-user-facing")
+	w.codes["cinemeta.viktorbarzin.me"] = 502
+	var out bytes.Buffer
+	if err := mtStart(context.Background(), wfAbsentEnv(t, w, &out)); err != nil {
+		t.Fatalf("start: %v\nout:\n%s", err, out.String())
+	}
+	want := "cinemeta.viktorbarzin.me/ answered 502: degraded: needs 10.96.0.10"
+	if strings.Count(out.String(), want) != 2 { // the local and the public gate
+		t.Fatalf("gate.absent-degraded: want %q from both gates in\n%s", want, out.String())
+	}
+}
+
+// gate.absent-degraded: a shared Absent service, or none, does not excuse
+// a 5xx, nor does no answer at all.
+func TestMaintenanceStart_GateAbsentDegraded_Other5xxFails(t *testing.T) {
+	for name, edit := range map[string]func(*wfWorld){
+		"shared absent only": func(w *wfWorld) { w.moved[len(w.moved)-1].Absent = []string{"mail.viktorbarzin.me"} },
+		"no absent":          func(w *wfWorld) { w.moved[len(w.moved)-1].Absent = nil },
+		"no answer":          func(w *wfWorld) { w.codes["cinemeta.viktorbarzin.me"] = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWfWorld(t)
+			a := wfCinemeta(w, "2-user-facing")
+			w.codes["cinemeta.viktorbarzin.me"] = 502
+			edit(w)
+			w.twins[a.key()] = mtTwin{App: w.moved[len(w.moved)-1], Deployment: wfTwinDeploy(a), NetworkPolicy: wfNetpol(a)}
+			err := mtStart(context.Background(), wfAbsentEnv(t, w, &bytes.Buffer{}))
+			if err == nil || !strings.Contains(err.Error(), "step local-gate (window)") || !strings.Contains(err.Error(), "cinemeta.viktorbarzin.me/") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+// gate.absent-degraded, drill.trial: the trial records the host as
+// degraded, beside skipped, and passes.
+func TestDrillTrial_GateAbsentDegraded_Recorded(t *testing.T) {
+	w := newWfWorld(t)
+	wfCinemeta(w, "2-user-facing")
+	w.codes["cinemeta.viktorbarzin.me"] = 502
+	var out bytes.Buffer
+	if err := wfDrill(t, wfAbsentEnv(t, w, &out), "trial"); err != nil {
+		t.Fatalf("trial: %v\nout:\n%s", err, out.String())
+	}
+	want := []string{"cinemeta.viktorbarzin.me: needs 10.96.0.10"}
+	if r := w.drills[mtDrillTrial]; r.Result != mtDrillPass || !slices.Equal(r.Degraded, want) {
+		t.Fatalf("record %+v", r)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "Drill trial passed") || !strings.Contains(last, "degraded: "+want[0]) {
+		t.Fatalf("last line %q", last)
+	}
+}
+
+// gate.absent-degraded, drill.pass: after its switch, a degraded host
+// that answers 5xx is recorded as degraded, not as drift, and the probe
+// does not wait out the 60 s for it; once the app is back in Sofia the
+// host must answer as at the baseline again.
+func TestDrillPass_GateAbsentDegraded_SwitchProbe(t *testing.T) {
+	w := newWfWorld(t)
+	wfCinemeta(w, "3-nice-to-have")
+	wfPassed(w, mtDrillTrial)
+	w.fail = func(call string) error {
+		switch call {
+		case "apply Deployment stremio/cinemeta-twin":
+			w.codes["cinemeta.viktorbarzin.me"] = 502
+		case "scale stremio/cinemeta 1":
+			w.codes["cinemeta.viktorbarzin.me"] = 200
+		}
+		return nil
+	}
+	var out bytes.Buffer
+	env := wfAbsentEnv(t, w, &out)
+	before := w.now
+	if err := wfDrill(t, env, "app", "stremio"); err != nil {
+		t.Fatalf("drill app: %v\nout:\n%s", err, out.String())
+	}
+	if w.now.Sub(before) >= mtSwitchTimeout {
+		t.Fatalf("the switch probe waited %s for a degraded host", w.now.Sub(before))
+	}
+	if err := mtEnd(context.Background(), env); err != nil {
+		t.Fatalf("end: %v\nout:\n%s", err, out.String())
+	}
+	if r := w.drills[mtDrillApp]; r.Result != mtDrillPass || !slices.Equal(r.Degraded, []string{"cinemeta.viktorbarzin.me: needs 10.96.0.10"}) {
+		t.Fatalf("record %+v", r)
+	}
+	// Back in Sofia, a 5xx is drift again.
+	w = newWfWorld(t)
+	wfCinemeta(w, "3-nice-to-have")
+	wfPassed(w, mtDrillTrial)
+	w.fail = func(call string) error {
+		if call == "apply Deployment stremio/cinemeta-twin" {
+			w.codes["cinemeta.viktorbarzin.me"] = 502
+		}
+		return nil
+	}
+	env = wfAbsentEnv(t, w, &bytes.Buffer{})
+	if err := wfDrill(t, env, "app", "stremio"); err != nil {
+		t.Fatalf("drill app: %v", err)
+	}
+	if err := mtEnd(context.Background(), env); err == nil || !strings.Contains(err.Error(), "after the batch closed, cinemeta.viktorbarzin.me answered 5xx") {
+		t.Fatalf("end: %v", err)
 	}
 }

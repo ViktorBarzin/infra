@@ -528,6 +528,11 @@ func mtHelperLabels(app mtApp) map[string]string {
 	return map[string]string{mtManagedByLabel: mtManagedBy, mtAppLabel: mtAppLabelValue(app)}
 }
 
+// trial says whether the session is a Twin trial (drill.trial).
+func (s *mtSession) trial() bool {
+	return s.win != nil && s.win.Drill != nil && s.win.Drill.Batch == mtDrillTrial
+}
+
 // mtHelperPod is a pod the CLI starts in an app namespace: a one-shot job
 // (restartPolicy Never, it exits) or a holder for kubectl exec (it sleeps).
 // onNode pins it to the Precision.
@@ -543,6 +548,10 @@ func (s *mtSession) helperPod(app mtApp, name, image string, command []string, e
 			VolumeMounts: mounts,
 			Resources:    mtiMemory("512Mi"),
 		}},
+	}
+	if s.trial() {
+		// It runs beside the Sofia app, under its namespace's quota.
+		spec.Containers[0].Resources = mtTrialRequests(spec.Containers[0].Resources)
 	}
 	if uid != nil {
 		spec.Containers[0].SecurityContext = mtiRunAs(*uid)

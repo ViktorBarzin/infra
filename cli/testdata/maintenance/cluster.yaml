@@ -1311,3 +1311,221 @@ items:
               name: plotting-book
               port:
                 number: 80
+# stremio: the player asks for a GPU, a device resource, so it stays
+# (move.rules); stremio-setup shares its host on /setup and moves
+# (move.partial-host); cinemeta-proxy resolves through kube-dns, an Absent
+# service of its namespace only (absent.namespaces.stremio), so it moves and
+# its host may answer 5xx during a window (gate.absent-degraded).
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: stremio
+    labels:
+      restart-group: 2-user-facing
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: stremio
+    namespace: stremio
+    labels:
+      app: stremio
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: stremio
+    template:
+      metadata:
+        labels:
+          app: stremio
+      spec:
+        nodeSelector:
+          nvidia.com/gpu.present: "true"
+        containers:
+        - name: stremio
+          image: example/stremio:1
+          resources:
+            limits:
+              memory: 2Gi
+              ephemeral-storage: 20Gi
+              nvidia.com/gpu: "1"
+            requests:
+              cpu: 100m
+              memory: 512Mi
+              ephemeral-storage: 2Gi
+          ports:
+          - containerPort: 8080
+            name: http
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: stremio
+    namespace: stremio
+  spec:
+    selector:
+      app: stremio
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8080
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: stremio-setup
+    namespace: stremio
+    labels:
+      app: stremio-setup
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: stremio-setup
+    template:
+      metadata:
+        labels:
+          app: stremio-setup
+      spec:
+        containers:
+        - name: nginx
+          image: nginx:1
+          resources:
+            limits:
+              memory: 48Mi
+            requests:
+              cpu: 5m
+              memory: 16Mi
+          ports:
+          - containerPort: 8080
+            name: http
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: stremio-setup
+    namespace: stremio
+  spec:
+    selector:
+      app: stremio-setup
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8080
+- apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: cinemeta-proxy-nginx
+    namespace: stremio
+  data:
+    default.conf: |
+      server {
+        listen 8080;
+        resolver 10.96.0.10 ipv6=off valid=30s;
+        location / {
+          proxy_pass https://v3-cinemeta.strem.io;
+        }
+      }
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: cinemeta-proxy
+    namespace: stremio
+    labels:
+      app: cinemeta-proxy
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: cinemeta-proxy
+    template:
+      metadata:
+        labels:
+          app: cinemeta-proxy
+      spec:
+        containers:
+        - name: nginx
+          image: nginx:1
+          resources:
+            limits:
+              memory: 64Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          ports:
+          - containerPort: 8080
+            name: http
+          volumeMounts:
+          - name: nginx-conf
+            mountPath: /etc/nginx/conf.d/default.conf
+            subPath: default.conf
+        volumes:
+        - name: nginx-conf
+          configMap:
+            name: cinemeta-proxy-nginx
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: cinemeta-proxy
+    namespace: stremio
+  spec:
+    selector:
+      app: cinemeta-proxy
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8080
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: stremio
+    namespace: stremio
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: stremio.viktorbarzin.me
+      http:
+        paths:
+        - path: /
+          pathType: ImplementationSpecific
+          backend:
+            service:
+              name: stremio
+              port:
+                number: 80
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: stremio-setup
+    namespace: stremio
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: stremio.viktorbarzin.me
+      http:
+        paths:
+        - path: /setup
+          pathType: ImplementationSpecific
+          backend:
+            service:
+              name: stremio-setup
+              port:
+                number: 80
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: cinemeta
+    namespace: stremio
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: cinemeta.viktorbarzin.me
+      http:
+        paths:
+        - path: /
+          pathType: ImplementationSpecific
+          backend:
+            service:
+              name: cinemeta-proxy
+              port:
+                number: 80

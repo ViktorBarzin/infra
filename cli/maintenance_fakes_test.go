@@ -368,6 +368,7 @@ func publicResolver() *fakeMtResolver {
 	return &fakeMtResolver{answers: map[string][]string{
 		"smtp-relay.brevo.com":    {"1.179.115.1"},
 		"nnjg0i-du.myshopify.com": {"23.227.38.74"},
+		"v3-cinemeta.strem.io":    {"104.21.31.50"},
 	}}
 }
 

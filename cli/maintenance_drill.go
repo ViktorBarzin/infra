@@ -9,12 +9,14 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
@@ -125,6 +127,10 @@ type mtDrillRecord struct {
 	// Skipped are the apps a trial did not try: those that sat it out and
 	// those whose trial Twin stayed Pending.
 	Skipped []string `json:"skipped,omitempty"`
+	// Degraded are the hosts that answered 5xx while their apps lacked an
+	// Absent service of their namespace, as "<host>: needs <names>"
+	// (gate.absent-degraded).
+	Degraded []string `json:"degraded,omitempty"`
 }
 
 const (
@@ -577,7 +583,6 @@ func mtDrillIslandFit(p mtPrecision, rep mtCheckReport, batch string, moved []mt
 }
 
 // mtCronJobBlockerDBs are the moved databases an unsuspended CronJob
-// writes, read from its move.stopped-writer blocker (mtDBGroups).
 func mtCronJobBlockerDBs(reason string) ([]string, bool) {
 	rest, ok := strings.CutPrefix(reason, "CronJob ")
 	if !ok {
@@ -741,13 +746,15 @@ func (s *mtSession) protectedTick(ctx context.Context) {
 
 // settle polls a host every mtPollEvery until its class matches the
 // baseline, for mtSwitchTimeout at most, and says what it last answered.
-func (s *mtSession) settle(ctx context.Context, host string) (bool, int) {
+// A host with needs stops at a 5xx too, which its Absent services excuse
+// (gate.absent-degraded); the caller tells the two apart.
+func (s *mtSession) settle(ctx context.Context, host string, needs []string) (bool, int) {
 	want := s.win.Drill.Baseline[host]
 	deadline := s.env.Now().Add(mtSwitchTimeout)
 	for {
 		c := s.probe(ctx, host)
-		if c == want {
-			return true, c
+		if c == want || (len(needs) > 0 && c == 5) {
+			return c == want, c
 		}
 		if ctx.Err() != nil || !s.env.Now().Before(deadline) {
 			return false, c
@@ -766,8 +773,9 @@ func (s *mtSession) switchProbe(ctx context.Context, app mtApp) error {
 	if ph, err := s.twinPhase(ctx, app, s.twins[app.key()]); err == nil && ph == mtTwinPending {
 		return nil
 	}
+	needs := s.absentNeeds()
 	for _, h := range mtAppHosts(app) {
-		if ok, c := s.settle(ctx, h); !ok {
+		if ok, c := s.settle(ctx, h, needs[h]); !ok && !s.degraded(h, needs[h], c, mtClassText(c)) {
 			s.drillFail(fmt.Sprintf("%s answered %s for %s after the switch of %s; it answered %s when the batch opened",
 				h, mtClassText(c), mtSwitchTimeout, app.key(), mtClassText(s.win.Drill.Baseline[h])))
 		}
@@ -823,13 +831,15 @@ func (s *mtSession) drillRecordStep() mtStep {
 			if d.StepError != "" {
 				s.drillFail(d.StepError)
 			}
+			// The apps are back in Sofia, which runs their Absent services:
+			// a 5xx is drift again.
 			for _, h := range sortedKeys(d.Baseline) {
-				if ok, c := s.settle(ctx, h); !ok {
+				if ok, c := s.settle(ctx, h, nil); !ok {
 					s.drillFail(fmt.Sprintf("after the batch closed, %s answered %s; it answered %s when the batch opened", h, mtClassText(c), mtClassText(d.Baseline[h])))
 				}
 			}
 			rec := mtDrillRecord{Time: s.env.Now().UTC().Truncate(time.Second), Result: mtDrillPass,
-				Failed: d.Failed, Namespaces: d.Namespaces, Skipped: d.Skipped}
+				Failed: d.Failed, Namespaces: d.Namespaces, Skipped: d.Skipped, Degraded: d.Degraded}
 			if len(d.Failed) > 0 {
 				rec.Result = mtDrillFail
 			}
@@ -845,12 +855,20 @@ func (s *mtSession) drillRecordStep() mtStep {
 }
 
 // drillVerdict reports a closed batch's recorded result, naming the apps
-// it did not try, and fails when anything drifted or failed.
+// it did not try and the hosts that served degraded, and fails when
+// anything drifted or failed.
 func (s *mtSession) drillVerdict() error {
 	d := s.win.Drill
-	var skipped string
+	var notes []string
 	if len(d.Skipped) > 0 {
-		skipped = fmt.Sprintf(" (not tried: %s)", strings.Join(d.Skipped, ", "))
+		notes = append(notes, "not tried: "+strings.Join(d.Skipped, ", "))
+	}
+	if len(d.Degraded) > 0 {
+		notes = append(notes, "degraded: "+strings.Join(d.Degraded, "; "))
+	}
+	var skipped string
+	if len(notes) > 0 {
+		skipped = " (" + strings.Join(notes, "; ") + ")"
 	}
 	if len(d.Failed) == 0 {
 		fmt.Fprintf(s.env.Out, "Drill %s passed, recorded in %s%s.\n", d.Batch, mtDrillRecordPath, skipped)
@@ -914,8 +932,19 @@ func (s *mtSession) runTrial(ctx context.Context) error {
 		s.drillFail("open the Island: " + err.Error())
 		return s.closeTrial(ctx)
 	}
+	// Each namespace's quota is judged once, before the trial adds to it.
+	room := map[string]error{}
 	for _, app := range s.moved {
-		if err := mtRunSteps(ctx, s.trialAppSteps(app), s.record(ctx), s.env.Out); errors.Is(err, errMtTrialSitOut) {
+		if _, seen := room[app.key()]; !seen {
+			maps.Copy(room, s.trialQuotaRoom(ctx, app.Namespace))
+		}
+	}
+	for _, app := range s.moved {
+		err := room[app.key()]
+		if err == nil {
+			err = mtRunSteps(ctx, s.trialAppSteps(app), s.record(ctx), s.env.Out)
+		}
+		if errors.Is(err, errMtTrialSitOut) {
 			fmt.Fprintf(s.env.Out, "  skipped %v\n", err)
 			s.drillSkip(app.key())
 		} else if err != nil {
@@ -1239,6 +1268,11 @@ func mtTrialTwin(tw mtTwin, p mtPrecision) (appsv1.Deployment, networkingv1.Netw
 	dep.Labels = labels()
 	dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{mtTrialLabel: mtAppLabelValue(app)}}
 	dep.Spec.Template.Labels = labels()
+	for _, cs := range [][]corev1.Container{dep.Spec.Template.Spec.InitContainers, dep.Spec.Template.Spec.Containers} {
+		for i := range cs {
+			cs[i].Resources = mtTrialRequests(cs[i].Resources)
+		}
+	}
 
 	host := func(ip string) string {
 		if a, err := netip.ParseAddr(ip); err == nil && a.Is6() {
@@ -1279,6 +1313,236 @@ func mtTrialTwin(tw mtTwin, p mtPrecision) (appsv1.Deployment, networkingv1.Netw
 		},
 	}
 	return dep, np
+}
+
+// mtTrialFloor is what a trial Twin or a trial's helper pod requests: a
+// trial checks that the app starts and answers with its data, not where it
+// fits, which check's memory sum covers. tier-defaults sets no minimum.
+var mtTrialFloor = corev1.ResourceList{
+	corev1.ResourceCPU:    resource.MustParse("10m"),
+	corev1.ResourceMemory: resource.MustParse("32Mi"),
+}
+
+// mtTrialRequests keeps a container's limits and lowers its cpu and memory
+// requests to mtTrialFloor, or to a lower request or limit it already has,
+// and its ephemeral-storage request to nothing. A trial Twin runs beside
+// the Sofia app in its namespace, so what it requests counts against the
+// namespace's ResourceQuota (tier-quota), whose requests.cpu and
+// requests.memory would otherwise refuse the trial Twin, or a Sofia pod
+// while the trial Twin holds the quota (drill.trial). The limits still
+// count in full against its limits.memory and pods, so trialQuotaRoom
+// sits an app out when they would leave no room for a Sofia pod. An
+// extended resource or hugepages keeps its request, which must equal its
+// limit.
+func mtTrialRequests(r corev1.ResourceRequirements) corev1.ResourceRequirements {
+	out := corev1.ResourceRequirements{Limits: r.Limits.DeepCopy(), Requests: r.Requests.DeepCopy(), Claims: r.Claims}
+	if out.Requests == nil {
+		out.Requests = corev1.ResourceList{}
+	}
+	for name, floor := range mtTrialFloor {
+		q := floor.DeepCopy()
+		for _, l := range []corev1.ResourceList{r.Requests, r.Limits} {
+			if v, ok := l[name]; ok && v.Cmp(q) < 0 {
+				q = v.DeepCopy()
+			}
+		}
+		out.Requests[name] = q
+	}
+	// A request left out defaults to the limit, so a limited one is 0.
+	delete(out.Requests, corev1.ResourceEphemeralStorage)
+	if _, ok := r.Limits[corev1.ResourceEphemeralStorage]; ok {
+		out.Requests[corev1.ResourceEphemeralStorage] = resource.MustParse("0")
+	}
+	return out
+}
+
+// trialQuotaRoom says, for each Moved app of namespace ns, whether its
+// Twin trial fits the namespace's ResourceQuotas: nil, an error that wraps
+// errMtTrialSitOut, or an error reading them. A trial Twin and its copy
+// helpers run beside the Sofia apps, and their limits count in full
+// against tier-quota's limits.memory and pods (drill.trial). Each quota
+// keeps room for one more pod of the namespace's largest running Sofia
+// Deployment, the pod a rollout, a restart or a Sablier wake adds, and for the largest
+// set of copy helpers, which run while the earlier trial Twins hold
+// theirs; apps in start order take what is left, and an app whose trial
+// Twin does not fit sits the trial out. So the quota never refuses a
+// Sofia pod because of the trial.
+func (s *mtSession) trialQuotaRoom(ctx context.Context, ns string) map[string]error {
+	var apps []mtApp
+	for _, a := range s.moved {
+		if a.Namespace == ns {
+			apps = append(apps, a)
+		}
+	}
+	out := map[string]error{}
+	fail := func(err error) map[string]error {
+		for _, a := range apps {
+			out[a.key()] = fmt.Errorf("%s: trial quota check: %w", a.key(), err)
+		}
+		return out
+	}
+	quotas, err := mtListInto[corev1.ResourceQuota](ctx, s.env.Kube, ns, "resourcequotas", "")
+	if err != nil {
+		return fail(err)
+	}
+	ranges, err := mtListInto[corev1.LimitRange](ctx, s.env.Kube, ns, "limitranges", "")
+	if err != nil {
+		return fail(err)
+	}
+	deps, err := mtListInto[appsv1.Deployment](ctx, s.env.Kube, ns, "deployments", "")
+	if err != nil {
+		return fail(err)
+	}
+	def, defReq := corev1.ResourceList{}, corev1.ResourceList{}
+	for _, lr := range ranges {
+		for _, it := range lr.Spec.Limits {
+			if it.Type == corev1.LimitTypeContainer {
+				mtAddMissing(def, it.Default)
+				mtAddMissing(defReq, it.DefaultRequest)
+			}
+		}
+	}
+	// reserve is one more pod of the largest Sofia Deployment and the
+	// largest set of copy helpers, per quota key. A Deployment Sablier
+	// parks at 0 counts: a visit wakes it during the trial.
+	reserve := corev1.ResourceList{}
+	for _, d := range deps {
+		off := d.Spec.Replicas != nil && *d.Spec.Replicas == 0 && d.Labels[mtSablierEnable] != "true"
+		if d.Labels[mtManagedByLabel] == mtManagedBy || off {
+			continue
+		}
+		mtMaxInto(reserve, mtQuotaUsage(d.Spec.Template.Spec, def, defReq))
+	}
+	helpers := corev1.ResourceList{}
+	for _, a := range apps {
+		tw := s.twins[a.key()]
+		n := 0
+		switch {
+		case len(tw.PVCCopies) > 0:
+			n = 2 // a sender and a receiver
+		case len(tw.Databases) > 0 || len(tw.BucketKeys) > 0:
+			n = 1
+		}
+		one := mtQuotaUsage(s.helperPod(a, "mt-quota", mtiJobImage, nil, nil, nil, nil, false, nil).Spec, def, defReq)
+		set := corev1.ResourceList{}
+		for range n {
+			mtAddInto(set, one)
+		}
+		mtMaxInto(helpers, set)
+	}
+	mtAddInto(reserve, helpers)
+	taken := corev1.ResourceList{}
+	for _, a := range apps {
+		dep, _ := mtTrialTwin(s.twins[a.key()], s.list.Precision)
+		need := mtQuotaUsage(dep.Spec.Template.Spec, def, defReq)
+		for _, rq := range quotas {
+			hard, used := rq.Status.Hard, rq.Status.Used
+			if len(hard) == 0 {
+				hard = rq.Spec.Hard
+			}
+			for _, key := range slices.Sorted(maps.Keys(hard)) {
+				n, ok := need[key]
+				if !ok || n.IsZero() {
+					continue
+				}
+				free := hard[key].DeepCopy()
+				free.Sub(used[key])
+				left := free.DeepCopy()
+				left.Sub(taken[key])
+				left.Sub(reserve[key])
+				if left.Cmp(n) < 0 {
+					r := reserve[key]
+					out[a.key()] = fmt.Errorf("%s %w: ResourceQuota %s/%s has %s %s free; its trial Twin needs %s, and %s stays free for the copy helpers and one more Sofia pod",
+						a.key(), errMtTrialSitOut, ns, rq.Name, key, free.String(), n.String(), r.String())
+				}
+			}
+		}
+		if out[a.key()] == nil {
+			mtAddInto(taken, need)
+			out[a.key()] = nil
+		}
+	}
+	return out
+}
+
+// mtQuotaUsage is what one pod of spec counts against a ResourceQuota:
+// pods, requests.<r> and bare <r>, and limits.<r>, after the defaults a
+// LimitRange gives a container that sets no limit (def) or no request and
+// no limit (defReq); a request left out with a limit set is the limit.
+// Like mtPodRequest it takes the containers' and sidecars' sum, or the
+// largest other init container when that is more.
+func mtQuotaUsage(spec corev1.PodSpec, def, defReq corev1.ResourceList) corev1.ResourceList {
+	of := func(c corev1.Container) (req, lim corev1.ResourceList) {
+		req, lim = defReq.DeepCopy(), def.DeepCopy()
+		if req == nil {
+			req = corev1.ResourceList{}
+		}
+		if lim == nil {
+			lim = corev1.ResourceList{}
+		}
+		maps.Copy(lim, c.Resources.Limits)
+		maps.Copy(req, c.Resources.Limits)
+		maps.Copy(req, c.Resources.Requests)
+		return req, lim
+	}
+	total := func(limits bool) corev1.ResourceList {
+		pick := func(c corev1.Container) corev1.ResourceList {
+			req, lim := of(c)
+			if limits {
+				return lim
+			}
+			return req
+		}
+		sum, maxInit := corev1.ResourceList{}, corev1.ResourceList{}
+		for _, c := range spec.Containers {
+			mtAddInto(sum, pick(c))
+		}
+		for _, c := range spec.InitContainers {
+			if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+				mtAddInto(sum, pick(c))
+			} else {
+				mtMaxInto(maxInit, pick(c))
+			}
+		}
+		mtMaxInto(sum, maxInit)
+		return sum
+	}
+	out := corev1.ResourceList{corev1.ResourcePods: resource.MustParse("1")}
+	for n, q := range total(false) {
+		out[n] = q
+		out[corev1.ResourceName("requests."+string(n))] = q
+	}
+	for n, q := range total(true) {
+		out[corev1.ResourceName("limits."+string(n))] = q
+	}
+	return out
+}
+
+// mtAddInto adds l to into, resource by resource.
+func mtAddInto(into, l corev1.ResourceList) {
+	for n, v := range l {
+		q := into[n].DeepCopy()
+		q.Add(v)
+		into[n] = q
+	}
+}
+
+// mtMaxInto raises each resource of into to l's where l's is more.
+func mtMaxInto(into, l corev1.ResourceList) {
+	for n, v := range l {
+		if cur, ok := into[n]; !ok || v.Cmp(cur) > 0 {
+			into[n] = v.DeepCopy()
+		}
+	}
+}
+
+// mtAddMissing sets the resources of l that into does not have yet.
+func mtAddMissing(into, l corev1.ResourceList) {
+	for n, v := range l {
+		if _, ok := into[n]; !ok {
+			into[n] = v.DeepCopy()
+		}
+	}
 }
 
 // ---- outage (drill.outage) -------------------------------------------------
@@ -1438,9 +1702,9 @@ func (s *mtSession) outageHoldStep() mtStep {
 				return errors.New("no cut was armed")
 			}
 			until := d.CutAt.Add(mtCutTTL + mtCutDelay)
-			moved := map[string]bool{}
+			moved := map[string][]string{}
 			for _, h := range s.gateHosts() {
-				moved[h.Host] = true
+				moved[h.Host] = h.Needs
 			}
 			bad := map[string]bool{}
 			for s.env.Now().Before(until) {
@@ -1452,6 +1716,9 @@ func (s *mtSession) outageHoldStep() mtStep {
 						continue
 					}
 					code, _, err := s.env.Public(ctx, "https://"+h+"/")
+					if s.degraded(h, moved[h], mtStatusClass(code, err), strconv.Itoa(code)) {
+						continue
+					}
 					if msg := mtJudge(mtProbe{what: h + "/", code: code, err: err}); msg != "" {
 						bad[h] = true
 						s.drillFail("during the cut, " + msg)

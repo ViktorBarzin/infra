@@ -97,7 +97,7 @@ Then it prints one line per step: the step name, the app or `window`, and `runni
 | `sofia-connectors-off` | window | records the replicas, then scales `cloudflared/cloudflared` and `tatkovagradina/cloudflared` to 0 |
 | `public-gate` | window | the same hosts answer through Cloudflare, Authentik's health and `precision.unlisted_probe` answer 200, and each island connector's `cloudflared_tunnel_total_requests` rises. The unlisted probe proves the path island connector, `island-proxy`, Sofia Traefik |
 
-The gates skip a host whose `/` goes to a Pending Twin, and a host whose `/` belongs to a Deployment that stays, where `island-proxy` answers 503. The last line is `R730 safe to shut down`.
+The gates skip a host whose `/` goes to a Pending Twin, and a host whose `/` belongs to a Deployment that stays, where `island-proxy` answers 503. A host whose Moved apps all read an Absent service of their own namespace (`absent.namespaces.<ns>`) may answer 5xx: the gates print `<host>/ answered <code>: degraded: needs <names>` and go on (gate.absent-degraded). cinemeta.viktorbarzin.me is one: its nginx resolves through kube-dns, which needs Sofia. The last line is `R730 safe to shut down`.
 
 ### Pending Twins
 
@@ -133,7 +133,7 @@ Common causes:
 | `copy-pvc` | the sha256 lists of the two sides differ, or `tar` failed |
 | `twin` | the Twin's Deployment cannot create its pod. The message quotes why. Run `kubectl -n <ns> describe deploy <name>-twin` |
 | `placement` | a Twin was scheduled but did not become Available in 5 minutes. Run `kubectl -n <ns> describe pod -l island-twin=true` |
-| `local-gate` | `island-proxy` does not route a host, a Twin answers 5xx, or forward auth lets a request through |
+| `local-gate` | `island-proxy` does not route a host, a Twin answers 5xx without a namespace Absent service to excuse it, or forward auth lets a request through |
 | `public-gate` | Cloudflare still sends traffic elsewhere, or a connector did not register |
 
 ## Shut the R730 down
@@ -271,13 +271,13 @@ Each batch probes the status class of `/` (2xx, 3xx, 4xx or 5xx) over public HTT
 | When | Which hosts | Rule |
 |---|---|---|
 | before the batch opens | every moved host | the answers are the baseline |
-| after each app's `twin` step | that app's hosts | polled every 5 s until the class matches the baseline, for 60 s at most |
+| after each app's `twin` step | that app's hosts | polled every 5 s until the class matches the baseline, for 60 s at most. A degraded host's 5xx ends the poll and counts as degraded |
 | while a `drill` verb or `end` runs | every Protected app host | polled every 30 s; the class must stay as it was |
 | after `end` | every moved host and every Protected app host | the class must match the baseline |
 
 Nothing probes between the moment `drill app` or `drill nice-to-have` returns and the moment `end` starts. A Protected host that fails and recovers in that time does not fail the batch, so watch the Protected apps yourself while the batch is open.
 
-A batch passes only when its steps and `end` exit 0 and no probe drifts from the baseline. In `outage`, a host served from the Island or by a **Saved page** is not drift. The record in `secret/maintenance-drills`, one key per batch, holds the time, the result, each failed probe and, for `trial`, the apps it did not try: those that sat it out and those whose trial Twin stayed Pending. The batch's last line, `Drill <batch> passed` or `drill <batch> failed`, names those apps too.
+A batch passes only when its steps and `end` exit 0 and no probe drifts from the baseline. In `outage`, a host served from the Island or by a **Saved page** is not drift. While a Twin serves it, a degraded host's 5xx is not drift either: its Moved apps all read an Absent service that `absent.namespaces.<ns>` names, so Viktor accepted it down for the window (gate.absent-degraded). After `end` it must answer as at the baseline again. The record in `secret/maintenance-drills`, one key per batch, holds the time, the result, each failed probe, the degraded hosts as `<host>: needs <names>` and, for `trial`, the apps it did not try: those that sat it out and those whose trial Twin stayed Pending. The batch's last line, `Drill <batch> passed` or `drill <batch> failed`, names those apps and hosts too.
 
 outcome.protected-untouched: no Protected app host may change its status class during `drill trial`, `drill app` or `drill nice-to-have`. A batch that breaks this fails, even when every step passed.
 
@@ -300,6 +300,8 @@ It checks that every moved Deployment can run as a **Twin** on the Island, while
 | `island-down`, `marker-clear`, `tether-resume`, `precision-off` | window | as in `end` |
 
 A trial Twin carries the label `island-trial: <app>` in place of the app's labels, so no Sofia Service selects it. `island-proxy` reaches it by its hostPort, as in a real window. Its NetworkPolicy admits traffic only from the node IP and other trial Twins, and lets it reach only those and DNS on the public resolvers. A Twin calls a sibling Twin at the node IP, and the node forwards that to the sibling's pod IP, so the policy must admit trial Twins by label. The Authentik server gets a trial Twin too, and `island-proxy` asks it for forward auth.
+
+A trial Twin runs in the app's namespace beside the running Sofia app, under the namespace's ResourceQuota `tier-quota`. So it keeps its limits but requests cpu 10m and memory 32Mi, or less when a container already asks for less, and no ephemeral storage; the trial's copy helpers request the same. The trial then does not exhaust the quota's requests.cpu and requests.memory, which refused four trial Twins in the first trial. Limits count in full against the quota's limits.memory and pods: an app whose trial Twin would leave the quota no room for one more pod of the namespace's largest Sofia Deployment, a Sablier-parked one included, and the copy helpers sits the trial out, and the `skipped` line names the quota key. To give it a trial, raise the namespace's quota or lower the app's limits in its stack. A trial does not check that the moved set fits the Precision; `check`'s memory sum does.
 
 A PVC copy reads the volume from a sender pod on the node where the app's running pod mounts it. An app with a volume that attaches to one node and no running pod, such as one Sablier has parked, sits the trial out: a sender would hold the volume on another node, and the app's next pod could not attach it. The trial prints `skipped ... sits the trial out` for it, and it does not fail the trial.
 
@@ -399,7 +401,7 @@ Every Deployment moves unless the list or the rules keep it in Sofia, so a new a
 
 Then run `homelab maintenance check` and read the moved set and `Staying:`. Commit the change. An open window keeps the list it saved at `start`.
 
-The reasons a Deployment stays are in `docs/architecture/maintenance-window.md`, "The move rules". Some need a change in the app's stack instead: a container with no memory request or limit, a PVC over 1Gi, or a password in plain text.
+The reasons a Deployment stays are in `docs/architecture/maintenance-window.md`, "The move rules". Some need a change in the app's stack instead: a container with no memory request or limit, a PVC over 1Gi, or a password in plain text. `container <name> asks for <resource>, which the Precision does not run`, such as `nvidia.com/gpu` for stremio's player, means the app needs a GPU or another device: it stays, and no list entry moves it.
 
 ## The window alert on mx2
 

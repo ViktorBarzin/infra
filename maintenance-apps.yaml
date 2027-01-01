@@ -14,7 +14,9 @@
 # absent: names a Moved app may lose during a window, because the Island does
 #   not run them. A name is a host, a <service>.<namespace> name, ns:<namespace>
 #   for every Service of a namespace, or an IP address. shared applies to every
-#   app; namespaces.<ns> to that namespace only.
+#   app; namespaces.<ns> to that namespace only. A host whose Moved apps all
+#   read a name of their namespaces.<ns> list may answer 5xx in a window: it
+#   is reported and recorded as degraded, not failed (gate.absent-degraded).
 
 marker:
   vault_path: secret/maintenance
@@ -217,6 +219,7 @@ absent:
       - fleet-boot.viktorbarzin.me
       - vault-active.vault
     stremio:
-      # Its nginx resolves through kube-dns, so names stop resolving once
-      # the R730 is off.
+      # cinemeta-proxy's nginx resolves through kube-dns, which forwards to
+      # CoreDNS in Sofia, so it answers 502 once the R730 is off. Viktor
+      # accepted it down for a window: cinemeta.viktorbarzin.me is degraded.
       - 10.96.0.10

@@ -322,6 +322,10 @@ type mtDrill struct {
 	// Skipped are the apps a trial did not try: those that sat it out and
 	// those whose trial Twin stayed Pending.
 	Skipped []string `json:"skipped,omitempty"`
+	// Degraded are the hosts that answered 5xx while their apps lacked an
+	// Absent service of their namespace, as "<host>: needs <names>"
+	// (gate.absent-degraded).
+	Degraded []string `json:"degraded,omitempty"`
 	// StepError is the step error of the last app or nice-to-have run; a
 	// run that completes the steps clears it, and the close records one
 	// that is left.

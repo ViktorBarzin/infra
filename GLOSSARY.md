@@ -133,7 +133,7 @@ The copy of one Deployment of a **Moved app** that runs on the **Island**, gener
 _Avoid_: replica, clone, shadow
 
 **Absent service**:
-A Sofia service that the **Island** does not run and that a **Moved app** works without during a **Maintenance window**, such as mail or error reporting.
+A Sofia service that the **Island** does not run and that a **Moved app** works without during a **Maintenance window**, such as mail or error reporting. A **Moved app** may also be accepted as down without one that the list gives for its namespace alone, such as cinemeta-proxy without kube-dns; its host is then degraded, and answers 5xx, for the window.
 _Avoid_: allowed failure, optional dependency, soft dependency
 
 **Saved page**:

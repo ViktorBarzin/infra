@@ -13,6 +13,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // `homelab maintenance check` (spec 005 check.read-only, check.reports-set):
@@ -262,10 +263,82 @@ func mtCheck(ctx context.Context, env mtCheckEnv) (mtCheckReport, error) {
 	if err := mtCheckDatabases(ctx, env.kube, snap, w.Set.Moved, twins, block); err != nil {
 		block(fmt.Sprintf("database preflight: %v", err))
 	}
+	if snap.Node != nil {
+		// A note, not a blocker: start creates every Twin and the
+		// scheduler places them by restart group (tier.placement).
+		rep.Info = append(rep.Info, mtFitProblems(*snap.Node, rep.Apps)...)
+	}
 	rep.Blockers = append(rep.Blockers, mtIslandBlockers(p, w.Set.Moved)...) // what start's island-proxy would refuse
 	rep.Blockers = append(rep.Blockers, mtGuardBlockers(w.Set.Moved)...)
 	rep.ProtectedHosts = mtProtectedHosts(snap, env.list.Tunnels)
 	return rep, ctx.Err()
+}
+
+// mtFitProblems says, for cpu and memory, when the window Twins' summed
+// requests exceed what the Precision's node lists in status.allocatable
+// (check.fits): the scheduler would then leave some Twins Pending, lowest
+// restart group first (tier.placement). A trial
+// Twin requests only cpu 10m and memory 32Mi (drill.trial), so no trial
+// shows this. The sum leaves out the Island services, DaemonSets and pod
+// overhead, so it never exceeds what the node really needs. A resource the
+// node object does not list is not checked.
+func mtFitProblems(node corev1.Node, apps []mtCheckApp) []string {
+	var out []string
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		alloc, ok := node.Status.Allocatable[name]
+		if !ok {
+			continue
+		}
+		var sum resource.Quantity
+		for _, a := range apps {
+			d := a.Twin.Deployment
+			q := mtPodRequest(d.Spec.Template.Spec, name)
+			replicas := int64(1)
+			if d.Spec.Replicas != nil {
+				replicas = int64(*d.Spec.Replicas)
+			}
+			for range replicas {
+				sum.Add(q)
+			}
+		}
+		if sum.Cmp(alloc) > 0 {
+			out = append(out, fmt.Sprintf("the %d Twins request %s %s, more than the %s node %s offers (status.allocatable), so the scheduler leaves some Pending, lowest restart group first; exclude apps in %s to keep them in Sofia",
+				len(apps), name, sum.String(), alloc.String(), node.Name, mtListFile))
+		}
+	}
+	return out
+}
+
+// mtPodRequest is what the scheduler reserves of one resource for the pod:
+// the containers' and sidecar init containers' sum, or the largest other
+// init container when that is more. A container with a limit and no
+// request requests its limit.
+func mtPodRequest(spec corev1.PodSpec, name corev1.ResourceName) resource.Quantity {
+	of := func(c corev1.Container) resource.Quantity {
+		if q, ok := c.Resources.Requests[name]; ok {
+			return q.DeepCopy()
+		}
+		if q, ok := c.Resources.Limits[name]; ok {
+			return q.DeepCopy()
+		}
+		return resource.Quantity{}
+	}
+	var sum, maxInit resource.Quantity
+	for _, c := range spec.Containers {
+		sum.Add(of(c))
+	}
+	for _, c := range spec.InitContainers {
+		q := of(c)
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			sum.Add(q)
+		} else if q.Cmp(maxInit) > 0 {
+			maxInit = q
+		}
+	}
+	if maxInit.Cmp(sum) > 0 {
+		return maxInit
+	}
+	return sum
 }
 
 // mtProtectedHosts are the tunnel hosts that route to a Deployment of a

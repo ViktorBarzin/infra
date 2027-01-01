@@ -1126,10 +1126,83 @@ func mtJudgeSignIn(p mtProbe, authentikHost string) string {
 	return ""
 }
 
-// mtGateHost is a moved host the gates ask for "/".
+// mtGateHost is a moved host the gates ask for "/". Needs are the Absent
+// services of their own namespaces that every Moved app serving the host
+// reads, nil when one reads none (gate.absent-degraded).
 type mtGateHost struct {
 	Host        string
 	ForwardAuth bool
+	Needs       []string
+}
+
+// mtNamespaceAbsent are the Absent services an app reads that the list
+// gives for its namespace alone (absent.namespaces.<ns>), as the list
+// names them. A shared Absent service does not count: every app loses it.
+func mtNamespaceAbsent(list mtList, a mtApp) []string {
+	var out []string
+	for _, n := range list.Absent.Namespaces[a.Namespace] {
+		nsWide, isNS := strings.CutPrefix(n, "ns:")
+		for _, got := range a.Absent {
+			svc, ns, ok := strings.Cut(got, ".")
+			if got == n || (isNS && ok && svc != "" && ns == nsWide) {
+				out = append(out, n)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// absentNeeds maps each moved host to the namespace Absent services its
+// serving Moved apps read, for the hosts where every such app reads one.
+// Such a host may answer 5xx while the window or batch serves it from the
+// Island: the app is up but lacks what the list accepts it loses
+// (gate.absent-degraded).
+func (s *mtSession) absentNeeds() map[string][]string {
+	needs, lacking := map[string]map[string]bool{}, map[string]bool{}
+	for _, a := range s.moved {
+		names := mtNamespaceAbsent(s.list, a)
+		for _, h := range a.hosts() {
+			if len(names) == 0 {
+				lacking[h] = true
+				continue
+			}
+			if needs[h] == nil {
+				needs[h] = map[string]bool{}
+			}
+			for _, n := range names {
+				needs[h][n] = true
+			}
+		}
+	}
+	out := map[string][]string{}
+	for h, set := range needs {
+		if !lacking[h] {
+			out[h] = sortedKeys(set)
+		}
+	}
+	return out
+}
+
+// degraded says whether a moved host's answer, of status class class, is
+// a 5xx its needs excuse (gate.absent-degraded). It reports the host, once
+// per Drill batch, and notes it in the batch's record. No answer is never
+// excused.
+func (s *mtSession) degraded(host string, needs []string, class int, answer string) bool {
+	if len(needs) == 0 || class != 5 {
+		return false
+	}
+	entry := host + ": needs " + strings.Join(needs, ", ")
+	if d := s.win.Drill; d != nil {
+		if slices.Contains(d.Degraded, entry) {
+			return true
+		}
+		d.Degraded = append(d.Degraded, entry)
+		sort.Strings(d.Degraded)
+	}
+	fmt.Fprintf(s.env.Out, "  %s/ answered %s: degraded: needs %s\n", host, answer, strings.Join(needs, ", "))
+	return true
 }
 
 // gateHosts are the moved hosts the Island serves, without those whose
@@ -1171,13 +1244,14 @@ func (s *mtSession) gateHosts() []mtGateHost {
 			}
 		}
 	}
+	needs := s.absentNeeds()
 	var out []mtGateHost
 	for _, name := range sortedKeys(hosts) {
 		h := hosts[name]
 		if (h.root && h.rootPending) || (!h.root && (h.allPending || h.closedRoot)) {
 			continue
 		}
-		out = append(out, mtGateHost{Host: name, ForwardAuth: h.rootFwd})
+		out = append(out, mtGateHost{Host: name, ForwardAuth: h.rootFwd, Needs: needs[name]})
 	}
 	return out
 }
@@ -1240,7 +1314,9 @@ func (s *mtSession) localGate(ctx context.Context) error {
 			return err
 		}
 		if !h.ForwardAuth {
-			add(mtJudge(p))
+			if !s.degraded(h.Host, h.Needs, mtStatusClass(p.code, p.err), strconv.Itoa(p.code)) {
+				add(mtJudge(p))
+			}
 			continue
 		}
 		add(mtJudgeSignIn(p, akHost))
@@ -1364,7 +1440,10 @@ func (s *mtSession) publicGate(ctx context.Context) error {
 		}
 	}
 	for _, h := range s.gateHosts() {
-		add(mtJudge(get("https://" + h.Host + "/")))
+		p := get("https://" + h.Host + "/")
+		if !s.degraded(h.Host, h.Needs, mtStatusClass(p.code, p.err), strconv.Itoa(p.code)) {
+			add(mtJudge(p))
+		}
 	}
 	if ak := s.authentikHost(); ak != "" {
 		add(mtJudgeStrict(get("https://" + ak + mtAuthentikHealthPath)))

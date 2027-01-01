@@ -67,6 +67,7 @@ func TestMaintenance_moveDefault_fixtureMovedSet(t *testing.T) {
 		"authentik/goauthentik-server",
 		"ledger/ledger",
 		"orders/api", "orders/cache", "orders/mailer",
+		"stremio/cinemeta-proxy", "stremio/stremio-setup",
 		"irapp/client", "irapp/irapp",
 		"pages/web",
 		"plotting-book/plotting-book",
@@ -155,7 +156,7 @@ func TestMaintenance_movePartialHost_sharedHostMovesAndClosesStayingPaths(t *tes
 		t.Fatalf("move.partial-host: web's own host moves; it is not absent: %v", web.Absent)
 	}
 	for _, a := range set.Moved {
-		if a.key() != "pages/web" && len(a.Closed) > 0 {
+		if a.key() != "pages/web" && a.key() != "stremio/stremio-setup" && len(a.Closed) > 0 {
 			t.Fatalf("move.partial-host: %s shares no host with a stayer, yet closes %+v", a.key(), a.Closed)
 		}
 	}
@@ -266,7 +267,7 @@ func TestMaintenance_moveRules_resolverRunsLastAndOnce(t *testing.T) {
 	// domain: one harmless lookup. Hosts the cluster serves, Secret values
 	// and Deployments that already stay are never looked up.
 	asked := r.askedSorted()
-	if want := "m.data,nnjg0i-du.myshopify.com,smtp-relay.brevo.com"; strings.Join(asked, ",") != want {
+	if want := "m.data,nnjg0i-du.myshopify.com,smtp-relay.brevo.com,v3-cinemeta.strem.io"; strings.Join(asked, ",") != want {
 		t.Fatalf("twin.scan: DNS lookups %v, want each of %s once", asked, want)
 	}
 }
@@ -412,5 +413,22 @@ func TestMaintenance_moveHosts_hostOutsideTunnelsIsANote(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("notes %v", w.Notes)
+	}
+}
+
+// move.rules, move.partial-host: stremio's player asks for a GPU, so it
+// stays; stremio-setup, on its host's /setup, still moves and closes "/",
+// and cinemeta-proxy moves with kube-dns as the Absent service of its
+// namespace.
+func TestMaintenance_moveRules_stremioPlayerStaysItsNeighboursMove(t *testing.T) {
+	w := mtWalkWith(t, func(*mtSetEnv, *fakeMtKube) {})
+	mtWantStay(t, w.Set, "stremio/stremio", "container stremio asks for nvidia.com/gpu, which the Precision does not run")
+	setup := mtMovedApp(t, w.Set, "stremio/stremio-setup")
+	if len(setup.Closed) != 1 || setup.Closed[0].Host != "stremio.viktorbarzin.me" || setup.Closed[0].Service != "stremio" {
+		t.Fatalf("move.partial-host: stremio-setup closes %+v", setup.Closed)
+	}
+	cm := mtMovedApp(t, w.Set, "stremio/cinemeta-proxy")
+	if !slices.Equal(cm.Absent, []string{"10.96.0.10"}) {
+		t.Fatalf("cinemeta-proxy's Absent services %v", cm.Absent)
 	}
 }
