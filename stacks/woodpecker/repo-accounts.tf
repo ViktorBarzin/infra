@@ -109,6 +109,15 @@ locals {
     "broker-sync/wealthfolio"         = ["wealthfolio-sync"]
   }
 
+  # Deployments in another stack's namespace that run an app's image, for the
+  # same reason: the app's deploy sets each new tag on them, so they run a
+  # pinned image. The account may read and patch only these Deployments there.
+  # claude-breakglass runs claude-agent-service's image (stacks/claude-breakglass).
+  # Key: "<account namespace>/<namespace>".
+  ci_deploy_foreign_deployments = {
+    "claude-agent/claude-breakglass" = ["claude-breakglass"]
+  }
+
   ci_repo_accounts = merge(
     { for id, ns in local.ci_deploy_repos : id => "ci-deploy-${ns}" },
     # The infra repo's two registrations: 82 is viktor/infra on Forgejo, the
@@ -239,6 +248,38 @@ resource "kubernetes_role_binding" "ci_deploy_foreign_cronjobs" {
   role_ref {
     kind      = "Role"
     name      = kubernetes_role.ci_deploy_foreign_cronjobs[each.key].metadata[0].name
+    api_group = "rbac.authorization.k8s.io"
+  }
+}
+
+resource "kubernetes_role" "ci_deploy_foreign_deployments" {
+  for_each = local.ci_deploy_foreign_deployments
+  metadata {
+    name      = "woodpecker-ci-deploy-${split("/", each.key)[0]}-deployments"
+    namespace = split("/", each.key)[1]
+  }
+  rule {
+    api_groups     = ["apps"]
+    resources      = ["deployments"]
+    resource_names = each.value
+    verbs          = ["get", "patch"]
+  }
+}
+
+resource "kubernetes_role_binding" "ci_deploy_foreign_deployments" {
+  for_each = local.ci_deploy_foreign_deployments
+  metadata {
+    name      = "woodpecker-ci-deploy-${split("/", each.key)[0]}-deployments"
+    namespace = split("/", each.key)[1]
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.ci_deploy[split("/", each.key)[0]].metadata[0].name
+    namespace = kubernetes_namespace.woodpecker.metadata[0].name
+  }
+  role_ref {
+    kind      = "Role"
+    name      = kubernetes_role.ci_deploy_foreign_deployments[each.key].metadata[0].name
     api_group = "rbac.authorization.k8s.io"
   }
 }

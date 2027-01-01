@@ -6,7 +6,7 @@ metadata:
     policies.kyverno.io/title: Set Image Pull Policy
     policies.kyverno.io/category: Best Practices
     policies.kyverno.io/severity: medium
-    policies.kyverno.io/description: "Set imagePullPolicy to IfNotPresent for pinned tags and Always for :latest to prevent ImagePullBackOff from transient cache failures."
+    policies.kyverno.io/description: "Set imagePullPolicy, on containers and init containers, to IfNotPresent for pinned tags and Always for :latest to prevent ImagePullBackOff from transient cache failures."
 spec:
   failurePolicy: Ignore
   autogen:
@@ -27,6 +27,10 @@ spec:
               containers: object.spec.containers.map(c, Object.spec.containers{
                 name: c.name,
                 imagePullPolicy: (c.image.endsWith(':latest') || !c.image.contains(':')) ? 'Always' : 'IfNotPresent'
-              })
+              }),
+              ?initContainers: has(object.spec.initContainers) ? optional.of(object.spec.initContainers.map(c, Object.spec.initContainers{
+                name: c.name,
+                imagePullPolicy: (c.image.endsWith(':latest') || !c.image.contains(':')) ? 'Always' : 'IfNotPresent'
+              })) : optional.none()
             }
           }

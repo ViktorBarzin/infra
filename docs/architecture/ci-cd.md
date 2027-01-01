@@ -1219,7 +1219,7 @@ any label under that prefix a pipeline sets, and the Kyverno MutatingPolicy
 | repo | ServiceAccount | rights |
 |---|---|---|
 | infra (Woodpecker repos 82 and 1) | `ci-infra` | cluster-admin; the only account the Vault `ci` role trusts |
-| an app that deploys | `ci-deploy-<namespace>` | `woodpecker-ci-deployer` in that namespace: set image on Deployments and CronJobs, rollout, a smoke Job; plus get and patch on the named CronJobs of `ci_deploy_foreign_cronjobs` in other namespaces |
+| an app that deploys | `ci-deploy-<namespace>` | `woodpecker-ci-deployer` in that namespace: set image on Deployments and CronJobs, rollout, a smoke Job; plus get and patch on the named CronJobs of `ci_deploy_foreign_cronjobs` and the named Deployments of `ci_deploy_foreign_deployments` in other namespaces |
 | any other | `default` | none |
 
 Until then every step ran as `default`, bound to cluster-admin and trusted by

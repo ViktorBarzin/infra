@@ -57,7 +57,9 @@ Before 2026-12-29 CronJobs tracked `:latest` + `imagePullPolicy: Always` and
 pulled at every start. A CronJob in another stack's namespace that runs an
 app image (`ci-pipeline-health`, `k8s-upgrade`, `wealthfolio`) gets a Role
 for that app's account in `ci_deploy_foreign_cronjobs`
-(`stacks/woodpecker/repo-accounts.tf`). `offinfra-onboard --cronjob
+(`stacks/woodpecker/repo-accounts.tf`); a Deployment there
+(`claude-breakglass`, which runs claude-agent-service's image) gets one in
+`ci_deploy_foreign_deployments`. `offinfra-onboard --cronjob
 "<cronjob>=<container>"` renders the CronJob line. (Keel was a redundant net here until it was retired on
 2026-10-11.) Apps without a Woodpecker repo of their own (the infra-built
 k8s-portal, excalidraw and pages-publish, plus trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
