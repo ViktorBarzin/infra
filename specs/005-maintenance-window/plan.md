@@ -1,10 +1,12 @@
 # Implementation Plan: Maintenance window
 
-**Branch**: `wizard/maintenance-default-move` | **Date**: 2026-12-22 (amends the plan of 2026-12-21; Island tiers removed on 2026-12-27, ADR-0066) | **Spec**: [spec.md](./spec.md)
+**Branch**: `wizard/maintenance-default-move` | **Date**: 2026-12-22 (amends the plan of 2026-12-21; Island tiers removed on 2026-12-27, ADR-0066; **Drill** ladder added on 2027-01-01) | **Spec**: [spec.md](./spec.md)
 
 ## Summary
 
 The first build (2026-12-21) made `check`, `start`, `end`, `abort`, `purge`, the gate, the Island and the 12 h alert for two apps on an allow list. This amendment turns the allow list into an exclude list. `check` and `start` now compute the moved set: every Deployment outside the excluded and platform namespaces that passes **move.rules**, workers included. Each **Twin** gets its namespace's restart-group class from Kyverno, and the scheduler packs the Precision at `start`. Island tiers were removed on 2026-12-27 (ADR-0066). The **Island** gains an empty Redis, a port 6432 forwarder for Authentik's database, an Authentik server **Twin**, and three new jobs for `island-proxy`: forward auth, path routing and sibling Service names. The gate gets simpler: while a window is open it refuses every stack and every deploy, so it no longer reads the list.
+
+The amendment of 2027-01-01 follows the first drill, which stopped at chess-coach: three Deployments shared `chess_coach` and only the first was stopped before the copy, and basket-worker kept writing `basket` from Sofia. Deployments that use one database now form a **Database group** that stops, copies, restores and starts as one; a staying member is a **Stopped writer**. `end` restores in parallel. A new verb, `homelab maintenance drill`, climbs a ladder of **Drill batches** that never move a **Protected app**: **Twin trials** of every app, then basket, then every nice-to-have app, then the **Outage simulation** at night behind a quiet gate. Each batch probes hosts itself and records its result.
 
 ## Technical Context
 
@@ -50,6 +52,17 @@ The first build (2026-12-21) made `check`, `start`, `end`, `abort`, `purge`, the
 | Gates in `start` | A moved host passes when `/` answers 100 to 499, because about 40 apps cannot all answer 200 there. A forward-auth host must answer 302 to sign in, also with a forged `X-Authentik-Username`. Authentik's health path and the unlisted probe must answer 200 | start.order, island.forward-auth |
 | Path routing | A host with several Deployments gets one `handle` per Ingress path, longest prefix first. A path of a Deployment that stays gets `respond 503` | island.path-routing, move.partial-host |
 | Gate | `scripts/maintenance-gate.py` reads only the Vault marker, because Vault is unreachable while the R730 is off and `start` sets Vault first and `end` clears it last. The KV marker is for the outage Worker. Reading KV on every stack would give the ha-fleet worker's Vault role the Cloudflare global key and cost about 300 Cloudflare calls per drift run. Set or unreadable: refuse every state verb and every deploy. A bad token gets a reason that says to log in; a valid token without read on `secret/maintenance` gets one that names the grant. `ha-fleet-ops` gets read on `secret/maintenance`. It no longer parses the list. `scripts/first-party-deploy.sh` calls it before any `kubectl` call, so `.woodpecker/first-party-deploy.yml` is one `deploy` step in `infra-ci` that logs in to Vault; a sealed Vault blocks every first-party deploy | gate.window-wide |
+| Database groups | The moved-set walk unions Deployments that share a database name, moved or staying. A group's owner is its first moved app in start order. The owner's `sablier-off`, `suspend-cronjobs` and `scale-down` cover every member, and each member's replicas are recorded once, per Deployment, in the Vault state. The owner's `copy-db` copies the group's databases; a member's `copy-db` finds them copied. At `end`, members come before the owner (reverse order), so the owner's `restore-db` runs after every member's `twin-down`. A member's `cleanup-app` leaves its Sofia Deployment at 0, and the owner's `cleanup-app` scales every member back. `abort` of an owner before `copy-db` scales the whole group back | db.group |
+| Stopped writers | After the walk settles, a staying Deployment whose database a moved Deployment uses joins that group as a **Stopped writer**; `check` lists it with the database. A staying Deployment whose databases the finder cannot read, in a namespace with a moved database, is a window blocker | move.stopped-writer |
+| Parallel restore | `pg_restore -j 4 --exit-on-error -L <list> -d <db>_restore` from the `-Fc` file, without `--single-transaction`. The frame goes in first, as today. A failure drops `<db>_restore` | end.restore-parallel, db.round-trip |
+| Power-off check | `precision-off` polls the plug's state for up to 60 s instead of reading it once | wake.plug |
+| Drill record | The Vault state gains `drill: {batch, namespaces}`; the Workers KV marker is not set, so the outage Worker's behaviour is unchanged. Results go to `secret/maintenance-drills`, one key per batch: time, result, failed probes. `drill` refuses a batch until the previous rung's last result is a pass | drill.verb, drill.ladder, drill.no-edge |
+| Twin trial | `drill trial` runs `marker` (Vault only), wake, tether-pause, island-base and island-services, then per app `trial-copy` (database, volume and bucket copies taken while Sofia runs) and `trial-twin`, then `local-gate`, then `trial-teardown` and the close steps. A trial **Twin** replaces the app's labels with `island-trial: <app>`, so no Sofia Service selects it; `island-proxy` reaches it by hostPort as usual. Its NetworkPolicy admits only the node IP and allows egress only to the node IP and DNS on the public resolvers. The Authentik server trial is the trial **Twin** behind forward auth | drill.trial |
+| Batches B and C | `drill app <ns>...` and `drill nice-to-have` run `start`'s window and app steps for their namespaces, skip `island-edge`, `sofia-connectors-off` and `public-gate`, and end at `local-gate`. Sofia Traefik reaches each **Twin** through its Service, as during any `start` | drill.no-edge, drill.protected |
+| Outage cut | After `start`, an nftables table `inet island-cut` on the Precision drops traffic to Sofia's networks (config `precision.sofia_networks`) except the Precision's own Calico blocks; `systemd-run --on-active=30min` deletes it. `drill outage` probes during the hold, waits for the table to be gone, then runs `end` | drill.outage |
+| Quiet gate | Users come from `/etc/ttyd-user-map` minus the operator. Activity is the newest mtime under `~/.claude/projects`, `~/.codex/sessions` and `~/.pi/agent/sessions` (a bounded `find -mmin -30 -print -quit`) and `tmux list-sessions` `session_activity`, read with `sudo -n`. A machine without the map, or a read that fails, refuses: it cannot tell who is online | start.quiet-gate |
+| Probes | Status class of `/` on every moved host at open; after each app's `twin` step, polled every 5 s until it matches the baseline, for 60 s at most; every **Protected app** host every 30 s while the batch is open; all hosts after `end`. Failures go to the drill record | drill.pass |
+| Scoped gate | `maintenance-gate.py` reads `state.drill`. For a batch other than `outage` it refuses a stack whose `.tf` or `.hcl` files hold a moved namespace as a quoted string, and a deploy into a moved namespace. The rest pass | gate.drill-scoped |
 | Rename | **Listed app** becomes **Moved app** in CLI output, docs and comments; Go identifiers keep their `mt` prefix | spec terms |
 
 ## Constitution Check
@@ -72,7 +85,12 @@ The first build (2026-12-21) made `check`, `start`, `end`, `abort`, `purge`, the
 | 4 | jsoncrack memory limit; remove Authentik's unused Redis setting | each stack plans to the intended change and applies; `check` moves jsoncrack, alexa-assistant, ha-fleet and ntfy |
 | 5 | Rename to **Moved app** and doc updates | no "Listed app" left outside ADR-0053 and old plans |
 | 6 | London visit: plug chosen and named in the list, BIOS WakeOnAc, Ubuntu as the GRUB default, `dell-worker` rejoined | `check` has no blocker; the plug wakes the Precision to Ready |
-| 7 | The drill from design section 9, now with Authentik sign-in and one forward-auth host | every pass condition in the runbook holds (outcome.drill); both Authentik copies timed (outcome.signin-down) |
+| 7 | The first drill of 2027-01-01, stopped at chess-coach's `copy-db` | found the faults stage 7a fixes |
+| 7a | Fixes: **Database groups**, **Stopped writers**, parallel restore, the power-off check, iptables on the Precision | Go tests for db.group, move.stopped-writer and end.restore-parallel pass; `check` lists basket-worker and wealth-worker as **Stopped writers** |
+| 7b | `drill` verb: ladder record, **Twin trials**, scoped gate, quiet gate, probes, outage cut | Go and gate tests name each drill.* ID and pass |
+| 7c | `drill trial` | it passes and no **Protected app** host changed (outcome.protected-untouched) |
+| 7d | `drill app basket`, then `drill nice-to-have` | both pass (outcome.ladder) |
+| 7e | `drill outage` at night | it passes; both Authentik copies timed (outcome.signin-down) |
 | 8 | The first real window | moved apps stay up while the R730 is off, each down for about a minute at `start` and at `end` (outcome.minute-down) |
 
 ## Project Structure
@@ -90,6 +108,7 @@ cli/maintenance_adapters.go                           kubectl, Vault, Workers KV
 cli/cmd_maintenance_check.go                          check and its report
 cli/maintenance_start.go, maintenance_end.go          start order, Pending report
 cli/maintenance_abort.go                              the moved set and Sablier
+cli/maintenance_drill.go                              new: drill verb, ladder record, trials, probes, quiet gate, outage cut
 cli/maintenance_purge.go                              finds <db>_prewindow_<YYYYMMDD>t<HHMMSS> by name, so it builds no Twin
 cli/*maintenance*_test.go, cli/testdata/maintenance/  tests and fixtures
 scripts/maintenance-gate.py, scripts/maintenance_gate_test.py      window-wide gate

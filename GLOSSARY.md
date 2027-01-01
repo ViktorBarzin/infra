@@ -140,6 +140,30 @@ _Avoid_: allowed failure, optional dependency, soft dependency
 A copy of a site's HTML page that the outage Worker keeps at Cloudflare and serves when the origin does not answer.
 _Avoid_: cached page, snapshot, mirror
 
+**Stopped writer**:
+A Deployment that stays in Sofia but writes a database a **Moved app** takes to the **Island**, so it is stopped for the **Maintenance window** and started again at its end.
+_Avoid_: held worker, paused Deployment (a **Hold** is a **Cold start** term)
+
+**Protected app**:
+An app namespace in the critical or user-facing **Restart group**. A **Drill batch** never moves one; only a **Twin trial** or a real **Maintenance window** touches it.
+_Avoid_: critical app, VIP app
+
+**Drill**:
+A run of the **Maintenance window** in **Drill batches** with the R730 on, to find faults a few apps at a time.
+_Avoid_: test window, dry run
+
+**Drill batch**:
+One rung of a **Drill** before the **Outage simulation**, each moving more than the one before and run only after it passed. No batch moves a **Protected app**.
+_Avoid_: stage, wave, phase
+
+**Outage simulation**:
+The last rung of a **Drill**: a full **Maintenance window** run at night with the R730 on, where Sofia's connectors are off and the Precision is cut off from Sofia, so every host is served as if the R730 were gone.
+_Avoid_: night move, fake outage, chaos test
+
+**Twin trial**:
+A **Twin** started on a snapshot copy of its app's data and checked from the London LAN, then discarded, while Sofia keeps serving the app.
+_Avoid_: rehearsal (a **Rehearsal** is a **Cold start** term), shadow twin, canary
+
 **Error page**:
 The page a browser gets when a request to one of our sites fails. Every Error page has the same design; its words name the site and the cause.
 _Avoid_: themed error page, Cloudflare error page (Cloudflare's own pages are not ours)

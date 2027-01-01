@@ -2,11 +2,11 @@
 
 **Feature Branch**: `wizard/maintenance-default-move`
 
-**Created**: 2026-12-21. **Amended**: 2026-12-22 (default move, Island tiers, Authentik and Redis on the Island); 2026-12-27 (Island tiers removed: a **Twin** takes its namespace's restart-group class, ADR-0066; twin.class-from-group replaces tier.classes)
+**Created**: 2026-12-21. **Amended**: 2026-12-22 (default move, Island tiers, Authentik and Redis on the Island); 2026-12-27 (Island tiers removed: a **Twin** takes its namespace's restart-group class, ADR-0066; twin.class-from-group replaces tier.classes); 2027-01-01 (**Drill** ladder, database groups, **Stopped writers**, parallel restore, quiet gate)
 
-**Status**: Approved (amendment of 2026-12-22, approved by Viktor the same day)
+**Status**: Approved (amendment of 2027-01-01, approved by Viktor the same day)
 
-**Input**: User description: "I want a generic solution that can move the apps without per-app handling ... on-demand machine. By default off, and when planned maintenance windows happen then I can turn on the Dell machine, and then failover." Settled in the grilling session of 2026-12-19 to 2026-12-21 and in `docs/plans/2026-12-21-planned-maintenance-failover-design.md`, sections 1 to 7 and 9. Amended in the grilling session of 2026-12-22: "we should move as much as we can ... the goal is to have the infra working as much as possible in degraded mode", "instead of an allow list, to have a block list so that by default we move everything and only exclude certain apps", and "we should have a prioritized list so the scheduler can try to move things". Decision records: ADR-0053, ADR-0055, ADR-0066.
+**Input**: User description: "I want a generic solution that can move the apps without per-app handling ... on-demand machine. By default off, and when planned maintenance windows happen then I can turn on the Dell machine, and then failover." Settled in the grilling session of 2026-12-19 to 2026-12-21 and in `docs/plans/2026-12-21-planned-maintenance-failover-design.md`, sections 1 to 7 and 9. Amended in the grilling session of 2026-12-22: "we should move as much as we can ... the goal is to have the infra working as much as possible in degraded mode", "instead of an allow list, to have a block list so that by default we move everything and only exclude certain apps", and "we should have a prioritized list so the scheduler can try to move things". Amended after the first drill of 2027-01-01 stopped at chess-coach, in the grilling session the same day: "Let's do the drill in smaller batches ... there should be no user visible changes to the critical services. You can experiment with any of the nice to have services. The goal is to have a setup where we can turn off our Proxmox node without losing access to the critical services." Decision records: ADR-0053, ADR-0055, ADR-0066.
 
 Terms in bold are defined in `GLOSSARY.md`, under "Sites and backups".
 
@@ -67,6 +67,33 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 2. **Given** a window is open, **When** a person opens a host behind Authentik forward auth, **Then** `island-proxy` asks the Authentik **Twin** before it passes the request on, and an anonymous request gets the sign-in page.
 3. **Given** a request carries its own `X-Authentik-*` headers, **When** it reaches `island-proxy`, **Then** those headers are removed before the forward-auth call.
 
+### User Story 6 - Viktor drills a few apps at a time (Priority: P1)
+
+Viktor climbs the **Drill** ladder with `homelab maintenance drill`: `trial`, then `app basket`, then `nice-to-have`, then `outage` at night. Each **Drill batch** runs only after the one before it passed. `trial` and `outage` close themselves; `app` and `nice-to-have` close with `end`; `abort` closes any.
+
+**Independent Test**: Run `drill trial` against the live cluster while watching the **Protected apps**.
+
+**Acceptance Scenarios**:
+
+1. **Given** no window is open, **When** Viktor runs `drill trial`, **Then** the **Island** starts, every moved Deployment gets a **Twin trial** that passes the local checks, every trial is removed, and no **Protected app** host changes its answer.
+2. **Given** a **Twin trial** runs, **When** a Sofia Service selects pods by the app's labels, **Then** it does not select the trial **Twin**.
+3. **Given** a **Twin trial** runs, **When** the trial **Twin** opens a connection outside the **Island**, **Then** the connection is refused.
+4. **Given** the last `drill trial` did not pass, **When** Viktor runs `drill app basket`, **Then** it refuses and names the batch to pass first.
+5. **Given** Viktor names a **Protected app** in `drill app`, **When** it runs, **Then** it refuses before any change.
+6. **Given** `drill app basket` runs, **When** it finishes, **Then** basket's hosts reach the **Twin** through Sofia Traefik, the Sofia connectors still run, no island connector exists, and `basket-worker` is stopped as a **Stopped writer**.
+7. **Given** a **Drill batch** other than `outage` is open, **When** anyone applies a stack or deploys an app outside the moved namespaces, **Then** the gate lets it through, and a stack or app of a moved namespace is refused.
+8. **Given** another user wrote an agent session file or had tmux activity in the last 30 minutes, **When** Viktor runs `start` or `drill outage`, **Then** it refuses and names the users, unless he passes `--despite-users`.
+9. **Given** `drill outage` runs, **When** `start` finishes, **Then** the Precision is cut off from Sofia for 30 minutes by a rule that removes itself, every host is served from the **Island** or by **Saved pages**, and `end` runs after the cut is gone.
+10. **Given** any **Drill batch**, **When** a moved host does not answer as at the baseline within 60 s of its switch, or after `end`, or a **Protected app** host changes its answer during a batch other than `outage`, **Then** the batch is recorded as failed.
+
+### User Story 7 - Apps that share a database move as one (Priority: P1)
+
+**Acceptance Scenarios**:
+
+1. **Given** chess-coach, chess-coach-engine and chess-coach-jobs all use `chess_coach`, **When** `start` copies `chess_coach`, **Then** all three are already at 0 and the database is copied once.
+2. **Given** `end` restores `chess_coach`, **When** it starts, **Then** every **Twin** that uses it is down, and no Sofia Deployment that uses it starts before the swap.
+3. **Given** basket-worker stays in Sofia and uses `basket`, **When** `start` stops basket, **Then** it stops basket-worker first, and `end` and `abort` start it again at its recorded replicas after basket's restore.
+
 ### Edge Cases
 
 - The plug is not chosen yet. `start` refuses until the config names it.
@@ -84,6 +111,11 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - A **Twin** is Pending at the end of `start`. Its hosts get **Saved pages**, because `island-proxy` cannot reach it. Its database copy is on the **Island**, so it starts if room frees up while the R730 is still on.
 - Once the R730 is off, nothing is scheduled. A **Twin** evicted then stays down until `end`.
 - The Authentik **Twin** has no worker. The Sofia worker stops with the server at `start`, so it writes nothing that `end`'s swap would lose. Its background tasks queue in its database and the Sofia worker runs them after `end`. Password-reset and invitation mail fails during a window.
+- A **Stopped writer** cannot run in a real window anyway, because the R730 is off. Its jobs wait in its database until `end`.
+- A **Twin trial** copies the data while the Sofia app keeps writing. The copy is thrown away, so a torn volume copy only weakens the trial, never the data.
+- A `drill` process that dies during `outage` leaves the Precision cut off for at most 30 minutes; the rule's timer removes it.
+- The quiet gate counts agents too: a user's agent that is running in tmux or writing a session file counts as that user being active.
+- The gate maps a moved namespace to every stack whose Terraform files name it, so a namespace created by a stack of another name, such as `website` in `stacks/blog`, is still covered. A stack that merely mentions the name is refused too.
 - Five callers reach Authentik by its in-cluster name: notify-adapter, Cloud's oauth2-proxy and three Cloud project proxies. They lose it from the Authentik move until the R730 powers off, and from boot until `end`.
 
 ## Requirements *(mandatory)*
@@ -93,6 +125,8 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - **list.excludes**: `maintenance-apps.yaml` MUST hold an exclude list, where each entry names a namespace or one Deployment and gives a reason, the shared **Absent services**, and per-namespace extra **Absent services**. It MUST NOT name the apps that move.
 - **move.default**: Every Deployment in a namespace that is not a platform namespace, not a Cloud `p-*` namespace and not excluded MUST move when it passes **move.rules**, whether or not it has a public host.
 - **move.rules**: A Deployment MUST stay in Sofia if it mounts NFS, a PVC over 1 GiB or a Garage bucket over 1 GiB used, uses a Postgres database over 1 GiB, uses MySQL or another database the **Island** does not run, or reads a name outside the **Island** that is not an **Absent service**. It MUST also stay when no working **Twin** can be built from it: a Secret or ConfigMap it needs is missing, a container has no memory request or limit, a Service targets a port no container declares, a database password is in plain text, or a host uses the Authentik public outpost. A Deployment that Sofia holds at 0 replicas without Sablier is switched off and MUST stay. Sharing a host with a Deployment that stays does not keep a Deployment in Sofia (**move.partial-host**).
+- **move.stopped-writer**: A Deployment that stays and uses a database a moved Deployment uses MUST be a **Stopped writer**. `check` MUST list it with the database, `start` MUST stop it before that database is copied, and `end` and `abort` MUST start it again at its recorded replicas after the database is back.
+- **db.group**: The Deployments that use one database, moved ones and **Stopped writers**, MUST be handled as one group. `start` MUST stop every Deployment of the group before it copies the database, and copy it once. `end` MUST restore it only when every **Twin** of the group is down, and MUST start no Sofia Deployment of the group before the swap. Groups that share a Deployment merge.
 - **move.partial-host**: When a moved Deployment shares a host with a Deployment that stays, the host MUST move, and `island-proxy` MUST answer 503 on the Ingress paths of the staying Deployment.
 - **move.siblings**: A Deployment that stays MUST count as an **Absent service** for the Deployments of its own namespace.
 - **move.sibling-names**: A **Twin** MUST reach a moved sibling over HTTP by that sibling's in-cluster Service name. A Deployment that calls a moved sibling over another protocol MUST stay.
@@ -117,11 +151,21 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - **island.path-routing**: `island-proxy` MUST route a host served by several Deployments by path, as its Ingress does.
 - **island.authentik-no-worker**: The **Island** MUST NOT run an Authentik worker or outpost controller. `start` MUST stop the Sofia worker before it copies Authentik's database, and `end` and `abort` MUST start it again after the server.
 - **marker.set**: `start` MUST set the marker in Vault `secret/maintenance#active` and in Workers KV before it changes anything else. `end` MUST clear both last.
-- **gate.window-wide**: While the Vault marker is set or unreadable, `scripts/tg` MUST refuse its state verbs on every stack, and `first-party-deploy` MUST refuse every deploy.
+- **gate.window-wide**: While the Vault marker is set or unreadable, `scripts/tg` MUST refuse its state verbs on every stack, and `first-party-deploy` MUST refuse every deploy, except during a **Drill batch** other than `outage` (**gate.drill-scoped**).
+- **gate.drill-scoped**: During a **Drill batch** other than `outage`, the gate MUST refuse only the stacks whose Terraform files name a moved namespace and the deploys into a moved namespace. The Vault marker MUST name the batch and its moved namespaces.
+- **drill.verb**: `homelab maintenance drill trial|app <namespace>...|nice-to-have|outage` MUST open a **Drill batch**. `drill trial` and `drill outage` MUST close their own batch; `end` MUST close `app` and `nice-to-have`; `abort` MUST close any batch. `start` stays the command of a real window.
+- **drill.ladder**: `drill` MUST refuse a batch until the last run of the batch before it passed, in the order `trial`, `app`, `nice-to-have`, `outage`, and MUST record each batch's result in Vault.
+- **drill.protected**: `drill app` and `drill nice-to-have` MUST NOT move a **Protected app**, and `drill app` MUST refuse a **Protected app** by name before any change.
+- **drill.trial**: `drill trial` MUST start the **Island services** and give every moved Deployment a **Twin trial**: a copy of its data taken without stopping the Sofia app, a **Twin** with labels no Sofia Service selects and a NetworkPolicy that allows traffic only to and from the **Island**, checked by the local gate, then removed with its copies and **Island** data. It MUST NOT scale, suspend, relabel or restore anything in Sofia.
+- **drill.no-edge**: No **Drill batch** other than `outage` may start an island connector, stop a Sofia connector or set the Workers KV marker. A moved host MUST reach its **Twin** through Sofia Traefik.
+- **drill.outage**: `drill outage` MUST run the quiet gate and the full `start`, then drop the Precision's traffic to Sofia's networks for 30 minutes with a rule that a timer on the Precision removes even if the CLI dies, probe every host during the cut, and run `end` once the rule is gone.
+- **drill.pass**: Each **Drill batch** MUST probe every moved host before it opens, within 60 s of its switch and after `end`, and every **Protected app** host every 30 s while it is open. It passes only when `start` or its batch steps and `end` exit 0 and no probe drifts from the baseline's status class, except the hosts `outage` serves from the **Island** or by **Saved pages**.
+- **start.quiet-gate**: `start` and `drill outage` MUST refuse while a user in `/etc/ttyd-user-map` other than the operator wrote a Claude, Codex or Pi session file or had tmux activity in the last 30 minutes. The refusal MUST name them. `--despite-users` overrides.
 - **start.order**: `start` MUST run design section 5's steps in order, check each and stop on failure.
 - **start.resumable**: `start`, `end` and `abort` MUST skip steps whose result is already in place.
 - **end.order**: `end` MUST run design section 7's steps in order.
-- **end.restore-checked**: `end` MUST restore into `<db>_restore` in one transaction, compare per-table row counts, and swap with connections blocked. Each copy and restore MUST carry what the owner's dump leaves out: the database's settings, its roles' settings in it, its ACL, its extensions and the roles that only hold grants. `check` and `start` MUST refuse a database with anything else the round trip would lose.
+- **end.restore-parallel**: `end` MUST restore into `<db>_restore` with parallel jobs, compare per-table row counts, and swap with connections blocked. A failed restore or compare MUST drop `<db>_restore`. It replaces end.restore-checked, whose one-transaction restore took 5 min 44 s for Authentik and added no safety to a restore into a separate database.
+- **db.round-trip**: Each copy and restore MUST carry what the owner's dump leaves out: the database's settings, its roles' settings in it, its ACL, its extensions and the roles that only hold grants. `check` and `start` MUST refuse a database with anything else the round trip would lose.
 - **end.failure-keeps-twin**: On a failed check, `end` MUST drop the restore database, scale the **Twin** back up, keep the **Island** data and stop.
 - **end.volumes-mirrored**: `end` MUST mirror PVCs back with deletion and check SQLite files with `PRAGMA integrity_check` and checksums.
 - **abort.undo**: `abort` MUST undo an app's steps before its copy, and run `end` for it after.
@@ -135,20 +179,23 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - **Moved app**: a namespace's moved Deployments, their hosts, their namespace's restart group.
 - **Twin**: the generated Deployment, its Secret copies, its PVC copies, and its NetworkPolicy.
 - **Maintenance window**: marker state, start time, the moved set as `start` computed it, the step each app has reached.
+- **Drill batch**: its rung, its moved namespaces, the probe baseline and its result.
+- **Database group**: one database, the moved Deployments and **Stopped writers** that use it, and their recorded replicas.
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
 - **outcome.check-set**: `homelab maintenance check` against the live cluster moves at least the 36 Deployments approved on 2026-12-22, with the headless Deployments of their namespaces, and reports only the Precision as a blocker. Two of the 36 stay while they do not run in Sofia: netbox has no database on the shared Postgres, and openclaw's openlobster is held at 0 replicas without Sablier.
-- **outcome.drill**: The drill in design section 9 passes before the first real window.
+- **outcome.ladder**: `drill trial`, `drill app basket`, `drill nice-to-have` and `drill outage` pass in that order before the first real window. It replaces outcome.drill, the 2-hour drill of design section 9.
 - **outcome.minute-down**: Each **Moved app** other than Authentik is down for at most about a minute at `start` and at `end`.
-- **outcome.signin-down**: Sign-in is down only while `start` and `end` copy Authentik's database. The drill measures both copies.
+- **outcome.signin-down**: Sign-in is down only while `start` and `end` copy Authentik's database. `drill outage` measures both copies.
+- **outcome.protected-untouched**: No **Protected app** host changes its status class during `drill trial`, `drill app` or `drill nice-to-have`.
 
 ## Assumptions
 
 - The Precision has to be set up once in London (plug, power button, Ubuntu boot entry). Until then `start` refuses before it sets the marker, because the plug is not named or `dell-worker` is not in the cluster.
-- The drill and the first real window wait for that visit.
+- The **Drill** and the first real window wait for that visit. Viktor runs `drill outage` at night.
 - Scope is planned maintenance. An unplanned outage gets **Saved pages** and nothing more.
 - Platform namespaces never move: kube-system, calico, tigera, monitoring, kyverno, cnpg, dbaas, metallb, traefik, cert-manager, vault, external-secrets, proxmox and nfs CSI, crowdsec, sealed-secrets, reloader, cloudflared, local-path, nvidia, technitium, woodpecker, redis, mysql, tetragon, trivy-system and the other cluster operators. Authentik moves as an **Island service**, not as a **Moved app**.
 - The exclude list starts with the apps whose job needs Sofia (kubernetes-dashboard, k8s-portal, reverse-proxy, proxy, chrome-service, android-emulator, claude-breakglass, dashy, servarr, headscale, rybbit, beads-server, mailserver, uptime-kuma, phpipam), helpers (echo, turnstile-gate, turnstile-lab, homepage), cloud, glitchtip, wrongmove, notify, recruiter-responder, nextcloud-todos, paperless-mcp, immich-rate, url, tv, vpn-portal, claude-memory, browser-bridge and webhook-handler, and the namespaces reached only on the LAN or through a MetalLB address: anisette, tor-proxy, xray, shadowsocks, rustdesk, ecovacs-video-proxy, immich, grampsweb, and wifi's `wifi-proxy` Deployment.
