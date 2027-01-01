@@ -61,3 +61,12 @@ The second Guest restart test brought the critical group back in 11 min and ever
 The budget now grows by 1, at most once every 30 s, up to 10, and only when a namespace became Ready on a tick the cap limited (pace.budget). A warm tick, fsync p99 at or over 250 ms or an HDD stall over 0.25 s/s, keeps the budget; a busy tick halves it as before. Additive growth gives the disk signal time to answer before the next step, as TCP congestion avoidance does after slow start. The last growth time lives in memory only: a restarted controller may grow once at once.
 
 Considered: keeping growth by readiness with a lower cap. Rejected: the budget would still reach its cap within a minute, before the disk shows the load. Considered: a cap of 64 with additive growth. Rejected: at 2 a minute it would take half an hour to matter, and today's stall began near 26 namespaces in flight.
+
+## Amendment 2027-01-01: a busy disk halves the budget at most once per 30 s
+
+The third Guest restart test brought the critical group back in 8.8 min, every user-facing namespace in 16.5 min and everything in 38.1 min. The 120 nice-to-have namespaces took 20 min to release: the budget climbed to 7 to 10, then each fsync spike took it to 0 to 2. The signal is the fsync p99 over the last 30 s and the controller reads it every 10 s, so one spike counts as busy on three ticks in a row, and the budget halved on each of them (9, 4, 2, 1).
+
+A busy tick now halves the budget only when the last halving was at least 30 s ago (pace.budget); a busy tick inside that window keeps the budget, as a warm one does. A disk that stays busy past the window still halves once per window. This is TCP's one decrease per round trip. The last halving time lives in memory only, like the last growth time.
+
+Considered: a smoothed signal, such as two busy ticks in a row before any halving. Rejected: it delays the response to a real stall by 10 s and leaves the triple counting of a long spike.
+

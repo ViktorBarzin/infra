@@ -33,6 +33,7 @@ type Controller struct {
 	graph       *Graph
 	pacer       pacer
 	lastGrow    time.Time // pace.budget: when the budget last grew; in memory only
+	lastHalve   time.Time // pace.budget: when the budget last halved; in memory only
 	started     time.Time
 	lastDetect  time.Time
 	failClosed  string // the last fail-closed detection reason logged
@@ -144,10 +145,13 @@ func (c *Controller) progress(ctx context.Context, now time.Time) {
 		return
 	}
 	done, limited, readied := c.releaseTick(ctx, now, r)
-	b, grew := nextBudget(c.state.Budget, c.diskVerdict(now), limited, readied, now.Sub(c.lastGrow))
+	b, grew, halved := nextBudget(c.state.Budget, c.diskVerdict(now), limited, readied, now.Sub(c.lastGrow), now.Sub(c.lastHalve))
 	c.state.Budget = b
 	if grew {
 		c.lastGrow = now
+	}
+	if halved {
+		c.lastHalve = now
 	}
 	if done {
 		c.finish(ctx, now)

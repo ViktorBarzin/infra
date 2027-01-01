@@ -214,7 +214,12 @@ func diskVerdict(fsync float64, fsyncOK bool, stall float64, stallOK bool) disk 
 }
 
 // nextBudget sets the next tick's budget (pace.budget) and says whether it
-// grew. A busy disk halves it and a warm one keeps it. Otherwise it grows
+// grew or halved. A busy disk halves it at most once per paceWindow, because
+// pace.signal reads fsync over the last 30 s and one spike stays in that
+// window for three 10 s ticks: on 2027-01-01 halving on each of them took the
+// budget from 9 to 1 per spike, and 120 nice-to-have namespaces took 20 min
+// to release. A busy tick inside the window keeps the budget, as does a warm
+// one. Otherwise it grows
 // by 1, at most once per growEvery and never past maxBudget, on a tick when
 // the cap held a releasable namespace back (cwnd validation, RFC 7661) and
 // a namespace became Ready. Growth is additive and slow because the disk
@@ -222,14 +227,14 @@ func diskVerdict(fsync float64, fsyncOK bool, stall float64, stallOK bool) disk 
 // budget that doubled per tick of Ready namespaces went from 2 to 29 in two
 // minutes, released 53 namespaces, and stalled etcd for 11 min. An unknown
 // signal does not stop growth: readiness is itself the feedback.
-func nextBudget(cur int, d disk, limited bool, readied int, sinceGrow time.Duration) (int, bool) {
+func nextBudget(cur int, d disk, limited bool, readied int, sinceGrow, sinceHalve time.Duration) (int, bool, bool) {
 	switch {
-	case d == diskBusy:
-		return cur / 2, false
-	case d == diskWarm, !limited, readied == 0, sinceGrow < growEvery, cur >= maxBudget:
-		return cur, false
+	case d == diskBusy && sinceHalve >= paceWindow:
+		return cur / 2, false, true
+	case d == diskBusy, d == diskWarm, !limited, readied == 0, sinceGrow < growEvery, cur >= maxBudget:
+		return cur, false, false
 	}
-	return cur + 1, true
+	return cur + 1, true, false
 }
 
 // allowance is how many namespaces this tick may release: the slots the

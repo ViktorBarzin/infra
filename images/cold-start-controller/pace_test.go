@@ -154,7 +154,7 @@ func TestNextBudget_US2_6_US2_7(t *testing.T) {
 		{4, diskBusy, false, 0, long, 2, false},
 	}
 	for _, s := range steps {
-		got, grew := nextBudget(s.cur, s.d, s.limited, s.readied, s.sinceGrow)
+		got, grew, _ := nextBudget(s.cur, s.d, s.limited, s.readied, s.sinceGrow, long)
 		if got != s.want || grew != s.grew {
 			t.Errorf("nextBudget(%d, %d, %v, %d, %v) = %d, %v; want %d, %v", s.cur, s.d, s.limited, s.readied, s.sinceGrow, got, grew, s.want, s.grew)
 		}
@@ -171,7 +171,7 @@ func TestBudgetBurstReplay(t *testing.T) {
 	for i, r := range []int{1, 3, 5, 8, 8, 6, 5, 4, 6, 8, 7, 5} {
 		now := start.Add(time.Duration(i) * tickEvery)
 		var grew bool
-		if b, grew = nextBudget(b, diskCalm, true, r, now.Sub(last)); grew {
+		if b, grew, _ = nextBudget(b, diskCalm, true, r, now.Sub(last), time.Hour); grew {
 			last = now
 		}
 		if i == 5 && b > 4 {
@@ -180,6 +180,43 @@ func TestBudgetBurstReplay(t *testing.T) {
 	}
 	if b > 6 {
 		t.Fatalf("budget %d after 2 min, want at most 6", b)
+	}
+}
+
+// pace.budget, replay of 2027-01-01 01:57-01:59: budget 9, then one fsync
+// spike that the 30 s window shows on three 10 s ticks in a row. It halved
+// the budget on each tick, 9 to 4 to 2 to 1, and the nice-to-have group took
+// 20 min to release. One spike halves it once.
+func TestOneSpikeHalvesOnce(t *testing.T) {
+	b := 9
+	var lastHalve time.Time
+	start := time.Date(2027, 1, 1, 1, 58, 0, 0, time.UTC)
+	for i, d := range []disk{diskBusy, diskBusy, diskBusy, diskWarm, diskCalm} {
+		now := start.Add(time.Duration(i) * tickEvery)
+		var halved bool
+		if b, _, halved = nextBudget(b, d, true, 0, time.Hour, now.Sub(lastHalve)); halved {
+			lastHalve = now
+		}
+	}
+	if b != 4 {
+		t.Fatalf("budget %d after one spike, want 4", b)
+	}
+}
+
+// pace.budget: a disk that stays busy past the 30 s window halves again.
+func TestLongStallHalvesEachWindow(t *testing.T) {
+	b := 8
+	var lastHalve time.Time
+	start := time.Date(2027, 1, 1, 2, 0, 0, 0, time.UTC)
+	for i := 0; i < 7; i++ { // 60 s busy: ticks at 0, 30 and 60 s halve
+		now := start.Add(time.Duration(i) * tickEvery)
+		var halved bool
+		if b, _, halved = nextBudget(b, diskBusy, true, 0, time.Hour, now.Sub(lastHalve)); halved {
+			lastHalve = now
+		}
+	}
+	if b != 1 {
+		t.Fatalf("budget %d after 60 s busy, want 1", b)
 	}
 }
 
