@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"os"
 	"regexp"
 	"sort"
@@ -9,40 +8,22 @@ import (
 	"testing"
 )
 
-// TestRedactionsMatchPromtail fails when a replace stage of
-// scripts/pve-promtail.yaml is missing from redact.go, so the issue redaction
+// TestRedactionsMatchShipper fails when a replace stage of
+// scripts/pve-alloy.alloy is missing from redact.go, so the issue redaction
 // never falls behind the Loki shipper's (issue.redact).
-func TestRedactionsMatchPromtail(t *testing.T) {
-	f, err := os.Open("../pve-promtail.yaml")
+func TestRedactionsMatchShipper(t *testing.T) {
+	src, err := os.ReadFile("../pve-alloy.alloy")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	stage := regexp.MustCompile(`^\s*-?\s*(&\S+\s+)?replace:\s*$`)
-	field := regexp.MustCompile(`^\s*(expression|replace):\s*'(.*)'\s*$`)
-	yamlUnquote := func(s string) string { return strings.ReplaceAll(s, "''", "'") }
-
+	// The shipper writes every expression and replacement as a raw string.
+	stage := regexp.MustCompile("stage\\.replace \\{\\s*expression\\s*=\\s*`([^`]*)`\\s*replace\\s*=\\s*`([^`]*)`\\s*\\}")
 	seen := map[string]bool{}
-	inStage, expr := false, ""
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
-		if stage.MatchString(line) {
-			inStage, expr = true, ""
-			continue
-		}
-		m := field.FindStringSubmatch(line)
-		switch {
-		case !inStage || m == nil:
-		case m[1] == "expression":
-			expr = yamlUnquote(m[2])
-		case expr != "":
-			seen[expr+" => "+yamlUnquote(m[2])] = true
-			inStage = false
-		}
+	for _, m := range stage.FindAllStringSubmatch(string(src), -1) {
+		seen[m[1]+" => "+m[2]] = true
 	}
-	if len(seen) == 0 {
-		t.Fatal("no replace stage found in scripts/pve-promtail.yaml")
+	if n := strings.Count(string(src), "stage.replace {"); n != len(seen) || n == 0 {
+		t.Fatalf("parsed %d of %d replace stages in scripts/pve-alloy.alloy", len(seen), n)
 	}
 	ours := map[string]bool{}
 	for _, r := range redactions {
@@ -56,7 +37,7 @@ func TestRedactionsMatchPromtail(t *testing.T) {
 	}
 	sort.Strings(missing)
 	if len(missing) > 0 {
-		t.Fatalf("redact.go lacks these replace stages of scripts/pve-promtail.yaml:\n%s", strings.Join(missing, "\n"))
+		t.Fatalf("redact.go lacks these replace stages of scripts/pve-alloy.alloy:\n%s", strings.Join(missing, "\n"))
 	}
 }
 
@@ -66,14 +47,14 @@ const (
 	pemEnd   = "-----END RSA PRIVATE " + "KEY-----"
 )
 
-// redact rewrites only the captured secret, as promtail's replace stage does.
+// redact rewrites only the captured secret, as the shipper's replace stage does.
 func TestRedactKeepsContext(t *testing.T) {
 	cases := map[string]string{
 		`curl -H "Authorization: Bearer abc.def" http://x`: `curl -H "Authorization: Bearer [REDACTED]" http://x`,
 		`GET /?token=s3cret&x=1`:                           `GET /?token=[REDACTED]&x=1`,
 		`vault login --password=hunter2 -x`:                `vault login --password=[REDACTED] -x`,
 		`no secret here`:                                   `no secret here`,
-		// Shapes pod logs and config dumps use, which promtail's list misses.
+		// Shapes pod logs and config dumps use, which the shipper's list misses.
 		`{"password":"hunter2","user":"app"}`:            `{"password":"[REDACTED]","user":"app"}`,
 		`  password: hunter2`:                            `  password: [REDACTED]`,
 		`dsn=postgres://app:S3cretPw@pg:5432/db`:         `dsn=postgres://app:[REDACTED]@pg:5432/db`,

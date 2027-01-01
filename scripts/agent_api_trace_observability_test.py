@@ -8,10 +8,10 @@ otherwise:
   1. `action_on_failure: fudge` pinned an unparseable line to the LAST GOOD
      event timestamp + 1ns, i.e. frozen in the past, which destroys the
      replay ordering the stage exists for and eventually trips Loki's
-     reject_old_samples_max_age (live: 1w). `skip` keeps promtail's read time.
-  2. The alert runbook sent the operator to the promtail journal to see a
-     timestamp parse failure. Promtail logs those at level=debug and this
-     shipper runs log_level: warn, so the journal is guaranteed empty.
+     reject_old_samples_max_age (live: 1w). `skip` keeps the read time.
+  2. The alert runbook sent the operator to the shipper's journal to see a
+     timestamp parse failure. The shipper (promtail then, Alloy since
+     2027-01-01) logs those at debug and runs at warn, so it is empty.
   3. A single `[28d] > 0` enable gate arms on one trace line ever written, so
      the design's own end-to-end smoke test produced a 21-day standing warning.
   4. The pipeline shipped `request.text` and `tool_calls[].input` verbatim into
@@ -24,17 +24,17 @@ Run: python3 scripts/agent_api_trace_observability_test.py
 import json
 import os
 import re
-import select
 import shutil
-import subprocess
 import tempfile
-import time
+import sys
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alloy_dry_run  # noqa: E402
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PROMTAIL_CFG = os.path.join(REPO, "scripts", "devvm-promtail.yaml")
+ALLOY_CFG = os.path.join(REPO, "scripts", "devvm-alloy.alloy")
 LOKI_TF = os.path.join(REPO, "stacks", "monitoring", "modules", "monitoring", "loki.tf")
-PROMTAIL_BIN = "/usr/local/bin/promtail"
 
 GOOD_TS = "2026-09-14T11:02:31.442Z"
 
@@ -135,8 +135,8 @@ def _read(path):
         return fh.read()
 
 
-def promtail_available():
-    return os.path.isfile(PROMTAIL_BIN) and os.access(PROMTAIL_BIN, os.X_OK)
+def alloy_available():
+    return alloy_dry_run.alloy_available()
 
 
 _PIPELINE_CACHE = []
@@ -145,9 +145,9 @@ _PIPELINE_CACHE = []
 def run_pipeline():
     """Run the COMMITTED pipeline over the fixture, return shipped entries.
 
-    Only __path__, the positions file and the listen port are rewritten; every
-    pipeline stage is exercised exactly as deployed. `promtail -dry-run` tails
-    and never exits on its own, so it is stopped once its output has settled.
+    scripts/alloy_dry_run.py rewrites only the edges (loki.write becomes
+    loki.echo, the journal and the other file targets read nothing, the trace
+    target reads the fixture); every pipeline stage runs exactly as deployed.
     The result is cached: every pipeline test shares one run.
     """
     if _PIPELINE_CACHE:
@@ -158,77 +158,14 @@ def run_pipeline():
         fixture = os.path.join(workdir, "trace.jsonl")
         with open(fixture, "w") as fh:
             fh.write(FIXTURE)
-
-        cfg = _read(PROMTAIL_CFG)
-        cfg = cfg.replace("/var/log/agent-api/trace.jsonl", fixture)
-        cfg = cfg.replace("/var/lib/promtail/positions.yaml",
-                          os.path.join(workdir, "positions.yaml"))
-        # The deployed config binds :9080; the real shipper already holds it on
-        # this box, and a bind failure would otherwise look like "nothing
-        # shipped", i.e. a green run that tested nothing.
-        cfg = cfg.replace("http_listen_port: 9080", "http_listen_port: 0")
-        # Drop the journal job so the dry run's output is only the trace job.
-        cfg = re.sub(r"\n  - job_name: journal\n.*?(?=\n  # agent-api's request trace)",
-                     "\n", cfg, flags=re.S)
-        cfg_path = os.path.join(workdir, "promtail.yaml")
-        with open(cfg_path, "w") as fh:
-            fh.write(cfg)
-
-        out = _run_until_settled(
-            [PROMTAIL_BIN, "-config.file=" + cfg_path, "-dry-run"],
-            expect_entries=FIXTURE.strip().count("\n") + 1)
-
-        if "address already in use" in out or "error creating promtail" in out:
-            raise AssertionError("promtail could not start:\n" + out[-2000:])
-
-        entries = []
-        for line in out.splitlines():
-            m = re.match(r"^(\d{4}-\d{2}-\d{2}T\S+?)\s*(\{.*?\})\s*(\{.*\}|.*)$", line)
-            if m and "job=" in m.group(2):
-                entries.append((m.group(1), m.group(3)))
-
+        got, out = alloy_dry_run.run(
+            ALLOY_CFG, expect=FIXTURE.strip().count("\n") + 1,
+            paths={"/var/log/agent-api/trace.jsonl": fixture})
+        entries = [(e["ts"], e["line"]) for e in got]
         _PIPELINE_CACHE.append((entries, out))
         return _PIPELINE_CACHE[0]
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-
-
-def _run_until_settled(argv, expect_entries, quiet_for=2.0, deadline=45.0):
-    """Collect a tailing process's output until every entry has arrived.
-
-    promtail -dry-run never exits, and it prints its startup banner well
-    before the file target is discovered, so "output has gone quiet" alone
-    stops too early and yields an empty, green-looking run. Wait for the
-    expected entry count first, then for quiet, then stop.
-    """
-    entry_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+?\s*\{.*job=", re.M)
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True)
-    chunks = []
-    last = started = time.time()
-    try:
-        os.set_blocking(proc.stdout.fileno(), False)
-        while time.time() - started < deadline:
-            ready, _, _ = select.select([proc.stdout], [], [], 0.25)
-            if ready:
-                data = proc.stdout.read()
-                if data:
-                    chunks.append(data)
-                    last = time.time()
-                    continue
-            seen = len(entry_re.findall("".join(chunks)))
-            if seen >= expect_entries and time.time() - last > quiet_for:
-                break
-            if proc.poll() is not None:
-                break
-    finally:
-        proc.terminate()
-        try:
-            proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-    return "".join(chunks)
 
 
 def loki_tf_alert_expr():
@@ -245,9 +182,9 @@ def loki_tf_alert_block():
     return src[start:start + 6000]
 
 
-@unittest.skipUnless(promtail_available(), "promtail binary not present")
+@unittest.skipUnless(alloy_available(), "alloy binary not present")
 class TimestampFailureHandling(unittest.TestCase):
-    """Finding 1: a line promtail cannot timestamp must not be frozen in the past."""
+    """Finding 1: a line the shipper cannot timestamp must not be frozen in the past."""
 
     def test_unparseable_lines_are_not_pinned_to_the_last_good_timestamp(self):
         entries, raw = run_pipeline()
@@ -264,11 +201,11 @@ class TimestampFailureHandling(unittest.TestCase):
             "once it ages past reject_old_samples_max_age=1w): " + repr(frozen))
 
     def test_config_uses_skip_not_fudge(self):
-        cfg = _read(PROMTAIL_CFG)
-        self.assertFalse("action_on_failure: fudge" in cfg,
+        cfg = _read(ALLOY_CFG)
+        self.assertFalse(re.search(r'action_on_failure\s*=\s*"fudge"', cfg),
                          "fudge pins a failing line to the last good event "
                          "timestamp + 1ns, i.e. frozen in the past")
-        self.assertTrue("action_on_failure: skip" in cfg)
+        self.assertTrue(re.search(r'action_on_failure\s*=\s*"skip"', cfg))
 
     def test_no_line_is_dropped_when_its_timestamp_fails(self):
         entries, raw = run_pipeline()
@@ -279,27 +216,26 @@ class TimestampFailureHandling(unittest.TestCase):
 class ParseFailureDiagnosticIsHonest(unittest.TestCase):
     """Finding 2: don't send the operator somewhere guaranteed to be empty."""
 
-    def test_runbook_does_not_promise_parse_failures_in_the_promtail_journal(self):
+    def test_runbook_does_not_promise_parse_failures_in_the_shipper_journal(self):
         block = loki_tf_alert_block()
-        m = re.search(r"journalctl -u promtail(?:[^\n]*\n){0,4}", block)
+        m = re.search(r"journalctl -u (?:promtail|alloy)(?:[^\n]*\n){0,4}", block)
         if m:
             self.assertNotRegex(
                 m.group(0), r"(?i)parse|ts will not|logged here",
-                "the promtail journal cannot show a timestamp parse failure: "
-                "promtail logs those at level=debug and this shipper runs "
-                "log_level: warn")
+                "the shipper's journal cannot show a timestamp parse failure: "
+                "Alloy logs those at level=debug and this shipper runs at warn")
 
-    def test_promtail_config_does_not_claim_it_logs_the_failure(self):
-        cfg = _read(PROMTAIL_CFG)
-        self.assertFalse("promtail logs the parse failure" in cfg,
-                         "it does not, at log_level: warn")
+    def test_alloy_config_does_not_claim_it_logs_the_failure(self):
+        cfg = _read(ALLOY_CFG)
+        self.assertFalse("alloy logs the parse failure" in cfg.lower(),
+                         "it does not, at level warn")
 
     def test_the_debug_level_caveat_is_recorded_where_it_is_needed(self):
-        cfg = _read(PROMTAIL_CFG)
+        cfg = _read(ALLOY_CFG)
         self.assertTrue("level=debug" in cfg,
                         "the config must record that stage failures are "
                         "debug-level, or the next reader repeats the mistake")
-        self.assertTrue(re.search(r"log_level:\s*warn", cfg) is not None,
+        self.assertTrue(re.search(r'level\s*=\s*"warn"', cfg) is not None,
                         "if this shipper ever runs at debug, revisit the "
                         "caveat above action_on_failure")
 
@@ -338,7 +274,7 @@ class EnableGateCannotBeArmedByOneBurst(unittest.TestCase):
         self.assertLessEqual(b[1], a[0], "gate windows must not overlap")
 
 
-@unittest.skipUnless(promtail_available(), "promtail binary not present")
+@unittest.skipUnless(alloy_available(), "alloy binary not present")
 class VerbatimContentNeverReachesLoki(unittest.TestCase):
     """Finding 4: request.text and tool_calls[].input stay on the box."""
 
@@ -452,7 +388,7 @@ def shipped_delegation_entries():
     return out, raw
 
 
-@unittest.skipUnless(promtail_available(), "promtail binary not present")
+@unittest.skipUnless(alloy_available(), "alloy binary not present")
 class DelegationsReachTheUndeliveredAlert(unittest.TestCase):
     """The undelivered rule needs the id and reason in Loki, and nothing else."""
 
@@ -492,7 +428,7 @@ class DelegationsReachTheUndeliveredAlert(unittest.TestCase):
         self.assertNotIn(SECRET_TASK, shipped)
 
     def test_rule_matches_only_the_accepted_mark(self):
-        """Run the rule's own filters over what promtail actually ships."""
+        """Run the rule's own filters over what Alloy actually ships."""
         expr, _ = loki_tf_rule_expr("AgentApiDelegationUndelivered")
         match = logql_line_filter(expr)
         shipped, raw = shipped_delegation_entries()

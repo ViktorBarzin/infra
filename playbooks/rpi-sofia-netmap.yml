@@ -19,8 +19,11 @@
 # declares vermont-netmap; the third, the home router's backup WAN through
 # guestns (backup-wan.service); the fourth, the break-glass host's second way
 # into the flat: tailscaled on the tailscale.com tailnet, leaving over the
-# complex line (breakglass-path.service). The rest of the
-# Pi (promtail, watchdogs, timers, MQTT monitor) is still configured by hand.
+# complex line (breakglass-path.service); the fifth, log shipping: the
+# journal to the cluster's alloy-journal receiver with the stock
+# systemd-journal-upload and a progress watchdog (tag journal_upload). The
+# rest of the Pi (watchdogs, timers, MQTT monitor) is still configured by
+# hand.
 #
 # RUN (from repo root; claim presence first:
 #      presence claim host:rpi-sofia --purpose "vermont-netmap"):
@@ -444,3 +447,160 @@
           - "'dev veth-host table 41' in bg_status.stdout"
         fail_msg: "{{ bg_status.stdout }}"
       when: not ansible_check_mode
+
+# ---- log shipping -------------------------------------------------------------
+# The Pi's journal goes to Loki through the alloy-journal receiver in the
+# cluster (LoadBalancer 10.0.20.200:19532, stacks/monitoring alloy_journal.tf),
+# the same path as ha-london and ha-sofia. The receiver labels the streams
+# job="systemd-journal", host=<hostname> ("rpi-sofia"), unit, level and app
+# (the syslog identifier). It replaced a hand-installed promtail on
+# 2027-01-01, which pushed through Traefik about once a second.
+#
+# The journal is in RAM here (Storage=volatile), so the upload cursor is too:
+# both go at reboot, and the uploader then sends the new boot's journal from
+# its start. A cursor on the SD card would point into a journal that no
+# longer exists, and would be rewritten after every batch.
+- name: rpi-sofia journal upload
+  hosts: rpi_sofia
+  gather_facts: false
+  tags: [journal_upload]
+
+  vars:
+    journal_upload_url: http://10.0.20.200:19532
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Restart the uploader
+      ansible.builtin.systemd_service:
+        name: systemd-journal-upload
+        state: restarted
+        daemon_reload: true
+
+  tasks:
+    - name: Install systemd-journal-upload
+      ansible.builtin.apt:
+        name: systemd-journal-remote
+        state: present
+
+    # The package also ships the receiving side (journal-remote and
+    # journal-gatewayd). Debian enables none of them; this keeps it so.
+    - name: Keep the receiving services off
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: false
+        state: stopped
+      loop:
+        - systemd-journal-remote.socket
+        - systemd-journal-remote.service
+        - systemd-journal-gatewayd.socket
+        - systemd-journal-gatewayd.service
+
+    - name: Create the upload config directory
+      ansible.builtin.file:
+        path: /etc/systemd/journal-upload.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Point the uploader at the receiver
+      ansible.builtin.copy:
+        dest: /etc/systemd/journal-upload.conf.d/50-homelab.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by playbooks/rpi-sofia-netmap.yml (tag journal_upload).
+          [Upload]
+          URL={{ journal_upload_url }}
+      notify: Restart the uploader
+
+    - name: Create the uploader drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/systemd-journal-upload.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # The stock unit keeps its cursor in StateDirectory on the card. Here it
+    # lives in a RuntimeDirectory, which survives a restart of the unit and
+    # goes at reboot, with the journal it points into.
+    - name: Keep the upload cursor in RAM
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/systemd-journal-upload.service.d/50-homelab.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by playbooks/rpi-sofia-netmap.yml (tag journal_upload).
+          [Service]
+          ExecStart=
+          ExecStart=/lib/systemd/systemd-journal-upload --save-state=/run/systemd-journal-upload/state
+          RuntimeDirectory=systemd-journal-upload
+          RuntimeDirectoryPreserve=yes
+      notify: Restart the uploader
+
+    - name: Install the upload watchdog
+      ansible.builtin.copy:
+        src: files/rpi-sofia/journal-upload-watchdog.sh
+        dest: /usr/local/sbin/journal-upload-watchdog.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the upload watchdog units
+      ansible.builtin.copy:
+        src: "files/rpi-sofia/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - journal-upload-watchdog.service
+        - journal-upload-watchdog.timer
+      notify: Reload systemd
+
+    # promtail, hand-installed on the Pi until 2027-01-01. Stopped before the
+    # uploader starts, so the two never ship the same lines.
+    - name: Look for the retired promtail unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/promtail.service
+        get_checksum: false
+        get_mime: false
+      register: rpi_promtail_unit
+
+    - name: Stop and disable promtail
+      when: rpi_promtail_unit.stat.exists
+      ansible.builtin.systemd_service:
+        name: promtail
+        state: stopped
+        enabled: false
+
+    - name: Remove promtail
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/promtail.service
+        - /usr/local/bin/promtail
+        - /etc/promtail
+        - /var/lib/promtail
+      notify: Reload systemd
+
+    - name: Keep the uploader running
+      ansible.builtin.systemd_service:
+        name: systemd-journal-upload
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Keep the upload watchdog timer running
+      ansible.builtin.systemd_service:
+        name: journal-upload-watchdog.timer
+        enabled: true
+        state: started
+        daemon_reload: true

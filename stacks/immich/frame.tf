@@ -42,7 +42,9 @@ resource "kubernetes_manifest" "frame_config_secret" {
         WeatherLatLong: "51.5074,-0.1278"
         Language: en
     Accounts:
-        - ImmichServerUrl: https://immich.viktorbarzin.me
+        # In-cluster Service, not the public host: the frame proxies every
+        # image itself, so only this pod talks to Immich.
+        - ImmichServerUrl: http://immich-server.immich.svc.cluster.local:2283
           ApiKey: {{ .frame_api_key }}
           # 4 years (was 730). ImmichFrame draws 25 random assets per batch and keeps
           # no record of what it showed, so repeats scale with 1/pool: 730 days left

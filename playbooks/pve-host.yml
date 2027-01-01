@@ -60,6 +60,11 @@
       smtp_tls_CAfile: /etc/ssl/certs/ca-certificates.crt
       sender_canonical_maps: regexp:/etc/postfix/sender_canonical
       sender_canonical_classes: envelope_sender
+    # The log shipper (tasks under "log shipping"), at the version the
+    # cluster's Alloy runs. The checksum is the alloy-linux-amd64.zip line of
+    # the release's SHA256SUMS.
+    pve_alloy_version: "1.23.0"
+    pve_alloy_sha256: 4f29754be839b01d336fc5cc1432a78f8e8c1dc6b827cc92d9f5adfcea5a7863
 
   tasks:
     # ---- per-VM disk I/O caps ------------------------------------------------
@@ -529,10 +534,10 @@
       tags: host-boot
 
     # The restart handler flushes the RAM journal to /var/log/journal and then
-    # restarts promtail. promtail's journal path is unset, which follows both
+    # restarts alloy. Alloy's journal path is unset, which follows both
     # directories, but it does not see a directory that appears after it
-    # started. Moving the journal the other way on 2026-09-13 stopped shipping
-    # to Loki for two days, unnoticed (scripts/pve-promtail.yaml).
+    # started. Moving the journal the other way on 2026-09-13 stopped the
+    # shipper (promtail then) for two days, unnoticed (scripts/pve-alloy.alloy).
     - name: Keep the journal on disk
       ansible.builtin.copy:
         src: files/pve/90-journald-persistent.conf
@@ -684,24 +689,149 @@
         state: started
 
     # ---- log shipping --------------------------------------------------------
-    # promtail ships this host's journal to Loki, and its config redacts
-    # secret-shaped values first (the reasoning lives in the file). Validating
-    # before the copy means a broken config never replaces a working one.
-    - name: Configure the journal shipper
+    # Grafana Alloy ships this host's journal and snoopy's file to Loki, and
+    # its config redacts secret-shaped values first (the reasoning lives in
+    # scripts/pve-alloy.alloy). It replaced promtail on 2027-01-01 (deprecated,
+    # and it pushed to Loki once a second; Alloy batches for 10 s). Pinned
+    # release zip, checked against the release's SHA256SUMS; the zip goes once
+    # unpacked (146 MB). Validating before the copy means a broken config never
+    # replaces a working one.
+    - name: Create the alloy release folder
+      ansible.builtin.file:
+        path: "/usr/local/lib/alloy/{{ pve_alloy_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: false
+      tags: alloy
+
+    - name: Look for the unpacked alloy
+      ansible.builtin.stat:
+        path: "/usr/local/lib/alloy/{{ pve_alloy_version }}/alloy-linux-amd64"
+        get_checksum: false
+        get_mime: false
+      register: pve_alloy_unpacked
+      tags: alloy
+
+    - name: Download, unpack and make alloy executable
+      when: not pve_alloy_unpacked.stat.exists
+      check_mode: false
+      tags: alloy
+      block:
+        - name: Install unzip for the alloy release zip
+          ansible.builtin.apt:
+            name: unzip
+            state: present
+
+        - name: Download alloy
+          ansible.builtin.get_url:
+            url: "https://github.com/grafana/alloy/releases/download/v{{ pve_alloy_version }}/alloy-linux-amd64.zip"
+            dest: "/usr/local/lib/alloy/{{ pve_alloy_version }}/alloy-linux-amd64.zip"
+            checksum: "sha256:{{ pve_alloy_sha256 }}"
+            mode: "0644"
+
+        - name: Unpack alloy
+          ansible.builtin.unarchive:
+            src: "/usr/local/lib/alloy/{{ pve_alloy_version }}/alloy-linux-amd64.zip"
+            dest: "/usr/local/lib/alloy/{{ pve_alloy_version }}"
+            remote_src: true
+            creates: "/usr/local/lib/alloy/{{ pve_alloy_version }}/alloy-linux-amd64"
+
+        - name: Make the unpacked alloy executable
+          ansible.builtin.file:
+            path: "/usr/local/lib/alloy/{{ pve_alloy_version }}/alloy-linux-amd64"
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Remove the alloy release zip
+          ansible.builtin.file:
+            path: "/usr/local/lib/alloy/{{ pve_alloy_version }}/alloy-linux-amd64.zip"
+            state: absent
+
+    - name: Point alloy at the pinned version
+      ansible.builtin.file:
+        src: "/usr/local/lib/alloy/{{ pve_alloy_version }}/alloy-linux-amd64"
+        dest: /usr/local/bin/alloy
+        state: link
+        force: true
+      notify: restart alloy
+      tags: alloy
+
+    - name: Install the alloy unit
       ansible.builtin.copy:
-        src: ../scripts/pve-promtail.yaml
-        dest: /etc/promtail/config.yml
+        src: ../scripts/alloy-host.service
+        dest: /etc/systemd/system/alloy.service
         mode: "0644"
         owner: root
         group: root
-        validate: /usr/local/bin/promtail -check-syntax -config.file=%s
-      notify: restart promtail
-      tags: host-boot
+      notify: [reload systemd, restart alloy]
+      tags: alloy
+
+    - name: Create the alloy config directory
+      ansible.builtin.file:
+        path: /etc/alloy
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+      tags: alloy
+
+    - name: Configure the journal shipper
+      ansible.builtin.copy:
+        src: ../scripts/pve-alloy.alloy
+        dest: /etc/alloy/config.alloy
+        mode: "0644"
+        owner: root
+        group: root
+        validate: /usr/local/bin/alloy validate %s
+      notify: restart alloy
+      tags: [alloy, host-boot]
+
+    # promtail, the shipper before Alloy (2026-06-10 to 2027-01-01), installed
+    # by hand. Stopped before Alloy starts, so the two never ship the same
+    # lines.
+    - name: Look for the retired promtail unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/promtail.service
+        get_checksum: false
+        get_mime: false
+      register: pve_promtail_unit
+      tags: alloy
+
+    - name: Stop and disable promtail
+      when: pve_promtail_unit.stat.exists
+      ansible.builtin.systemd_service:
+        name: promtail
+        state: stopped
+        enabled: false
+      tags: alloy
+
+    - name: Remove promtail
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/promtail.service
+        - /usr/local/bin/promtail
+        - /etc/promtail
+        - /var/lib/promtail
+      notify: reload systemd
+      tags: alloy
+
+    - name: Keep alloy running
+      ansible.builtin.systemd_service:
+        name: alloy
+        enabled: true
+        state: started
+        daemon_reload: true
+      tags: alloy
 
     # ---- snoopy command audit --------------------------------------------------
     # snoopy logs every execve on the host (loaded through /etc/ld.so.preload,
     # still a hand step). Since 2026-12-26 it writes to a file in RAM instead of
-    # the journal (spec 008, journal.snoopy-file), and promtail's snoopy job
+    # the journal (spec 008, journal.snoopy-file), and Alloy's snoopy job
     # ships that file to the same Loki stream as before (journal.snoopy-shipped).
     # snoopy reads /etc/snoopy.ini at each exec and only opens its file, so the
     # directory has to exist before the config points at it, and again after
@@ -886,8 +1016,8 @@
     # pve/root sits on sdc with every VM. Its steady load is writes, 6-7 a
     # second, and jbd2 commits were the largest share (47% of root's write
     # bios in a 15-minute trace on 2026-12-27). The default commit=5 and
-    # promtail's positions fsync every 10 s set that cadence; promtail now
-    # syncs every 60 s (scripts/pve-promtail.yaml), so commit=60 lets ext4
+    # the shipper's positions fsync every 10 s set that cadence; Alloy keeps
+    # its positions in RAM (scripts/alloy-host.service), so commit=60 lets ext4
     # batch metadata. noatime stops reads from dirtying inodes. The minutely
     # units log at notice only (their unit files), which keeps PID 1's
     # Starting and Finished lines out of the journal on this disk. Estimate:
@@ -2552,7 +2682,7 @@
         state: restarted
       notify:
         - flush the journal
-        - restart promtail
+        - restart alloy
 
     # Moves what journald holds in /run/log/journal to /var/log/journal.
     - name: flush the journal
@@ -2576,9 +2706,9 @@
         name: fan-control
         state: restarted
 
-    - name: restart promtail
+    - name: restart alloy
       ansible.builtin.systemd_service:
-        name: promtail
+        name: alloy
         state: restarted
 
     - name: restart vm300-rest-server

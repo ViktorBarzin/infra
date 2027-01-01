@@ -3,7 +3,7 @@ package main
 // issue.redact: the host's Loki shipper's secret redaction, and more, applied
 // to every excerpt and Slack post before it leaves the watchdog host, because
 // viktor/infra and its issues are public. The first four expressions are the
-// replace stages of scripts/pve-promtail.yaml, written for command lines
+// replace stages of scripts/pve-alloy.alloy, written for command lines
 // behind Loki's login; redact_test.go fails when one of them is missing. The
 // rest cover the shapes a log line takes in a public issue.
 
@@ -24,7 +24,7 @@ var redactions = func() []redaction {
 		{expr: `(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, replace: `[REDACTED-JWT]`},
 		{expr: `(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)=([^\s&"']+)`, replace: `[REDACTED]`},
 		{expr: `(?i)--(?:password|passwd|token|secret|api-key|access-key)[= ]([^\s"']+)`, replace: `[REDACTED]`},
-		// Beyond promtail's:
+		// Beyond the shipper's:
 		{expr: `(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`, replace: `[REDACTED]`},
 		{expr: `[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:(\S+)@`, replace: `[REDACTED]`},
 		{expr: `[a-zA-Z][a-zA-Z0-9+.-]*://([0-9a-fA-F]{32,})@`, replace: `[REDACTED]`},
@@ -48,7 +48,7 @@ var redactions = func() []redaction {
 }()
 
 // redact replaces what each expression's capture groups match, and only
-// that, as promtail's replace stage does.
+// that, as the shipper's replace stage does.
 func redact(s string) string {
 	for _, r := range redactions {
 		matches := r.re.FindAllStringSubmatchIndex(s, -1)

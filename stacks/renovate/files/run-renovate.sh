@@ -84,7 +84,7 @@ if [ "${RAILS_MARKER_CHECK:-0}" = 1 ]; then
       .then(r => r.ok ? r.json() : Promise.reject(new Error("Forgejo compare: HTTP " + r.status)))
       .then(c => console.log((c.commits || []).filter(x => ((x.commit || {}).author || {}).email === email).length))
       .catch(e => { console.error("rails marker:", e.message); console.log("error"); });
-  ' "${KUBERNETES_API:-https://kubernetes.default.svc}" "${FORGEJO_URL:-https://forgejo.viktorbarzin.me}" "${RENOVATE_GIT_EMAIL:-renovate-bot@viktorbarzin.me}" "$SA")
+  ' "${KUBERNETES_API:-https://kubernetes.default.svc}" "${FORGEJO_URL:-http://forgejo.forgejo.svc.cluster.local}" "${RENOVATE_GIT_EMAIL:-renovate-bot@viktorbarzin.me}" "$SA")
   if [ "$unhandled" != "0" ]; then
     echo "A Renovate commit on infra master is not handled by the rails yet, or the marker cannot be read (${unhandled}); skipping this run"
     record 75

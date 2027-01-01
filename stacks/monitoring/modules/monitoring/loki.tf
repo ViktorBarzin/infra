@@ -884,8 +884,9 @@ resource "kubernetes_config_map" "loki_alert_rules" {
         {
           # Hosts outside the cluster that upload their whole journal to the
           # alloy-journal receiver (alloy_journal.tf): ha-london since
-          # 2026-11-19. job="systemd-journal" also carries rpi-sofia, which
-          # ships with its own Alloy, so the OOM rule covers it too.
+          # 2026-11-19, ha-sofia, and rpi-sofia since 2027-01-01 (its stock
+          # systemd-journal-upload, playbooks/rpi-sofia-netmap.yml), so the
+          # OOM rule covers all three.
           name = "Off-cluster host journals"
           rules = [
             {
@@ -928,6 +929,21 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               annotations = {
                 summary     = "No journal lines from ha-sofia for 30+ minutes."
                 description = "Check the journal_upload add-on on ha-sofia (Settings > Add-ons > Journal upload, or its log via the Supervisor API) and the alloy-journal pod in monitoring (kubectl -n monitoring logs deploy/alloy-journal -c journal-remote). Runbook: ha-addons/journal_upload/README.md."
+              }
+            },
+            {
+              # rpi-sofia's journal and upload cursor are in RAM, so a silent
+              # uploader means its logs are only on the box until the 50M RAM
+              # journal wraps. journal-upload-watchdog.timer restarts an
+              # uploader that stops making progress; this is the net under it.
+              # It writes several lines a minute (cron, NetworkManager).
+              alert  = "HostJournalSilent"
+              expr   = "(sum(count_over_time({job=\"systemd-journal\", host=\"rpi-sofia\"} [30m])) or vector(0)) < 1"
+              for    = "15m"
+              labels = { severity = "warning", host = "rpi-sofia" }
+              annotations = {
+                summary     = "No journal lines from rpi-sofia for 30+ minutes."
+                description = "On the Pi (pi@192.168.1.10): systemctl status systemd-journal-upload journal-upload-watchdog.timer; journalctl -u systemd-journal-upload -u journal-upload-watchdog. Then the alloy-journal pod in monitoring (kubectl -n monitoring logs deploy/alloy-journal -c journal-remote). Config: playbooks/rpi-sofia-netmap.yml, tag journal_upload."
               }
             },
           ]
@@ -1291,7 +1307,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # to the previous release. Self-healed, but that release is bad
               # for this user and t3-update will try it again next run.
               # Source: each user's ~/.t3/userdata/logs/boot-service.log
-              # (promtail job t3-user-service).
+              # (Alloy component loki.source.file.t3_user_service).
               alert  = "T3LauncherRolledBack"
               expr   = "sum by (user) (count_over_time({job=\"devvm-t3\"} |= \"[service-launcher] Update failed\" [30m])) > 0"
               for    = "0m"
@@ -1330,7 +1346,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               labels = { severity = "critical" }
               annotations = {
                 summary     = "devvm journal has stopped reaching Loki — ALL devvm alerts are blind"
-                description = "No {job=\"devvm-journal\"} lines for >45m. Every t3/claude-auth alert in this group is non-functional until fixed. Check on the devvm: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/devvm-promtail.yaml (journald is Storage=volatile — the journal lives in /run/log/journal; promtail must NOT pin path to /var/log/journal). Loki-side: 429 stream-limit = global 5000 active-stream cap saturated."
+                description = "No {job=\"devvm-journal\"} lines for >45m. Every t3/claude-auth alert in this group is non-functional until fixed. Check on the devvm: systemctl status alloy; curl -s 127.0.0.1:12345/metrics | grep -E 'loki_write_(sent|dropped)_entries|loki_source_journal'; journalctl -u alloy. Config source-of-truth: scripts/devvm-alloy.alloy, deployed by playbooks/devvm.yml (journald is Storage=volatile — the journal lives in /run/log/journal; the journal source must NOT pin path to /var/log/journal). Loki-side: 429 stream-limit = global 5000 active-stream cap saturated."
               }
             },
             {
@@ -1356,7 +1372,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # loop and a nut-driver restart loop. 30m of silence is dead.
               #
               # Since 2026-12-26 (spec 008) the journal is on disk again and
-              # snoopy's lines come from promtail's file job, not the journal,
+              # snoopy's lines come from the shipper's file job, not the journal,
               # under the same job label. identifier!="snoopy" keeps this
               # alert on the journal itself: otherwise snoopy's file would keep
               # the selector alive while the journal shipped nothing. The
@@ -1367,14 +1383,14 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               labels = { severity = "critical" }
               annotations = {
                 summary     = "PVE host journal has stopped reaching Loki"
-                description = "No {job=\"pve-journal\"} journal lines (snoopy aside) for >45m, so the host's journal and its sshd auth feed are blind. Check on 192.168.1.127: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml. The journal is persistent here (/var/log/journal) since 2026-12-26, and the promtail journal block must leave path UNSET, which follows both /run/log/journal and /var/log/journal; promtail needs a restart to see a journal directory created after it started. The snoopy command audit comes from /run/snoopy/snoopy.log through promtail's snoopy job."
+                description = "No {job=\"pve-journal\"} journal lines (snoopy aside) for >45m, so the host's journal and its sshd auth feed are blind. Check on 192.168.1.127: systemctl status alloy; curl -s 127.0.0.1:12345/metrics | grep -E 'loki_write_(sent|dropped)_entries|loki_source_journal'; journalctl -u alloy. Config source-of-truth: scripts/pve-alloy.alloy, deployed by playbooks/pve-host.yml. The journal is persistent here (/var/log/journal) since 2026-12-26, and the journal source must leave path UNSET, which follows both /run/log/journal and /var/log/journal; Alloy needs a restart to see a journal directory created after it started. The snoopy command audit comes from /run/snoopy/snoopy.log through Alloy's snoopy file source."
               }
             },
             {
               # Sibling of PveJournalSilent for snoopy's file (spec 008,
               # 2026-12-26). The file path has its own ways to break: no
-              # /run/snoopy after a boot, a bad /etc/snoopy.ini, or promtail's
-              # snoopy job. Silence here is never real quiet: snoopy-rotate.timer
+              # /run/snoopy after a boot, a bad /etc/snoopy.ini, or Alloy's
+              # snoopy source. Silence here is never real quiet: snoopy-rotate.timer
               # alone runs logrotate every 5 min, and the fan-control loop
               # makes about 700 lines a minute (measured 2026-12-26).
               alert  = "PveSnoopySilent"
@@ -1383,7 +1399,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               labels = { severity = "warning" }
               annotations = {
                 summary     = "PVE host command audit (snoopy) has stopped reaching Loki"
-                description = "No snoopy lines from the PVE host for >45m, so the root command audit is blind. Check on 192.168.1.127: ls -l /run/snoopy/ (tail snoopy.log; tmpfiles.d/snoopy.conf recreates the directory at boot); cat /etc/snoopy.ini (output = file:/run/snoopy/snoopy.log); systemctl status promtail and its snoopy job. Sources: scripts/pve-snoopy.ini and scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml."
+                description = "No snoopy lines from the PVE host for >45m, so the root command audit is blind. Check on 192.168.1.127: ls -l /run/snoopy/ (tail snoopy.log; tmpfiles.d/snoopy.conf recreates the directory at boot); cat /etc/snoopy.ini (output = file:/run/snoopy/snoopy.log); systemctl status alloy and its loki.source.file.snoopy component (127.0.0.1:12345). Sources: scripts/pve-snoopy.ini and scripts/pve-alloy.alloy, deployed by playbooks/pve-host.yml."
               }
             },
             {
@@ -1491,7 +1507,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           # Two producers. The kernel writes the oom-kill line itself; everything
           # else comes from tl-session-watch, which ships in the terminal-lobby
           # package and logs logfmt under SyslogIdentifier=tl-session-watch. That
-          # identifier MUST stay in the allowlist in scripts/devvm-promtail.yaml:
+          # identifier MUST stay in the allowlist in scripts/devvm-alloy.alloy:
           # the label is what these selectors match, and without it they match
           # nothing and say nothing about it.
           #
@@ -1901,10 +1917,8 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
             # S1: PVE sshd auth success from non-allowlist IP.
-            # Conditional on the pve-sshd promtail unit being live on PVE host
-            # (deployed via stacks/infra/scripts — out of scope until W1.3 host
-            # piece lands). Rule is defined so it fires automatically once logs
-            # flow with job=sshd-pve.
+            # Fed by the PVE host's log shipper (scripts/pve-alloy.alloy),
+            # which moves sshd lines to job=sshd-pve.
             #
             # Allowlist: VLAN 20-23 (nodes and pods, which reach the host over
             # its own VLAN 20 leg 10.0.20.3 since 2026-12-15), the home LAN
@@ -2389,12 +2403,12 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           # control: one JSON object per line in /var/log/agent-api/trace.jsonl
           # holding the caller's verbatim request and the run it produced,
           # shipped to Loki as {job="agent-api-trace"} by the file job in
-          # scripts/devvm-promtail.yaml and bounded on disk by
+          # scripts/devvm-alloy.alloy and bounded on disk by
           # /etc/logrotate.d/agent-api, both declared in playbooks/devvm.yml.
           #
           # A trace that has quietly stopped recording leaves that decision
           # with nothing behind it, and nothing else would say so: the file is
-          # written by the service itself, promtail reports a missing file as
+          # written by the service itself, the shipper reports a missing file as
           # no lines rather than an error, and a service answering /health
           # happily writes nothing at all.
           name = "agent-api"
@@ -2508,20 +2522,20 @@ resource "kubernetes_config_map" "loki_alert_rules" {
                   systemctl status agent-api  (the service itself)
                   ls -l /var/log/agent-api/trace.jsonl  (is it being appended
                   to, and is it owned by the account agent-api runs as)
-                  systemctl status promtail  (the shipper; a missing file is
+                  systemctl status alloy  (the shipper; a missing file is
                   silence, not an error)
-                  Do NOT expect the promtail journal to explain a bad line.
+                  Do NOT expect the alloy journal to explain a bad line.
                   Every json and timestamp stage failure is logged at
-                  level=debug and scripts/devvm-promtail.yaml runs
-                  log_level: warn, so the journal is clean whatever the shipper
+                  level=debug and scripts/devvm-alloy.alloy runs at level
+                  warn, so the journal is clean whatever the shipper
                   made of the line. A mis-parsed ts shows up in Loki instead,
                   as an entry whose Loki timestamp is far from its own ts
                   field:
                   homelab logs query '{job="agent-api-trace"} | json' --since 1h
-                  To see promtail's own view, raise log_level to debug in that
-                  file and restart the unit.
+                  To see the shipper's own view, raise the logging level to
+                  debug in that file and restart the unit.
                   If the file is growing and Loki has nothing, the shipper is
-                  the problem. Promtail dead altogether stops the journal too,
+                  the problem. Alloy dead altogether stops the journal too,
                   so DevvmJournalSilent fires beside this; this alert on its
                   own points at the file job specifically. If the file is not
                   growing and the service is up, the caller has simply been
@@ -2556,9 +2570,9 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # id, and the remote muse token posted its own text to #alerts
               # with a 404 against an id that does not exist. http_status="200"
               # is a second guard on the same fact. The keep-set in
-              # scripts/devvm-promtail.yaml ships event, http_status, the id
+              # scripts/devvm-alloy.alloy ships event, http_status, the id
               # and the accepted reason; scripts/agent_api_trace_observability_test.py
-              # runs these filters over what promtail ships.
+              # runs these filters over what Alloy ships.
               #
               # Parses against live Loki (homelab logs query, 2026-10-02); a
               # broken copy of it returns a 400 parse error.

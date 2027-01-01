@@ -197,9 +197,12 @@ type fleetEnv struct {
 	profileURL string
 	cfURL      string
 	forgejoURL string
-	githubURL  string
-	homelab    func(capture bool, args ...string) (string, error)
-	ssh        fleetSSH
+	// headscaleAPI, when set, replaces the API base URL built from Vault's
+	// headscale_url (see creds).
+	headscaleAPI string
+	githubURL    string
+	homelab      func(capture bool, args ...string) (string, error)
+	ssh          fleetSSH
 	// public answers the status code of https://<host>/manifest.json through
 	// Cloudflare's edge, as a client sees it.
 	public func(host string) (int, error)
@@ -622,7 +625,7 @@ func fleetAdd(e fleetEnv, o fleetAddOpts) error {
 	if err := e.checkProfile(o.Profile); err != nil {
 		return err
 	}
-	creds, err := readFleetCreds(e.kv)
+	creds, err := e.creds()
 	if err != nil {
 		return err
 	}
@@ -849,7 +852,7 @@ func fleetRemove(e fleetEnv, slug string) error {
 	if err := validateFleetSlug(slug); err != nil {
 		return err
 	}
-	creds, err := readFleetCreds(e.kv)
+	creds, err := e.creds()
 	if err != nil {
 		return err
 	}
@@ -985,7 +988,7 @@ func fleetListRows(e fleetEnv) ([]fleetRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	creds, err := readFleetCreds(e.kv)
+	creds, err := e.creds()
 	if err != nil {
 		return nil, err
 	}
