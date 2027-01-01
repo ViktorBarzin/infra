@@ -97,7 +97,7 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - **move.siblings**: A Deployment that stays MUST count as an **Absent service** for the Deployments of its own namespace.
 - **move.sibling-names**: A **Twin** MUST reach a moved sibling over HTTP by that sibling's in-cluster Service name. A Deployment that calls a moved sibling over another protocol MUST stay.
 - **move.hosts**: A Deployment's hosts MUST come from both Ingresses and Traefik IngressRoutes.
-- **move.db-detect**: The database finder MUST recognise `postgres://`, `postgresql://` and `postgresql+<driver>://` URLs, and databases given as separate host, name and user values.
+- **move.db-detect**: The database finder MUST recognise `postgres://`, `postgresql://` and `postgresql+<driver>://` URLs, and databases given as separate host, name and user values. A second host value with no name or user of its own, such as Authentik's `AUTHENTIK_POSTGRESQL__DIRECT__HOST`, is another endpoint of the one database its container names.
 - **twin.class-from-group**: Each **Twin** MUST carry no priority class, priority value or preemption policy of its own. Kyverno gives it the class of its namespace's restart group (ADR-0066). This replaces tier.classes, removed on 2026-12-27 with the Island tiers.
 - **tier.placement**: `start` MUST create every **Twin** and let the scheduler place them by PriorityClass, and MUST report each **Twin** still Pending when it finishes.
 - **start.db-order**: `start` MUST copy every moved database with the Authentik server's first, then by its namespace's restart group, group 1 first and a namespace with no group last.

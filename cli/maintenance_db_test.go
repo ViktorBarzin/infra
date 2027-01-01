@@ -129,6 +129,36 @@ func TestMaintenance_moveDBDetect_envFromGroup(t *testing.T) {
 	}
 }
 
+// move.db-detect: a second host with no name or user of its own, as
+// Authentik's AUTHENTIK_POSTGRESQL__DIRECT__HOST, is another endpoint of the
+// database the container already names. It stays a problem when the
+// container names no other database, or more than one.
+func TestMaintenance_moveDBDetect_secondEndpoint(t *testing.T) {
+	s := mtSecretOf("goauthentik", "AUTHENTIK_POSTGRESQL__HOST", "pgbouncer.authentik", "AUTHENTIK_POSTGRESQL__PORT", "6432",
+		"AUTHENTIK_POSTGRESQL__NAME", "authentik", "AUTHENTIK_POSTGRESQL__USER", "authentik", "AUTHENTIK_POSTGRESQL__PASSWORD", "fake-password")
+	direct := []corev1.EnvVar{mtEnvLit("AUTHENTIK_POSTGRESQL__DIRECT__HOST", "pg-cluster-rw.dbaas.svc.cluster.local"), mtEnvLit("AUTHENTIK_POSTGRESQL__DIRECT__PORT", "5432")}
+	src := mtDBSource(corev1.Container{Name: "server", Env: direct,
+		EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "goauthentik"}}}}}, nil, s)
+	want := mtDatabase{Name: "authentik", Owner: "authentik", Secret: "goauthentik", Key: "AUTHENTIK_POSTGRESQL__PASSWORD"}
+	if got := mtOneDB(t, src); got != want {
+		t.Fatalf("move.db-detect: got %+v", got)
+	}
+	// No other database in the container: the host alone says nothing.
+	src = mtDBSource(corev1.Container{Name: "server", Env: direct}, nil)
+	if dbs, problems := mtFindDatabases(src); len(dbs) != 0 || len(problems) != 1 || !strings.Contains(problems[0], "no AUTHENTIK_POSTGRESQL__DIRECT__NAME or AUTHENTIK_POSTGRESQL__DIRECT__USER value is set") {
+		t.Fatalf("move.db-detect: dbs %+v problems %v", dbs, problems)
+	}
+	// Two other databases: which one it reaches is unknown.
+	two := append([]corev1.EnvVar{
+		mtEnvLit("A_URL", "postgres://a@pg-cluster-rw.dbaas:5432/a"), mtSecretKeyEnv("A_PASSWORD", "db", "a"),
+		mtEnvLit("B_URL", "postgres://b@pg-cluster-rw.dbaas:5432/b"), mtSecretKeyEnv("B_PASSWORD", "db", "b"),
+	}, direct...)
+	src = mtDBSource(corev1.Container{Name: "server", Env: two}, nil, mtSecretOf("db", "a", "fake-password", "b", "fake-password"))
+	if _, problems := mtFindDatabases(src); len(problems) != 1 || !strings.Contains(problems[0], "AUTHENTIK_POSTGRESQL__DIRECT__HOST") {
+		t.Fatalf("move.db-detect: problems %v", problems)
+	}
+}
+
 // move.db-detect: a URL with no password and a *_PASSWORD_FILE on an
 // items-mapped Secret volume, as alexa-assistant, tatkovagradina and six
 // other apps do.

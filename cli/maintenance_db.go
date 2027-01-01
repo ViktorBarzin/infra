@@ -177,17 +177,41 @@ func mtFindDatabases(src mtSource) ([]mtDatabase, []string) {
 			for _, e := range env {
 				byName[strings.ToLower(e.Name)] = e
 			}
+			named := map[string]bool{} // the databases this container names
 			for _, e := range env {
 				if m := mtMySQLNameRe().FindString(e.Value); m != "" {
 					f.problem("uses MySQL: %s names %s, and the Island runs no MySQL", e.Where, strings.ToLower(m))
 				}
 				for _, raw := range mtPostgresURLRe().FindAllString(e.Value, -1) {
-					f.fromURL(c, byName, e, raw)
+					if name := f.fromURL(c, byName, e, raw); name != "" {
+						named[name] = true
+					}
 				}
+			}
+			var bare []struct {
+				host   mtEnvVal
+				prefix string
 			}
 			for _, e := range env {
 				if m := mtSplitHostRe().FindStringSubmatch(e.Name); m != nil && mtIsIslandPostgres(strings.TrimSpace(e.Value)) {
-					f.fromSplit(c, byName, e, m[1])
+					if name, ok := f.fromSplit(c, byName, e, m[1]); ok {
+						named[name] = true
+					} else {
+						bare = append(bare, struct {
+							host   mtEnvVal
+							prefix string
+						}{e, m[1]})
+					}
+				}
+			}
+			// A host with no name or user of its own is a second endpoint of
+			// the one database the container names, as Authentik's
+			// AUTHENTIK_POSTGRESQL__DIRECT__HOST, which takes every unset
+			// value from AUTHENTIK_POSTGRESQL__*. Twins reach both endpoints
+			// through the same hostAliases.
+			if len(named) != 1 {
+				for _, b := range bare {
+					f.problem("database at %s: %s names the shared Postgres, but no %sNAME or %sUSER value is set", strings.TrimSpace(b.host.Value), b.host.Where, b.prefix, b.prefix)
 				}
 			}
 		}
@@ -269,32 +293,39 @@ func (f *mtDBFinder) add(db mtDatabase, where string) {
 	f.dbs = append(f.dbs, db)
 }
 
-// fromURL handles one postgres URL in an env value.
-func (f *mtDBFinder) fromURL(c corev1.Container, env map[string]mtEnvVal, e mtEnvVal, raw string) {
+// fromURL handles one postgres URL in an env value. It returns the
+// database the URL names on the shared Postgres, or "".
+func (f *mtDBFinder) fromURL(c corev1.Container, env map[string]mtEnvVal, e mtEnvVal, raw string) string {
 	u, ok := mtParsePostgresURL(raw)
-	if !ok || !mtIsIslandPostgres(u.Host) || f.seen[mtDBName(u)] {
-		return
+	if !ok || !mtIsIslandPostgres(u.Host) {
+		return ""
 	}
 	db := mtDatabase{Name: mtDBName(u), Owner: u.User}
+	if f.seen[db.Name] {
+		return db.Name
+	}
 	if u.HasPassword {
 		if !e.FromSecret {
 			f.seen[db.Name] = true
 			f.problem("database %s: %s holds the password in plain text", db.Name, e.Where)
-			return
+			return db.Name
 		}
 		db.Secret, db.Key, db.KeyHoldsURL = e.Secret, e.Key, true
 		f.add(db, e.Where)
-		return
+		return db.Name
 	}
 	prefix := ""
 	if m := mtURLVarRe().FindStringSubmatch(e.Name); m != nil {
 		prefix = m[1]
 	}
 	f.withPassword(c, env, db, prefix, e.Where)
+	return db.Name
 }
 
-// fromSplit handles a <P>HOST value that names the shared Postgres.
-func (f *mtDBFinder) fromSplit(c corev1.Container, env map[string]mtEnvVal, hostVar mtEnvVal, prefix string) {
+// fromSplit handles a <P>HOST value that names the shared Postgres. It
+// returns the database, and false when the group sets neither a name nor
+// a user.
+func (f *mtDBFinder) fromSplit(c corev1.Container, env map[string]mtEnvVal, hostVar mtEnvVal, prefix string) (string, bool) {
 	look := func(suffixes []string) (mtEnvVal, bool) {
 		for _, s := range suffixes {
 			if v, ok := env[strings.ToLower(prefix+s)]; ok && v.Resolved && v.Value != "" {
@@ -303,19 +334,19 @@ func (f *mtDBFinder) fromSplit(c corev1.Container, env map[string]mtEnvVal, host
 		}
 		return mtEnvVal{}, false
 	}
-	user, okUser := look(mtDBUserSuffixes)
+	user, _ := look(mtDBUserSuffixes)
 	name, okName := look(mtDBNameSuffixes)
 	db := mtDatabase{Owner: strings.TrimSpace(user.Value), Name: strings.TrimSpace(name.Value)}
 	if !okName {
 		db.Name = db.Owner
 	}
-	if db.Name == "" || f.seen[db.Name] {
-		if db.Name == "" && !okUser {
-			f.problem("database at %s: %s names the shared Postgres, but no %sNAME or %sUSER value is set", strings.TrimSpace(hostVar.Value), hostVar.Where, prefix, prefix)
-		}
-		return
+	if db.Name == "" {
+		return "", false
 	}
-	f.withPassword(c, env, db, prefix, hostVar.Where)
+	if !f.seen[db.Name] {
+		f.withPassword(c, env, db, prefix, hostVar.Where)
+	}
+	return db.Name, true
 }
 
 // withPassword finds the role password: the same-prefix *_PASSWORD value,

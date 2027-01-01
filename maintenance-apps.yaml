@@ -144,6 +144,8 @@ exclude:
 
   # LAN-only or reached through a MetalLB address. The Island serves neither.
   - {namespace: anisette, reason: "LAN-only, with no sign-in"}
+  - {namespace: ci-route, reason: "LAN-only (local-only allow list)"}
+  - {namespace: tuya-bridge, reason: "LAN-only (home-lans-only allow list)"}
   - {namespace: tor-proxy, reason: "reached through a MetalLB address"}
   - {namespace: xray, reason: "reached through a MetalLB address"}
   - {namespace: shadowsocks, reason: "reached through a MetalLB address"}
