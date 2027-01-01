@@ -540,8 +540,9 @@ fi
 # timeout, the OISD Big and StevenBlack lists, a query log of 5000 lookups in
 # RAM and statistics in /tmp. .lan names and private reverse lookups go to
 # dnsmasq (its leases); viktorbarzin.lan and viktorbarzin.me go to Technitium
-# (10.0.20.201, on the R730), and plain 9.9.9.9 and 1.1.1.2 answer when
-# Technitium does not. The household's internet must not depend on the R730:
+# (10.0.20.201, on the R730) and fail with SERVFAIL when Technitium does not
+# answer: AGH has no public fallback, whose NXDOMAIN for our names would be
+# cached for a day. The household's internet must not depend on the R730:
 # on 2026-12-26 it hung at boot for 5 h, Technitium was dnsmasq's first
 # upstream under strict-order, the unanswered lookups filled all 150 of
 # dnsmasq's forward slots, and the home had no DNS while the WAN was up.

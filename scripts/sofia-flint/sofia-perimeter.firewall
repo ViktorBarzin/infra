@@ -186,6 +186,30 @@ sofia_perimeter() {
 	hook "$IPT" nat PREROUTING -i "$LAN" -j sofia_hairpin
 	hook "$IPT" nat POSTROUTING -o "$LAN" -j sofia_hairpin_snat
 
+	# Household DNS stays on the Flint (docs/architecture/dns.md, "LAN
+	# Client"). GL redirects only lookups sent to the Flint itself, so a device
+	# with a hand-set public resolver would skip AdGuard Home's block lists and
+	# get public answers for our own names. Every household lookup on port 53,
+	# to any address, goes where GL sends the Flint's own: AdGuard Home on 3053
+	# while it handles client requests, dnsmasq on 53 while it is off. The
+	# AdGuard Home service reloads the firewall when it starts or stops (the
+	# watchdog's failover and failback), so this choice is made again each
+	# time. Only the household subnets: the homelab behind OPNsense also
+	# enters on br-lan, and Technitium must still ask the root servers itself.
+	# DNS over TLS or HTTPS is not redirected.
+	dns_port=53
+	if [ "$(uci -q get adguardhome.config.enabled)" = 1 ] && [ "$(uci -q get adguardhome.config.dns_enabled)" = 1 ]; then
+		dns_port=3053
+	fi
+	chain "$IPT" nat sofia_dns
+	for net in 192.168.1.0/24 192.168.11.0/24; do
+		for p in udp tcp; do
+			$IPT -t nat -A sofia_dns -s "$net" -p "$p" --dport 53 -m addrtype ! --dst-type LOCAL -j REDIRECT --to-ports "$dns_port"
+		done
+	done
+	hook "$IPT" nat PREROUTING -i "$LAN" -j sofia_dns
+	hook "$IPT" nat PREROUTING -i br-guest -j sofia_dns
+
 	# Tailnet to the home LAN (docs/runbooks/breakglass-host.md). The router's
 	# tailscaled (sofia-tailscale) runs with netfilter mode off, so this stands
 	# in for its --snat-subnet-routes: the break-glass host reaches the LAN as
