@@ -487,7 +487,9 @@ resource "kubernetes_service" "otp" {
 # and v6.0.0 in /data/foot and /data/bicycle. Nothing reads them now.
 #
 # Staging + swap: each profile builds into <profile>.new and is moved into place
-# only once complete, so a refresh never corrupts a graph being served. The build
+# only once complete, so a refresh never corrupts a graph being served. The
+# replaced graph moves to <profile>.old.<epoch>; deleting it is best effort,
+# since a serving pod on the same node keeps a file of it open over NFS. The build
 # is the memory-expensive phase and gets generous limits here; the serving pods
 # stay small (see their own resources blocks).
 #
@@ -554,10 +556,22 @@ locals {
       osrm-partition "$out.new/greater-london-latest.osrm"
       osrm-customize "$out.new/greater-london-latest.osrm"
       rm -f "$out.new/greater-london-latest.osm.pbf"
-      rm -rf "$out.old"
-      if [ -d "$out" ]; then mv "$out" "$out.old"; fi
+      # The swapped-out graph goes to a fresh $out.old.<epoch> and its removal
+      # is best effort. osrm-routed keeps one graph file open for as long as it
+      # runs, so when this pod shares a node with the serving pod the NFS
+      # client turns the unlink into a .nfsXXXX silly-rename that rm cannot
+      # remove ("Device or resource busy") until osrm-routed restarts. Under
+      # set -e that one rm failed the whole Job after a good build (2027-01-01,
+      # both on k8s-node4; 2026-12-01 passed on separate nodes). Leftover
+      # .old.* dirs from earlier runs are retried here each month.
+      for d in "$out".old*; do
+        if [ -e "$d" ]; then rm -rf "$d" || echo "leaving $d (held open)"; fi
+      done
+      if [ -d "$out" ]; then mv "$out" "$out.old.$(date +%s)"; fi
       mv "$out.new" "$out"
-      rm -rf "$out.old"
+      for d in "$out".old*; do
+        if [ -e "$d" ]; then rm -rf "$d" || echo "leaving $d (held open; retried next run)"; fi
+      done
       echo "built $profile"
     done
     ls -la "$GRAPH_DIR/foot" "$GRAPH_DIR/bicycle"
