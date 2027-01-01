@@ -192,6 +192,24 @@ if [ "$(uci -q get network.router_to_sofia_via_tunnel.priority)" != 5990 ] ||
 else
 	echo "network: router-to-tunnel rule present"
 fi
+# The router's own traffic to ha-sofia (192.168.1.8), which is the Mosquitto
+# bridge that brings in frigate/reviews, goes through the tunnel too, so it
+# leaves as 10.3.2.6. Without it, main sends it to the WAN, and mosquitto
+# 2.0.15 ignores bridge_bind_address (its connections still left from the WAN
+# address, 2027-01-01).
+if [ "$(uci -q get network.router_to_ha_sofia_via_tunnel.priority)" != 5991 ] ||
+	[ "$(uci -q get network.router_to_ha_sofia_via_tunnel.dest)" != 192.168.1.8/32 ]; then
+	uci set network.router_to_ha_sofia_via_tunnel=rule
+	uci set network.router_to_ha_sofia_via_tunnel.in='loopback'
+	uci set network.router_to_ha_sofia_via_tunnel.dest='192.168.1.8/32'
+	uci set network.router_to_ha_sofia_via_tunnel.lookup='1001'
+	uci set network.router_to_ha_sofia_via_tunnel.priority='5991'
+	uci commit network
+	ubus call network reload
+	echo "changed: network: router's traffic to ha-sofia -> tunnel at priority 5991"
+else
+	echo "network: router-to-ha-sofia rule present"
+fi
 
 # London traffic reaches Sofia under each device's own address: no masquerade
 # into the tunnel zone. GL's 4.11.3 upgrade (2026-12-05) set the zone's masq
@@ -407,7 +425,7 @@ printf 'site-agent:%s\nha-london:%s\n' "$mqtt_agent" "$mqtt_ha" |
 # The bridge to ha-sofia's broker (192.168.1.8:1883, the HAOS Mosquitto
 # add-on Frigate publishes to) brings in only frigate/reviews, for ha-london's
 # kitchen alert; nothing goes out. It logs in as frigate-london-bridge and
-# binds to 10.3.2.6, the only source the tunnel table routes to 192.168.1.0/24.
+# reaches 192.168.1.8 through the tunnel by the priority 5991 rule above.
 # The section carries the password, so the assembled mosquitto.conf is mode 600.
 mqtt_bridge=$(vault kv get -field=mqtt_london_bridge secret/wifi)
 # shellcheck disable=SC2086
@@ -415,7 +433,6 @@ cat <<CONF | ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'umask 077; cat > /tmp/mos
 
 connection ha-sofia-frigate
 address 192.168.1.8:1883
-bridge_bind_address 10.3.2.6
 remote_username frigate-london-bridge
 remote_password $mqtt_bridge
 remote_clientid frigate-london-bridge
