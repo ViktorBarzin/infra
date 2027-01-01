@@ -620,6 +620,17 @@
         type: string
       tags: settings
 
+    # Excel and Word started by a scheduled task with a stored password (a
+    # batch logon, no desktop) need this folder. Without it Excel answers
+    # "cannot access the file" and Word stays busy. Emo's file check
+    # (office_check.py) runs Office this way; VM 301 lacked the folder
+    # after its rebuild on 2026-12-29.
+    - name: Settings | Desktop folder for Office in batch logons
+      ansible.windows.win_file:
+        path: C:\Windows\System32\config\systemprofile\Desktop
+        state: directory
+      tags: settings
+
     # Windows and Office 2024 + Project 2024 activate against the homelab KMS.
     - name: Settings | KMS host
       ansible.windows.win_regedit:
