@@ -649,6 +649,8 @@ Summary:
 
 Every device that takes a lease from the London Flint (LAN 192.168.8.0/24, guest 192.168.9.0/24) is named `<name>.viktorbarzin.lan`, and resolves the same way from London, Sofia, the devvm and pods. Since 2026-10-13.
 
+One public name answers differently in London: the Flint answers `ha-london.viktorbarzin.me` with the Pi, 192.168.8.103, and no IPv6 address, so London devices skip the round trip through Sofia (`docs/architecture/london-site.md`, "Home Assistant on the London LAN").
+
 ```mermaid
 flowchart LR
   D[London device] -->|DHCP| F[Flint dnsmasq<br/>leases + curated names]

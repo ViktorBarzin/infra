@@ -322,6 +322,30 @@ resource "kubernetes_config_map" "blackbox_exporter_config" {
             fail_if_body_not_matches_regexp = ["^ok$"]
           }
         }
+        # ha-london on the London LAN (job ha-london-local, alerts
+        # HaLondonLocalHttpsDown and HaLondonLocalCertExpiring). Connects to
+        # the Pi itself, where London's split DNS sends
+        # ha-london.viktorbarzin.me, and checks the certificate for that name
+        # (docs/architecture/london-site.md, "Home Assistant on the London LAN").
+        http_ha_london_local = {
+          prober  = "http"
+          timeout = "10s"
+          http = {
+            method = "GET"
+            headers = {
+              Host = "ha-london.viktorbarzin.me"
+            }
+            tls_config = {
+              server_name = "ha-london.viktorbarzin.me"
+            }
+            no_follow_redirects   = true
+            preferred_ip_protocol = "ip4"
+            ip_protocol_fallback  = false
+            fail_if_not_ssl       = true
+            valid_http_versions   = ["HTTP/1.1", "HTTP/2.0"]
+            valid_status_codes    = [200]
+          }
+        }
         # Outside-cluster ingress backends (job external-backends, alert
         # ExternalBackendDown). Any HTTP answer below 500 means the backend
         # is up: a LAN appliance may answer 401/403 or redirect to its login
