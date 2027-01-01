@@ -69,6 +69,8 @@ When an app retires, delete its line from `repos.txt` in the same change, and it
 | `AppBuildRedOnMaster` | a listed repo's master build has failed for over a day, so the app deploys nothing (gauge `ci_route_default_branch_failing_since_seconds`, set by each backstop pass) | `gh run view <id> -R <github repo> --log-failed`; fix it in the app repo, often a Renovate update it needs to follow |
 | `CIRouteGitHubTokenExpiring` | a GitHub token expires in under 14 days | make a new one (Tokens, below) |
 
+The alerts other than `CIRouteDown` read `ci_route_*` series, which reach Prometheus only because `ci_route_.+` is on the keep allowlist of the `kubernetes-service-endpoints` scrape job (`stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`). A new ci-route metric needs no change there; a rename outside that prefix leaves its alert with no series.
+
 ## Tokens
 
 Each GitHub owner whose repos build has one fine-grained token in `secret/ci-route` `github_token_<owner, lower case>`:
