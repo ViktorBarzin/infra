@@ -429,25 +429,6 @@
       when: wifi is defined and wifi_netplan.changed and not ansible_check_mode
       tags: [base, wifi]
 
-    # The same link-local address and routes now, with ip, which adds them
-    # without reconfiguring the Wi-Fi link this session runs over. The netplan
-    # file above keeps them across boots.
-    - name: Calico's IPv6 routes to Sofia are live
-      ansible.builtin.shell:
-        cmd: |
-          set -e
-          ip -6 addr show dev {{ wifi_interface }} | grep -q 'inet6 {{ calico_ipv6_link.link_local }}/64 ' || {
-            ip -6 addr add {{ calico_ipv6_link.link_local }}/64 dev {{ wifi_interface }}; echo changed; }
-          {% for net in calico_ipv6_link.routes %}
-          ip -6 route show {{ net }} | grep -q 'via {{ calico_ipv6_link.router }} dev {{ wifi_interface }} .*src {{ calico_ipv6_address }}' || {
-            ip -6 route replace {{ net }} via {{ calico_ipv6_link.router }} dev {{ wifi_interface }} src {{ calico_ipv6_address }}; echo changed; }
-          {% endfor %}
-        executable: /bin/bash
-      register: calico_v6_live
-      changed_when: "'changed' in calico_v6_live.stdout"
-      when: wifi is defined and calico_ipv6_link is defined and not ansible_check_mode
-      tags: [base, wifi]
-
     # =======================================================================
     # b. Hardening for the model: nothing secret reaches the plain root
     # =======================================================================
@@ -709,6 +690,25 @@
         - name: The interface is up now
           ansible.builtin.command: networkctl reload
           when: calico_v6_netplan.changed and not ansible_check_mode
+
+        # The Wi-Fi link-local address and routes to Sofia now, with ip, which adds
+        # them without reconfiguring the Wi-Fi link this session runs over. The
+        # Wi-Fi netplan file keeps them across boots. It runs after the dummy
+        # address, which the routes use as their source.
+        - name: Calico's IPv6 routes to Sofia are live
+          ansible.builtin.shell:
+            cmd: |
+              set -e
+              ip -6 addr show dev {{ wifi_interface }} | grep -q 'inet6 {{ calico_ipv6_link.link_local }}/64 ' || {
+                ip -6 addr add {{ calico_ipv6_link.link_local }}/64 dev {{ wifi_interface }}; echo changed; }
+              {% for net in calico_ipv6_link.routes %}
+              ip -6 route show {{ net }} | grep -q 'via {{ calico_ipv6_link.router }} dev {{ wifi_interface }} .*src {{ calico_ipv6_address }}' || {
+                ip -6 route replace {{ net }} via {{ calico_ipv6_link.router }} dev {{ wifi_interface }} src {{ calico_ipv6_address }}; echo changed; }
+              {% endfor %}
+            executable: /bin/bash
+          register: calico_v6_live
+          changed_when: "'changed' in calico_v6_live.stdout"
+          when: wifi is defined and calico_ipv6_link is defined and not ansible_check_mode
 
     # =======================================================================
     # c. The State volume
