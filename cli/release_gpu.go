@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -202,11 +203,14 @@ func gpuPreflight(ns, deploy string) (releaseDecision, error) {
 	return decideGPUSeat(deploy, seat, free), nil
 }
 
-// judgeImageRead reads one `kubectl get deploy` of the image: matched when
-// the image names sha, and an error that ends the wait when the Deployment
-// does not exist, since waiting cannot make it appear. Any other failure is
-// taken as passing, and the wait goes on.
-func judgeImageRead(image string, err error, sha string) (bool, error) {
+// judgeImageRead reads one `kubectl get deploy` of the image (its
+// containers' images, space-separated): matched when an image names sha, or
+// when its tag is a version X.Y.Z and tagCommit says git tag vX.Y.Z is on
+// commit sha, since builds deploy the version released from the commit.
+// tagCommit nil skips the version check. A read error that ends the wait
+// when the Deployment does not exist, since waiting cannot make it appear.
+// Any other failure is taken as passing, and the wait goes on.
+func judgeImageRead(image string, err error, sha string, tagCommit func(tag string) string) (bool, error) {
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "(NotFound)") {
@@ -214,5 +218,23 @@ func judgeImageRead(image string, err error, sha string) (bool, error) {
 		}
 		return false, nil
 	}
-	return strings.Contains(image, sha), nil
+	if strings.Contains(image, sha) {
+		return true, nil
+	}
+	if tagCommit == nil {
+		return false, nil
+	}
+	for _, img := range strings.Fields(image) {
+		ref, _, _ := strings.Cut(img, "@")
+		i := strings.LastIndex(ref, ":")
+		if i < 0 || strings.Contains(ref[i:], "/") {
+			continue
+		}
+		if tag := ref[i+1:]; semverTag.MatchString(tag) && strings.HasPrefix(tagCommit("v"+tag), sha) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
+
+var semverTag = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)

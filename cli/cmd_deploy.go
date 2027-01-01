@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -39,12 +40,41 @@ func deployWait(args []string) error {
 		}
 		timeout = d
 	}
-	return waitDeployImage(ns, deploy, sha, timeout)
+	return waitDeployImageOf(ns, deploy, sha, timeout, remoteTagCommit)
+}
+
+// remoteTagCommit returns the commit a tag is on in the current repo's
+// remotes, or "" when none has it. It asks the remotes, not the local tags:
+// the build tags the release on Forgejo after the push being waited for.
+func remoteTagCommit(tag string) string {
+	remotes, err := exec.Command("git", "remote").Output()
+	if err != nil {
+		return ""
+	}
+	for _, r := range strings.Fields(string(remotes)) {
+		out, err := exec.Command("git", "ls-remote", "--tags", r, "refs/tags/"+tag, "refs/tags/"+tag+"^{}").Output()
+		if err != nil {
+			continue
+		}
+		// An annotated tag lists the tag object, then ^{} with its commit;
+		// the last line is the commit either way.
+		lines := strings.Fields(strings.TrimSpace(string(out)))
+		if len(lines) >= 2 {
+			return lines[len(lines)-2]
+		}
+	}
+	return ""
 }
 
 // waitDeployImage waits up to timeout for ns/deploy's image to reference sha
 // (when sha is set), then for its rollout to finish.
 func waitDeployImage(ns, deploy, sha string, timeout time.Duration) error {
+	return waitDeployImageOf(ns, deploy, sha, timeout, nil)
+}
+
+// waitDeployImageOf is waitDeployImage with the version check of
+// judgeImageRead: tagCommit resolves a git tag to its commit.
+func waitDeployImageOf(ns, deploy, sha string, timeout time.Duration, tagCommit func(tag string) string) error {
 	deadline := time.Now().Add(timeout)
 
 	if sha != "" {
@@ -52,7 +82,7 @@ func waitDeployImage(ns, deploy, sha string, timeout time.Duration) error {
 		matched := false
 		for time.Now().Before(deadline) {
 			img, err := kubectlCapture(ns, "get", "deploy", deploy, "-o", "jsonpath={.spec.template.spec.containers[*].image}")
-			ok, gone := judgeImageRead(img, err, sha)
+			ok, gone := judgeImageRead(img, err, sha, tagCommit)
 			if gone != nil {
 				return fmt.Errorf("%s/%s: %w", ns, deploy, gone)
 			}
