@@ -268,6 +268,10 @@ To roll a new worker, set `local.worker_image_tag` in
 `<app sha8>-<infra sha8>`, and apply. The image carries the `homelab` binary built from
 infra master at build time, so a change to `cli/fleet*.go` needs a new
 worker build (push to the app repo, or run its `build.yml`) and that bump.
+In a pod (`KUBERNETES_SERVICE_HOST` set) the CLI calls Forgejo and the
+Headscale API through their in-cluster Services (`cmd_fleet.go`,
+`fleetRealEnv`), so the 10-minute status poll does not go through Traefik;
+the Vault `headscale_url` given to Boxes stays public.
 Apply `stacks/ha-fleet-manager` from a checkout whose `.git` is a directory
 (the main checkout or CI): in a worktree the git-crypt key file is not at
 `.git/git-crypt/keys/default`. `HAFleetWorkerDown` fires when the worker has

@@ -930,9 +930,14 @@ resource "kubernetes_deployment" "claude_agent" {
           # per-repo lock — one run at a time — instead. Leaving
           # FIXER_MAX_BUDGET_USD / FIXER_TIMEOUT_SECONDS unset is what expresses
           # that; setting either puts a ceiling back.
+          # The poller's API calls go to Forgejo's in-cluster Service, like the
+          # clones above: through Traefik they were needless public-path
+          # requests. Forgejo builds html_url from its ROOT_URL, so links in
+          # API answers stay public. FIXER_FORGEJO_WEB stays public: it builds
+          # links people open.
           env {
             name  = "FIXER_FORGEJO_API"
-            value = "https://forgejo.viktorbarzin.me/api/v1"
+            value = "http://forgejo.forgejo.svc.cluster.local/api/v1"
           }
           env {
             name  = "FIXER_FORGEJO_WEB"

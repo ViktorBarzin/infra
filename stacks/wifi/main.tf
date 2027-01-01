@@ -31,7 +31,8 @@ variable "cloudflare_zone_id" { type = string }
 #   registry_token_clickhouse                  ClickHouse's token for
 #                                              GET /api/registry/macs.tsv
 #   mqtt_london_agent, mqtt_london_ha,         Mosquitto passwords on the site
-#   mqtt_sofia_agent, mqtt_sofia_bridge        routers (provision.sh)
+#   mqtt_sofia_agent, mqtt_sofia_bridge,       routers (provision.sh)
+#   mqtt_london_bridge
 #   headscale_api_key                          the registry's Headscale API key
 #                                              (`headscale apikeys create
 #                                              --expiration 365d`). Headscale

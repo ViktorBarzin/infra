@@ -375,7 +375,8 @@ step. Run each check before the next step.
   `homelab router apply all`; nothing installs it before that.
 - **A Mosquitto password**: change the key in Vault and run the site's
   `provision.sh`; for `mqtt_london_ha` also update ha-london's MQTT
-  integration, for `mqtt_sofia_bridge` the `site-agent-sofia` login in
+  integration, for `mqtt_sofia_bridge` the `site-agent-sofia` login (for
+  `mqtt_london_bridge` the `frigate-london-bridge` login) in
   ha-sofia's Mosquitto add-on (Emil's system: tell him first). The add-on
   takes logins from its options and applies them only at start, so set the
   login in its `logins` list (Supervisor `POST /addons/core_mosquitto/options`
@@ -399,6 +400,7 @@ All in `secret/wifi`, seeded by hand before the first apply that reads them
 | `mqtt_london_ha` | London broker user `ha-london` (ha-london's MQTT integration) |
 | `mqtt_sofia_agent` | Sofia broker user `site-agent` |
 | `mqtt_sofia_bridge` | the Sofia bridge's login `site-agent-sofia` on ha-sofia's broker |
+| `mqtt_london_bridge` | the London Frigate bridge's login `frigate-london-bridge` on ha-sofia's broker |
 | `headscale_api_key` | the registry's Headscale API key for the tailnet policy push ([`headscale-policy.md`](headscale-policy.md), "Rotate the API key") |
 
 ## ClickHouse dictionary

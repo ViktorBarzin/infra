@@ -49,7 +49,7 @@ func fleetReset(e fleetEnv, slug string) error {
 	if len(missing) > 0 {
 		return fmt.Errorf("missing or empty in Vault: %s", strings.Join(missing, ", "))
 	}
-	creds, err := readFleetCreds(e.kv)
+	creds, err := e.creds()
 	if err != nil {
 		return err
 	}

@@ -46,7 +46,9 @@ resource "kubernetes_manifest" "frame_config_emo_secret" {
         WeatherLatLong: "42.6977,23.3219"
         Language: en
     Accounts:
-        - ImmichServerUrl: https://immich.viktorbarzin.me
+        # In-cluster Service, not the public host: the frame proxies every
+        # image itself, so only this pod talks to Immich.
+        - ImmichServerUrl: http://immich-server.immich.svc.cluster.local:2283
           ApiKey: {{ .frame_api_key }}
           ImagesFromDays: 365
           ExcludedAlbums:
