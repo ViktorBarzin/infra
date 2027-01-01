@@ -11,15 +11,17 @@
 #          namespace pg-restore-test, bootstrap.recovery to a target time
 #          └─ marker check, pg_dump terraform_state, Pushgateway, delete all
 #
-# Thursday 10:00 UTC: the Wednesday 13:00 base has reached the NFS copy in the
-# nightly chain, and the nightly chain (00:00-03:00) is long over. The
-# throwaway Cluster restores about 45 GB onto proxmox-lvm-encrypted-sas-scratch-slow
-# (the restored data includes personal data, so an encrypted class; its
-# reclaim policy is Delete, so the volume goes with the Cluster. On the Retain
-# class it stayed behind as a Released PV holding SAS pool space) and replays up to a week of WAL.
-# The class caps the volume at 150 IOPS / 20 MB/s (stacks/proxmox-csi), so the
-# restore leaves sdd room for the live CNPG volumes that share it; 300 IOPS /
-# 40 MB/s still kept sdd ~90% busy on 2026-12-31 (HDDSaturated).
+# Thursday 04:00 UTC: the Wednesday 13:00 base has reached the NFS copy in the
+# nightly chain (00:00 to about 03:00), and the night leaves the live database
+# quiet. The throwaway Cluster restores about 45 GB onto
+# proxmox-lvm-encrypted-sas-scratch (the restored data includes personal data,
+# so an encrypted class; its reclaim policy is Delete, so the volume goes with
+# the Cluster) and replays up to a week of WAL, in about 45 minutes.
+# The class is uncapped, and the volume shares sdd with the live CNPG volumes:
+# during the restore sdd is ~99% busy and the primary stalls on IO (41-59% on
+# 2026-12-30). Capped classes (300 IOPS / 40 MB/s, then 150 / 20) made CNPG's
+# recovery poll miss its fixed 5 s connect timeout, so the test never passed
+# (Viktor, 2027-01-01: accept the weekly night load instead).
 # -----------------------------------------------------------------------------
 
 resource "kubernetes_namespace" "pg_restore_test" {
@@ -184,7 +186,7 @@ resource "kubernetes_cron_job_v1" "pg_restore_test" {
     namespace = kubernetes_namespace.dbaas.metadata[0].name
   }
   spec {
-    schedule                      = "0 10 * * 4"
+    schedule                      = "0 4 * * 4"
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 2
     failed_jobs_history_limit     = 2
@@ -194,8 +196,8 @@ resource "kubernetes_cron_job_v1" "pg_restore_test" {
         # One attempt: a failed run pushes pg_restore_test_success 0
         # (PGRestoreTestFailed) and cleans up; next Thursday tries again.
         backoff_limit = 0
-        # 6 h: the script's 5 h READY_TIMEOUT plus the checks and cleanup.
-        active_deadline_seconds = 21600
+        # 4 h: the script's 3 h READY_TIMEOUT plus the checks and cleanup.
+        active_deadline_seconds = 14400
         template {
           metadata {
             labels = { app = "pg-restore-test" }

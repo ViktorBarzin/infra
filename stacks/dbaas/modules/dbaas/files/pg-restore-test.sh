@@ -38,11 +38,14 @@ NS="${NS:-pg-restore-test}"
 PUSHGATEWAY="${PUSHGATEWAY:-http://prometheus-prometheus-pushgateway.monitoring:9091}"
 RCLONE_IMAGE="${RCLONE_IMAGE:-}"
 COPY_PVC="${COPY_PVC:-pg-restore-test-copy}"
-STORAGE_CLASS="${STORAGE_CLASS:-proxmox-lvm-encrypted-sas-scratch-slow}"
-STORAGE_SIZE="${STORAGE_SIZE:-80Gi}"
-# 5 h: the capped class (150 IOPS / 20 MB/s) makes one attempt up to ~2 h,
-# and CNPG's full-recovery Job sometimes needs a second attempt.
-READY_TIMEOUT="${READY_TIMEOUT:-18000}"
+STORAGE_CLASS="${STORAGE_CLASS:-proxmox-lvm-encrypted-sas-scratch}"
+# 120Gi: the ~45 GB base, a week of WAL, and room for one CNPG retry, which
+# restores the base again beside the renamed old pgdata (80Gi filled up).
+STORAGE_SIZE="${STORAGE_SIZE:-120Gi}"
+# 3 h: an attempt takes ~45 min on the uncapped class (2026-12-30 run: 48 min
+# in all), so this covers one CNPG retry and stops a retry loop before the
+# working day loads sdd.
+READY_TIMEOUT="${READY_TIMEOUT:-10800}"
 ARCHIVE_WAIT="${ARCHIVE_WAIT:-600}"
 MARKER_DIR="${MARKER_DIR:-/work}"
 
@@ -252,14 +255,13 @@ YAML
 
   # max_connections and max_worker_processes must be at least the source's
   # for WAL replay; the rest is sized for a throwaway.
-  # fsync off: on the capped volume a restartpoint's sync phase took up to
-  # 55 s, and a new backend that has to fsync (pg_control's minRecoveryPoint,
-  # an evicted dirty buffer) waits behind it. CNPG's full-recovery Job polls
-  # pg_is_in_recovery() with a fresh connection and a 5 s connect timeout, so
-  # one slow backend start ended the attempt as "instance in recovery"; each
-  # retry restored the base again beside the renamed old pgdata until the
-  # volume was full (2026-12-30 manual run, 2026-12-31 weekly run). The
-  # Cluster is deleted after the check, so it needs no crash safety.
+  # fsync off: a backend that has to fsync (pg_control's minRecoveryPoint, an
+  # evicted dirty buffer) waits behind a restartpoint's sync phase, which took
+  # up to 55 s on a capped volume. CNPG 1.30's full-recovery Job polls
+  # pg_is_in_recovery() with a fresh connection and a fixed 5 s connect
+  # timeout, so one slow backend start ends the attempt as "instance in
+  # recovery". fsync off also spares sdd the syncs. The Cluster is deleted
+  # after the check, so it needs no crash safety.
   kubectl -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
