@@ -209,6 +209,54 @@ else
 	echo "firewall: tunnel masquerade off"
 fi
 
+# IPv6 to dell-worker (docs/architecture/london-site.md, "IPv6 for
+# dell-worker"). Calico's IPv6 address of the Precision, 2001:470:5a7f:8::20,
+# is in London's /64 of Sofia's HE /48 and crosses the tunnel. The tunnel
+# MTU is 1350, as on OPNsense: it carries a 1280-byte IPv6 pod packet in
+# Calico's IPv6 VXLAN, and below 1280 Linux has no IPv6 on wgclient1 at all.
+# These two are GL's VPN client fields; set here so a UI edit is put back.
+# GL's IPv6 switch for the client (ipv6_enable) stays off: it would send the
+# whole LAN's IPv6 into the tunnel.
+ai=$(uci -q get wireguard.peer_855.allowed_ips)
+if [ "$(uci -q get wireguard.peer_855.mtu)" != 1350 ] || ! echo ",$ai," | grep -qF ',2001:470:5a7f::/48,'; then
+	uci set wireguard.peer_855.mtu='1350'
+	echo ",$ai," | grep -qF ',2001:470:5a7f::/48,' || uci set wireguard.peer_855.allowed_ips="$ai,2001:470:5a7f::/48"
+	uci commit wireguard
+	# This run's SSH session crosses the tunnel; restart it detached.
+	(sleep 2; ifup wgclient1) >/dev/null 2>&1 </dev/null &
+	echo "changed: wireguard tunnel MTU 1350 and Sofia's /48 allowed; tunnel restarting"
+else
+	echo "wireguard: tunnel MTU 1350, Sofia's /48 allowed"
+fi
+# Only the London /64 uses the tunnel for IPv6, by source, so household
+# devices keep reaching Sofia's public IPv6 (Traefik) over the WAN, and a
+# Sofia-range source never leaves by the WAN (table 1001 ends in a
+# blackhole). Traffic to the /64 uses main, ahead of GL's mark rules at 6000
+# that would send it back to table 1001. No RA announces the /64 on the LAN:
+# one host route leads to the Precision's static link-local address
+# (playbooks/host_vars/dell-worker.yml).
+v6net=0
+uci_want() { # section type option value...
+	s=$1 t=$2
+	shift 2
+	[ "$(uci -q get "network.$s")" = "$t" ] || { uci set "network.$s=$t"; v6net=1; }
+	while [ $# -gt 1 ]; do
+		[ "$(uci -q get "network.$s.$1")" = "$2" ] || { uci set "network.$s.$1=$2"; v6net=1; }
+		shift 2
+	done
+}
+uci_want london_v6_to_dell rule6 dest 2001:470:5a7f:8::/64 lookup main priority 5988
+uci_want london_v6_from_dell rule6 src 2001:470:5a7f:8::/64 lookup 1001 priority 5989
+uci_want sofia_v6_via_tunnel route6 interface wgclient1 target 2001:470:5a7f::/48 table 1001
+uci_want dell_worker_v6 route6 interface lan target 2001:470:5a7f:8::20/128 gateway fe80::8:20
+if [ "$v6net" = 1 ]; then
+	uci commit network
+	ubus call network reload
+	echo "changed: network: IPv6 rules and routes for dell-worker"
+else
+	echo "network: IPv6 rules and routes for dell-worker present"
+fi
+
 # Resolve every viktorbarzin.lan name (Sofia's and London's alike) and the
 # Sofia reverse zones at Technitium over the tunnel, so London clients get the
 # same answer Sofia does. dnsmasq keeps answering bare names and <name>.lan
@@ -742,6 +790,10 @@ echo "DPI shipper: $dpi"
 # shellcheck disable=SC2086
 masq=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -t nat -S zone_wgclient1_postrouting | grep -q MASQUERADE && echo on || echo off')
 if [ "$masq" = off ]; then echo "tunnel masquerade: off"; else echo "WARNING tunnel masquerade: on in the NAT table although uci says off"; fi
+# IPv6 for dell-worker: wgclient1 at 1350 with IPv6 on, and Sofia's /48 in table 1001.
+# shellcheck disable=SC2086
+v6=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" '[ "$(cat /sys/class/net/wgclient1/mtu)" = 1350 ] && [ -e /proc/sys/net/ipv6/conf/wgclient1 ] && ip -6 route show table 1001 | grep -q "^2001:470:5a7f::/48 dev wgclient1" && echo up || echo missing')
+if [ "$v6" = up ]; then echo "IPv6 to dell-worker: up"; else echo "WARNING IPv6 to dell-worker: wgclient1 MTU, IPv6 or the /48 route in table 1001 is missing"; fi
 # Settings made in the web UI: report them, never fail on them.
 ui_check() { if [ "$2" = "$3" ]; then echo "ui: $1 $2"; else echo "WARNING ui: $1 is '$2', want '$3'"; fi; }
 ui_check "system log ring (KB)" "$ring" 8192

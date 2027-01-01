@@ -431,10 +431,14 @@ dns_config:
 
 **Single instance `tun_wg0`** (device `wg0`, assigned as OPT2) with four peers (three sites + mx2) on subnet `10.3.2.0/24`. Listens on `*:51821` for both IPv4 and IPv6, but peers reach it over IPv4 only: all four use IPv4 endpoints, and since the HE tunnel moved to the Sofia Flint (2026-12-15, ADR-0048) neither the Flint nor OPNsense passes IPv6 to 51821. All four peers have a 25 s keepalive on the hub side and no configured endpoint there; they dial in.
 
+**MTU.** The instance MTU is 1350, shared by every peer. It is sized for Calico's IPv6 VXLAN to dell-worker: a pod interface needs at least 1280 bytes for IPv6, and 1280 plus 70 bytes of IPv6 VXLAN is 1350. IPv6 is never fragmented in transit, so a tunnel below 1350 drops every full-size IPv6 pod packet; a namespace test on 2027-01-01 showed a 1280-byte tunnel passing no TCP at all and a 1350-byte one passing 2 MB each way. Every site's path carries the 1410-byte WireGuard packet (1350 plus 60 bytes over IPv4): DF pings found 1492 to Valchedrym (PPPoE) and 1500 to London, Mladost 3 and mx2. Until 2027-01-01 the MTU was 1200, which carried no IPv6 at all. A peer's own MTU sets only what it sends: London's is 1350 too (`scripts/london-flint/provision.sh`); Valchedrym, Mladost 3 and mx2 keep theirs.
+
+**IPv6.** `wg0` holds `2001:470:5a7f:8::1/64` on the OPT2 assignment (`interface_address_v6`, set by `tasks/opnsense/interface_address6.php`), so London's /64 is on-link there, and the London peer's allowed IPs include it. OPNsense's interface configure flushes the instance's own tunnel addresses (its `10.3.0.1/32` is never on `wg0`), which is why both addresses live on the assignment. Filter rules pass VLAN 20's /64 to London's and back (`k8s-ipv6: VLAN 20 to London IPv6 over the tunnel`, `WireGuard: London IPv6 to VLAN 20`). The other peers carry no IPv6.
+
 **Peer: London Flint 2**:
 - WireGuard IP: `10.3.2.6`
 - Remote endpoint: `vpn.viktorbarzin.me:51821` (A=176.12.22.76 only; its AAAA was removed on 2026-07-09 in `5da30b90`, so the peer connects over IPv4)
-- Allowed IPs: `192.168.8.0/24, 192.168.9.0/24, 192.168.10.0/24, 10.3.2.6/32`
+- Allowed IPs: `192.168.8.0/24, 192.168.9.0/24, 192.168.10.0/24, 10.3.2.6/32, 2001:470:5a7f:8::/64`
 - Keepalive: 25 seconds (both sides)
 
 **Peer: Valchedrym**:
@@ -488,9 +492,10 @@ If the second tunnel does not come up, delete it and leave the main tunnel alone
 - Interface: `wgclient1` (proto `wgclient`, config `peer_855`)
 - Local IP: `10.3.2.6/32`
 - Remote endpoint: `vpn.viktorbarzin.me:51821` (IPv4 only since 2026-07-09, A=176.12.22.76)
-- Allowed IPs: `10.0.0.0/8, 192.168.1.0/24, 192.168.0.0/24`
+- Allowed IPs: `10.0.0.0/8, 192.168.1.0/24, 192.168.0.0/24, 2001:470:5a7f::/48`
+- MTU: 1350, as on the hub (`provision.sh` sets it and the /48 above)
 - Keepalive: 25 seconds
-- Policy routing: GL-iNet marks traffic via iptables mangle → routing table 1001 (ipset `dst_net10`)
+- Policy routing: GL-iNet marks traffic via iptables mangle → routing table 1001 (ipset `dst_net10`). IPv6 uses the tunnel only from and to London's `2001:470:5a7f:8::/64` (dell-worker), by source rule; `dst_net10_6` stays empty so household IPv6 to Sofia keeps using the WAN (`london-site.md`, "IPv6 for dell-worker")
 - No masquerade since 2026-11-22: London devices reach Sofia under their own addresses (`firewall.wgclient1.masq '0'`, `wireguard.peer_855.masq '0'`, set by `scripts/london-flint/provision.sh`). Since ADR-0049 (2026-12-16) OPNsense no longer source-NATs London traffic to the Sofia home LAN either: it reaches home LAN hosts through the Sofia Flint with its own address. Since ADR-0050 (2026-12-16) traffic the homelab VLANs start toward London keeps its own address too; see `london-site.md`, "No masquerade on the tunnel". Which London devices may open connections to Sofia is decided per device by the `site_agent` chain, which `site-agent` builds from the Device registry's roles (`scripts/site-agent/`, installed by `scripts/london-flint/provision.sh`; `london-site.md`, "Device roles").
 - Persistence: `/etc/firewall.user` injects LOCAL_POLICY mangle rule (GL-iNet's `gl-tertf` creates TUNNEL10_ROUTE_POLICY but not the LOCAL_POLICY rule for router-originated traffic)
 

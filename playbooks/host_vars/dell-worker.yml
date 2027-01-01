@@ -16,10 +16,16 @@ node_ip: 192.168.8.20
 # made: sgdisk -c <n>:dell-state /dev/nvme0n1
 state_device: /dev/disk/by-partlabel/dell-state
 
-# calico-node needs an IPv6 address inside VLAN 20's /64 (physical-node.yml,
-# "Calico's IPv6 node address"). Unrouted, which is safe because Calico
-# runs without BGP (stacks/calico); ::8:20 echoes 192.168.8.20.
-calico_ipv6_address: "2001:470:5a7f:20::8:20"
+# Calico's IPv6 node address (physical-node.yml, "Calico's IPv6 node
+# address"), in London's /64 of Sofia's HE /48. OPNsense sends the /64 over the
+# site tunnel and the London Flint routes this address to link_local
+# (scripts/london-flint/provision.sh). ::8:20 echoes 192.168.8.20.
+calico_ipv6_address: "2001:470:5a7f:8::20"
+calico_ipv6_link:
+  link_local: "fe80::8:20"
+  # The Flint's br-lan link-local address (EUI-64 of its MAC 94:83:c4:a4:fe:91).
+  router: "fe80::9683:c4ff:fea4:fe91"
+  routes: ["2001:470:5a7f::/48"]
 
 # stacks/tang, tang-dell-worker; reachable only through the WireGuard tunnel.
 tang_url: http://10.0.20.214

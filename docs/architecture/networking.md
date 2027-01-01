@@ -21,7 +21,7 @@ Every Site has its own ranges, and traffic between Sites is routed over WireGuar
 | Site | IPv4 ranges | IPv6 ranges | Tunnel address |
 |---|---|---|---|
 | Sofia | `192.168.1.0/24` home LAN, `192.168.11.0/24` guest Wi-Fi, `192.168.12.0/24` IoT (reserved), `172.31.255.0/30` transit link, `172.31.255.4/30` backup-WAN link (home router `.5`, rpi-sofia `.6`, VLAN 40), `10.0.10.0/24` VLAN 10, `10.0.20.0/24` VLAN 20, `10.0.30.0/24` VLAN 30, `10.3.2.0/24` WireGuard tunnels, `172.31.254.0/24` break-glass WireGuard on the home router, `10.77.1.0/24` Vermont complex alias, `10.10.0.0/16` Kubernetes pods, `10.96.0.0/12` Kubernetes services | `2001:470:5a7f::/48` HE routed (`2001:470:5a7f:1::/64` held for the link home router to OPNsense, used only as `::1` and `::2` `/128`s on the two routers, no /64 on the home LAN, `2001:470:5a7f:20::/64` VLAN 20), `2001:470:6e:43d::/64` HE tunnel, `2001:470:6f:43d::/64` VLAN 10, `fdfe:e989:d3ce:1::/64` home LAN ULA (Matter), `fd62:f088:7d06:100::/56` Kubernetes pods, `fd62:f088:7d06:96::/112` Kubernetes services | `10.3.2.1`, the OPNsense hub |
-| London | `192.168.8.0/24` LAN, `192.168.9.0/24` guest, `192.168.10.0/24` IoT (set up on the Flint, not in use) | `2a01:4b00:ab23:1200::/56` native, delegated by Hyperoptic | `10.3.2.6` |
+| London | `192.168.8.0/24` LAN, `192.168.9.0/24` guest, `192.168.10.0/24` IoT (set up on the Flint, not in use) | `2a01:4b00:ab23:1200::/56` native, delegated by Hyperoptic; `2001:470:5a7f:8::/64` from Sofia's HE /48, carried by the site tunnel (OPNsense `::1` on `wg0`, dell-worker's Calico address `::20`, no RA on the London LAN) | `10.3.2.6` |
 | Valchedrym | `192.168.0.0/24` LAN | none | `10.3.2.5` |
 | Mladost 3 | `192.168.3.0/24` LAN | none | `10.3.2.7` |
 | mx2 | `10.99.0.0/24` Oracle VCN | not tracked | `10.3.2.10` |
@@ -651,9 +651,10 @@ Since 2026-11-03 the cluster is dual-stack (`docs/plans/2026-11-02-cluster-dual-
 | Piece | Address | Notes |
 |---|---|---|
 | VLAN 20 | `2001:470:5a7f:20::/64` | OPNsense `::1`, nodes static `::100`-`::105` (`playbooks/k8s-node-ipv6.yml`), no RA |
+| London | `2001:470:5a7f:8::/64` | On OPNsense's `wg0` (`::1`) and in the London peer's allowed IPs (`playbooks/files/opnsense/wireguard.yml`). Holds only dell-worker's Calico address `::20`; the London Flint routes it to the Precision (`london-site.md`, "IPv6 for dell-worker"). OPNsense passes VLAN 20 to this /64 and back, nothing else |
 | Traefik VIP | `2001:470:5a7f:20::203` | `svc/traefik` and `svc/traefik-udp`, `RequireDualStack`, ETP Local; TCP 80/443 and UDP 443 (HTTP/3) |
 | Mail VIP | `2001:470:5a7f:20::204` | `mailserver-v6`, IPv6-only, ETP Local, stock listeners 25/465/587/993; reached through an OPNsense IPv6 port forward from `::203`, because `mail.viktorbarzin.me` is one name for MX and webmail |
-| Pods | `fd62:f088:7d06:100::/56` (ULA) | Calico pool `default-ipv6-ippool`, declared in `stacks/calico`. Calico runs without BGP: Felix programs every route to another node's pods, direct inside VLAN 20 and VXLAN to a node outside it, such as dell-worker |
+| Pods | `fd62:f088:7d06:100::/56` (ULA) | Calico pool `default-ipv6-ippool`, declared in `stacks/calico`. Calico runs without BGP: Felix programs every route to another node's pods, direct inside VLAN 20 and VXLAN to a node outside it, such as dell-worker, whose IPv6 VXLAN crosses the site tunnel to `2001:470:5a7f:8::20` |
 | Services | `fd62:f088:7d06:96::/112` (ULA) | kube-apiserver `--service-cluster-ip-range` |
 | MetalLB | `2001:470:5a7f:20::200`-`::220` | in the `default` pool with the IPv4 range |
 

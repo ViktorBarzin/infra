@@ -684,6 +684,24 @@ rules:
   disabled: false
   statetype: keep state
   managed_by: pfsense-k8s-ipv6.yml
+# Sofia's Kubernetes nodes to dell-worker's Calico IPv6 address in London's
+# /64 (wireguard.yml): Calico's IPv6 VXLAN between nodes, and pings.
+- description: 'k8s-ipv6: VLAN 20 to London IPv6 over the tunnel'
+  interface: opt1
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: any
+  source:
+    address: 2001:470:5a7f:20::/64
+  destination:
+    address: 2001:470:5a7f:8::/64
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
 - pfsense_tracker: '1793732842'
   description: 'k8s-ipv6: reject other IPv6 from VLAN 20'
   interface: opt1
@@ -714,6 +732,25 @@ rules:
     any: true
   destination:
     any: true
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
+# dell-worker's side of the same traffic: VXLAN is UDP in both directions
+# with its own flows, so London opens connections to VLAN 20 too. Only
+# London's /64 (the tunnel's cryptokey routing admits no other IPv6 source).
+- description: 'WireGuard: London IPv6 to VLAN 20'
+  interface: opt2
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: any
+  source:
+    address: 2001:470:5a7f:8::/64
+  destination:
+    address: 2001:470:5a7f:20::/64
   log: false
   disabled: false
   statetype: keep state
