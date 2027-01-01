@@ -241,8 +241,8 @@ func TestMaintenanceStart_IslandAuthentikNoWorker_SofiaWorkerStopsBeforeCopy(t *
 		t.Fatalf("start: %v\n%s", err, wfDump(w.log))
 	}
 	wfAssertOrder(t, w.log, "scale authentik/goauthentik-worker 0", "scale authentik/goauthentik-server 0", "apply Pod authentik/mt-job-copy-db-authentik")
-	if got := w.markerState.Window.Apps["authentik/goauthentik-server"].Held; got["goauthentik-worker"] != 1 || len(got) != 1 {
-		t.Fatalf("held %v", got)
+	if got := w.markerState.Window.Apps["authentik/goauthentik-server"].Stopped; got["authentik/goauthentik-worker"] != 1 || len(got) != 1 {
+		t.Fatalf("stopped %v", got)
 	}
 }
 
@@ -537,17 +537,17 @@ func TestMtParseCounter(t *testing.T) {
 
 func TestMaintenanceWindowArgs_HelpAndUnknownFlags(t *testing.T) {
 	for _, a := range []string{"-h", "--help", "-help"} {
-		if help, err := mtWindowArgs("start", []string{a}); err != nil || !help {
-			t.Errorf("%s: help=%v err=%v", a, help, err)
+		if o, err := mtWindowArgs("start", []string{a}); err != nil || !o.Help {
+			t.Errorf("%s: help=%v err=%v", a, o.Help, err)
 		}
 	}
-	for _, a := range []string{"--force", "now", "-x"} {
+	for _, a := range []string{"--force", "now", "-x", "--despite-users"} {
 		if _, err := mtWindowArgs("end", []string{a}); err == nil || !strings.Contains(err.Error(), "unknown argument") {
 			t.Errorf("%s: err=%v", a, err)
 		}
 	}
-	if help, err := mtWindowArgs("abort", nil); err != nil || help {
-		t.Errorf("no args: help=%v err=%v", help, err)
+	if o, err := mtWindowArgs("abort", nil); err != nil || o.Help {
+		t.Errorf("no args: help=%v err=%v", o.Help, err)
 	}
 }
 
@@ -636,12 +636,12 @@ func TestMaintenanceWindow_VaultUsesCallerToken(t *testing.T) {
 	}
 }
 
-// end.restore-checked: a database the round trip would change refuses start
+// db.round-trip: a database the round trip would change refuses start
 // before any write. The island restore runs as the owner, and end swaps in a
 // database made with a plain CREATE DATABASE, so grants to other roles,
 // objects of other owners, extensions, a database ACL or setting, and a
 // database comment would fail the copy or be lost on the way back.
-func TestMaintenanceStart_EndRestoreChecked_DBPreflightRefuses(t *testing.T) {
+func TestMaintenanceStart_DBRoundTrip_DBPreflightRefuses(t *testing.T) {
 	w := newWfWorld(t)
 	w.dbProblems = "grant to tv_readonly on table public.items\nextension postgis\n"
 	err := mtStart(context.Background(), w.env(&bytes.Buffer{}))
@@ -654,10 +654,10 @@ func TestMaintenanceStart_EndRestoreChecked_DBPreflightRefuses(t *testing.T) {
 	}
 }
 
-// end.restore-checked: the preflight query reads only, and asks about every
+// db.round-trip: the preflight query reads only, and asks about every
 // part of a database that pg_dump without --create leaves out or that a
 // non-superuser restore cannot make.
-func TestMaintenanceStart_EndRestoreChecked_DBPreflightSQL(t *testing.T) {
+func TestMaintenanceStart_DBRoundTrip_DBPreflightSQL(t *testing.T) {
 	sql := mtDBPreflightSQL("tatkovagradina")
 	for _, want := range []string{mtDBPreflightTag, "pg_extension", "aclexplode", "pg_default_acl", "deptype = 'e'", "datdba", "shobj_description", "relowner", "proowner", "nspowner", "typowner", "'tatkovagradina'"} {
 		if !strings.Contains(sql, want) {
@@ -705,11 +705,11 @@ func TestMaintenanceStart_StartResumable_RefusesAppPastTwin(t *testing.T) {
 	}
 }
 
-// end.restore-checked: the frame carries what the owner's dump and
+// db.round-trip: the frame carries what the owner's dump and
 // restore cannot. start reads it from the Sofia database and applies it
 // on the Island as postgres before the copy job; the job skips the
 // extension entries, which the frame made.
-func TestMaintenanceStart_EndRestoreChecked_FrameBeforeCopy(t *testing.T) {
+func TestMaintenanceStart_DBRoundTrip_FrameBeforeCopy(t *testing.T) {
 	w := newWfWorld(t)
 	w.dbFrame = map[string]string{"sofia/tatkovagradina": `["role", "shop_grafana"]
 ["extension", "pg_trgm", "public", "1.6"]

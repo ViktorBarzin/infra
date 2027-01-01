@@ -76,6 +76,12 @@ func (l mtList) validate() error {
 			errs = append(errs, fmt.Errorf("precision: resolver %q is not an IP address", r))
 		}
 	}
+	for _, c := range p.SofiaNetworks {
+		ip, n, err := net.ParseCIDR(c)
+		if err != nil || !ip.Equal(n.IP) {
+			errs = append(errs, fmt.Errorf("precision: sofia_networks entry %q is not a network in CIDR form", c))
+		}
+	}
 
 	ports := map[int]string{}
 	for _, name := range sortedKeys(l.Tunnels) {

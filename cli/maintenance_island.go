@@ -470,21 +470,6 @@ func mtIsAuthentikApp(a mtApp) bool {
 	return a.Namespace == mtAuthentikNamespace && a.Deployment == mtAuthentikServer
 }
 
-// mtAuthentikWorker runs Authentik's background tasks against its
-// database. The Island runs none (island.authentik-no-worker).
-const mtAuthentikWorker = "goauthentik-worker"
-
-// mtHeldWith are the Sofia Deployments of the app's namespace that stop
-// with it and do not move. The Authentik worker would otherwise write to
-// the Sofia database after the copy, and end's swap would lose those
-// writes and run the queued tasks again.
-func mtHeldWith(a mtApp) []string {
-	if mtIsAuthentikApp(a) {
-		return []string{mtAuthentikWorker}
-	}
-	return nil
-}
-
 // mtHostPortFor is the hostPort of the app's Service port, 0 when none.
 func mtHostPortFor(a mtApp, svc string, port int32) int32 {
 	for _, p := range a.Ports {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sort"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -48,6 +49,9 @@ type mtPrecision struct {
 	Resolvers     []string `yaml:"resolvers"`
 	SofiaTraefik  string   `yaml:"sofia_traefik"`
 	UnlistedProbe string   `yaml:"unlisted_probe"`
+	// SofiaNetworks are the CIDRs drill outage cuts the Precision off from
+	// (drill.outage), less the Precision's own Calico blocks.
+	SofiaNetworks []string `yaml:"sofia_networks"`
 }
 
 // mtTunnel is one Cloudflare tunnel. A host belongs to the tunnel when it
@@ -107,6 +111,15 @@ type mtApp struct {
 	// serves. island-proxy answers 503 on them (move.partial-host). Two
 	// moved apps on one host carry the same Closed routes.
 	Closed []mtRoute `json:"closed,omitempty"`
+	// DBOwner is the key of the owner of the app's Database group
+	// (db.group), the owner's own key on the owner, and "" when the app
+	// shares no database with another Deployment.
+	DBOwner string `json:"db_owner,omitempty"`
+	// Stops, on a group's owner only, are the group's other Deployments as
+	// "<ns>/<name>", sorted: its other Moved apps and its Stopped writers
+	// (move.stopped-writer). The owner's sablier-off, suspend-cronjobs and
+	// scale-down cover them, and its cleanup-app starts them again.
+	Stops []string `json:"stops,omitempty"`
 }
 
 func (a mtApp) key() string { return a.Namespace + "/" + a.Deployment }
@@ -167,11 +180,56 @@ type mtStay struct {
 	Reason     string `json:"reason"`
 }
 
+// dbMember says the app belongs to a Database group it does not own: the
+// owner stops, copies, restores and starts the group (db.group).
+func (a mtApp) dbMember() bool { return a.DBOwner != "" && a.DBOwner != a.key() }
+
+// groupKey is the key of the app's Database group: its owner's key, or
+// its own for an app in no group.
+func (a mtApp) groupKey() string {
+	if a.DBOwner != "" {
+		return a.DBOwner
+	}
+	return a.key()
+}
+
 // mtMovedSet is what moves. Moved is sorted by the namespace's restart
 // group (group 1 first, no group last), then namespace, then Deployment.
+// Groups are the Database groups with more than one Deployment.
 type mtMovedSet struct {
-	Moved []mtApp  `json:"moved"`
-	Stays []mtStay `json:"stays"`
+	Moved  []mtApp     `json:"moved"`
+	Stays  []mtStay    `json:"stays"`
+	Groups []mtDBGroup `json:"groups,omitempty"`
+	// Suspended are the CronJobs that write a moved database and that
+	// start suspends only because they belong to a Moved app.
+	Suspended []mtSuspendedWriter `json:"suspended,omitempty"`
+}
+
+// mtSuspendedWriter is a CronJob "<ns>/<name>" that writes the moved
+// Databases, which start suspends because it belongs to the Moved apps
+// Owners. A Drill batch that moves none of the Owners leaves it running
+// (mtDrillIslandFit).
+type mtSuspendedWriter struct {
+	CronJob   string   `json:"cronjob"`
+	Owners    []string `json:"owners"`
+	Databases []string `json:"databases"`
+}
+
+// mtDBGroup is one Database group (db.group): the databases its moved
+// Deployments use, its Moved apps in start order with the owner first, and
+// its Stopped writers.
+type mtDBGroup struct {
+	Databases []string          `json:"databases"`
+	Owner     string            `json:"owner"`
+	Members   []string          `json:"members"`
+	Writers   []mtStoppedWriter `json:"writers,omitempty"`
+}
+
+// mtStoppedWriter is a staying Deployment "<ns>/<name>" and the group's
+// databases it uses (move.stopped-writer).
+type mtStoppedWriter struct {
+	Deployment string   `json:"deployment"`
+	Databases  []string `json:"databases"`
 }
 
 const (
@@ -244,22 +302,76 @@ type mtWindow struct {
 	Pending           []string              `json:"pending,omitempty"`
 	Apps              map[string]mtAppState `json:"apps"`
 	ConnectorReplicas map[string]int32      `json:"connector_replicas"`
+	// Drill is set while the window is a Drill batch (drill.verb). The
+	// deploy gate reads drill.batch and drill.namespaces
+	// (gate.drill-scoped); a window without it is a real one.
+	Drill *mtDrill `json:"drill,omitempty"`
+}
+
+// mtDrill is an open Drill batch. Namespaces are the namespaces it moves
+// or stops, sorted. Baseline is each probed host's status class when the
+// batch opened (0: no answer), Protected the hosts of Protected apps, and
+// Failed what went wrong so far; the verb that closes the batch records
+// them in secret/maintenance-drills (drill.pass).
+type mtDrill struct {
+	Batch      string         `json:"batch"`
+	Namespaces []string       `json:"namespaces"`
+	Baseline   map[string]int `json:"baseline,omitempty"`
+	Protected  []string       `json:"protected,omitempty"`
+	Failed     []string       `json:"failed,omitempty"`
+	// Skipped are the apps a trial did not try: those that sat it out and
+	// those whose trial Twin stayed Pending.
+	Skipped []string `json:"skipped,omitempty"`
+	// StepError is the step error of the last app or nice-to-have run; a
+	// run that completes the steps clears it, and the close records one
+	// that is left.
+	StepError string `json:"step_error,omitempty"`
+	// Args are the namespaces `drill app` named, so a second run of the
+	// same command resumes the batch. CutAt is when drill outage armed the
+	// cut; outage-hold waits for its timer from then.
+	Args  []string   `json:"args,omitempty"`
+	CutAt *time.Time `json:"cut_at,omitempty"`
 }
 
 // mtAppState is one app's progress. Replicas holds the Sofia replicas
 // start found once Recorded is true, 0 included (a Sablier-parked app goes
 // back to 0). Sablier says start set sablier.enable=false on the Sofia
-// Deployment, so end sets it back to true. Held are the Sofia Deployments
-// of the namespace that stop with the app and do not move, with their
-// replicas (mtHeldWith). go-island added Recorded, Sablier and Held.
+// Deployment, so end sets it back to true.
+//
+// On a Database group's owner, Stopped holds the replicas of each
+// Deployment of mtApp.Stops, recorded once, and StoppedSablier the ones
+// whose sablier.enable the owner turned off. Their keys are
+// "<ns>/<name>"; a key with no "/" names a Deployment of the app's own
+// namespace, as a state saved before 2027-01-01 named the Authentik worker
+// (JSON "held"). CronJobs are names in the app's namespace or
+// "<ns>/<name>" in another. A member's state records none of these.
 type mtAppState struct {
-	Reached  string           `json:"reached"`
-	Replicas int32            `json:"replicas"`
-	Recorded bool             `json:"recorded,omitempty"`
-	Sablier  bool             `json:"sablier,omitempty"`
-	Held     map[string]int32 `json:"held,omitempty"`
-	CronJobs []string         `json:"cronjobs"`
+	Reached        string           `json:"reached"`
+	Replicas       int32            `json:"replicas"`
+	Recorded       bool             `json:"recorded,omitempty"`
+	Sablier        bool             `json:"sablier,omitempty"`
+	Stopped        map[string]int32 `json:"held,omitempty"`
+	StoppedSablier []string         `json:"stopped_sablier,omitempty"`
+	CronJobs       []string         `json:"cronjobs"`
 }
+
+// mtRefIn splits a "<ns>/<name>" reference, or a bare name in ns.
+func mtRefIn(ns, ref string) (string, string) {
+	if n, name, ok := strings.Cut(ref, "/"); ok {
+		return n, name
+	}
+	return ns, ref
+}
+
+// mtRefFrom is the reference mtRefIn reads back: the bare name when ns is
+// the app's own namespace.
+func mtRefFrom(appNS, ns, name string) string {
+	if ns == appNS {
+		return name
+	}
+	return ns + "/" + name
+}
+
 type mtMarkerState struct {
 	VaultActive bool
 	KVActive    bool
@@ -270,6 +382,9 @@ type mtMarker interface {
 	Set(ctx context.Context, w mtWindow) error
 	Save(ctx context.Context, w mtWindow) error
 	Clear(ctx context.Context) error
+	// ClearVault writes active=false and leaves Workers KV alone: the
+	// close of a window whose marker is Vault alone (drill.no-edge).
+	ClearVault(ctx context.Context) error
 }
 type mtHA interface {
 	State(ctx context.Context, entity string) (string, error)
@@ -343,11 +458,12 @@ type mtBlocker struct{ App, Reason string }
 
 func maintenanceCommands() []Command {
 	return []Command{
-		{Path: []string{"maintenance"}, Tier: TierRead, Summary: "Maintenance window verbs: check|start|end|abort|purge (run `homelab maintenance` for help)", Run: maintenanceHelp},
+		{Path: []string{"maintenance"}, Tier: TierRead, Summary: "Maintenance window verbs: check|start|end|abort|drill|purge (run `homelab maintenance` for help)", Run: maintenanceHelp},
 		{Path: []string{"maintenance", "check"}, Tier: TierRead, Summary: "build each Twin from the live cluster without creating it and list what blocks a window; changes nothing", Run: maintenanceCheckMain},
 		{Path: []string{"maintenance", "start"}, Tier: TierWrite, Summary: "open a Maintenance window: marker, wake the Precision, Island, Twins, tunnels; ends with 'R730 safe to shut down'", Run: maintenanceStartMain},
-		{Path: []string{"maintenance", "end"}, Tier: TierWrite, Summary: "close the window: Sofia connectors back, data restored and checked, marker cleared, Precision off", Run: maintenanceEndMain},
-		{Path: []string{"maintenance", "abort"}, Tier: TierWrite, Summary: "undo a started window: undo apps before their copy, run end for the rest", Run: maintenanceAbortMain},
+		{Path: []string{"maintenance", "end"}, Tier: TierWrite, Summary: "close the window or a drill app|nice-to-have batch: Sofia connectors back, data restored and checked, marker cleared, Precision off; records a batch's result", Run: maintenanceEndMain},
+		{Path: []string{"maintenance", "abort"}, Tier: TierWrite, Summary: "undo a started window or close any Drill batch: undo apps before their copy, run end for the rest", Run: maintenanceAbortMain},
+		{Path: []string{"maintenance", "drill"}, Tier: TierWrite, Summary: "run one Drill batch: trial|app <namespace>...|nice-to-have|outage, each only after the one before it passed", Run: maintenanceDrillMain},
 		{Path: []string{"maintenance", "purge"}, Tier: TierWrite, Summary: "delete Island data on the Precision and the _prewindow databases; refuses while a window is open", Run: maintenancePurgeMain},
 	}
 }

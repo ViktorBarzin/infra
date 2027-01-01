@@ -401,7 +401,7 @@ func TestMaintenance_parentVerb_dispatchRoutesBareMaintenance(t *testing.T) {
 	}
 }
 
-// end.restore-checked: check runs start's database preflight, so a database
+// db.round-trip: check runs start's database preflight, so a database
 // that would not survive the round trip blocks the window in check, not
 // only in start.
 func TestMaintenance_checkBlocksDatabaseRoundTrip(t *testing.T) {

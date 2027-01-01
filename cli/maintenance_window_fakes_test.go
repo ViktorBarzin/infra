@@ -115,8 +115,70 @@ type wfWorld struct {
 	// planBlockers are added to the plan's blockers.
 	planBlockers []mtBlocker
 
+	// moved and twins are what the plan and the Twin builder answer:
+	// wfMoved and wfTwins unless a test adds apps.
+	moved []mtApp
+	twins map[string]mtTwin
+	// plugLag is how many HA state reads still answer "on" after the plug
+	// was switched off, as HA London lags the switch (wake.plug).
+	plugLag int
+	// failedJobs are the job pods ("<ns>/<name>") that end in Failed.
+	failedJobs map[string]bool
+
 	// fault injection: a non-nil error from fail makes that call fail.
 	fail func(call string) error
+
+	// quiet is what the quiet gate answers (start.quiet-gate); nil lets
+	// start go ahead.
+	quiet error
+	// drills are the Drill records in secret/maintenance-drills.
+	drills map[string]mtDrillRecord
+	// protected are the plan's Protected hosts (drill.pass).
+	protected []string
+	// cutArmed is when the fake Precision armed the outage cut's apply
+	// timer; the cut holds from cutArmed+mtCutDelay for mtCutTTL.
+	cutArmed *time.Time
+}
+
+// cutHolds says the outage cut drops the Precision's traffic to Sofia now.
+func (w *wfWorld) cutHolds() bool {
+	if w.cutArmed == nil {
+		return false
+	}
+	from := w.cutArmed.Add(mtCutDelay)
+	return !w.now.Before(from) && w.now.Before(from.Add(mtCutTTL))
+}
+
+// cutTable says the island-cut table exists on the Precision.
+func (w *wfWorld) cutTable() bool {
+	return w.cutArmed != nil && !w.now.Before(w.cutArmed.Add(mtCutDelay)) && w.now.Before(w.cutArmed.Add(mtCutDelay+mtCutTTL))
+}
+
+// putNS adds a namespace with its restart group label.
+func (w *wfWorld) putNS(ns, group string) {
+	w.put("", "namespaces", ns, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{rsGroupLabel: group}}})
+}
+
+// wfDrills is the fake secret/maintenance-drills.
+type wfDrills struct{ w *wfWorld }
+
+func (d wfDrills) Read(context.Context) (map[string]mtDrillRecord, error) {
+	if err := d.w.note("drills read", false); err != nil {
+		return nil, err
+	}
+	out := map[string]mtDrillRecord{}
+	for k, v := range d.w.drills {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (d wfDrills) Write(_ context.Context, batch string, r mtDrillRecord) error {
+	if err := d.w.note("drills write "+batch+" "+r.Result, true); err != nil {
+		return err
+	}
+	d.w.drills[batch] = r
+	return nil
 }
 
 type wfApplied struct{ name, yaml string }
@@ -135,8 +197,14 @@ func newWfWorld(t *testing.T) *wfWorld {
 		counts: map[string]string{}, keys: map[string]bool{}, buckets: map[string]bool{}, metrics: map[string]float64{}, codes: map[string]int{},
 		redirects: map[string]string{}, forged: map[string]int{}, pending: map[string]bool{}, quota: map[string]string{},
 		tetherOn: true, nodeWakes: true, plug: "off",
-		now: time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC),
+		now:   time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC),
+		moved: wfMoved(), twins: wfTwins(), failedJobs: map[string]bool{},
+		drills: map[string]mtDrillRecord{},
 	}
+	w.putNS("authentik", "1-critical")
+	w.putNS("tatkovagradina", "2-user-facing")
+	w.putNS("vaultwarden", "2-user-facing")
+	w.putNS("learn", "3-nice-to-have")
 	w.databases["sofia/tatkovagradina"] = true
 	w.databases["sofia/authentik"] = true
 	// learn signs in through Authentik forward auth: "/" sends a visitor to
@@ -154,6 +222,15 @@ func newWfWorld(t *testing.T) *wfWorld {
 	w.put("redis", "services", "redis-master", &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "redis-master", Namespace: "redis"},
 		Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "redis-v2"}}})
 	w.putDeploy("vaultwarden", "vaultwarden", one, "vaultwarden", "vaultwarden/server:1.38.0")
+	// vaultwarden's volume attaches to one node, where its running pod
+	// mounts it: a trial pins the sender there.
+	w.put("vaultwarden", "persistentvolumeclaims", "vaultwarden-data-encrypted", &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "vaultwarden-data-encrypted", Namespace: "vaultwarden"},
+		Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}})
+	w.put("vaultwarden", "pods", "vaultwarden-abc", &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "vaultwarden-abc", Namespace: "vaultwarden"},
+		Spec: corev1.PodSpec{NodeName: "k8s-node2", Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "vaultwarden-data-encrypted"}}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning}})
 	w.putDeploy("tatkovagradina", "tatkovagradina", two, "tatkovagradina", "ghcr.io/viktorbarzin/tatkovagradina:1")
 	w.putDeploy("cloudflared", "cloudflared", three, "cloudflared", "cloudflare/cloudflared:2026.12.0")
 	w.putDeploy("tatkovagradina", "cloudflared", two, "cloudflared", "cloudflare/cloudflared:2026.12.0")
@@ -260,7 +337,7 @@ func (w *wfWorld) nodeJSON() ([]byte, error) {
 		return nil, fmt.Errorf("node dell-worker: %w", errMtNotFound)
 	}
 	ready := corev1.ConditionFalse
-	if w.nodeUp && w.plug == "on" {
+	if w.nodeUp && w.plug == "on" && !w.cutHolds() {
 		ready = corev1.ConditionTrue
 	}
 	n := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "dell-worker"}, Status: corev1.NodeStatus{
@@ -301,6 +378,22 @@ func (k wfKube) List(_ context.Context, ns, resource, selector string) ([]byte, 
 			}
 		}
 		return json.Marshal(mtObjList[corev1.Pod]{Items: items})
+	case resource == "pods" && selector == "":
+		// The stored pods of the namespace.
+		var items []corev1.Pod
+		for _, key := range sortedKeys(k.w.objects) {
+			if !strings.HasPrefix(key, k.w.key(ns, "pods", "")) {
+				continue
+			}
+			var p corev1.Pod
+			if err := json.Unmarshal(k.w.objects[key], &p); err != nil {
+				return nil, err
+			}
+			items = append(items, p)
+		}
+		return json.Marshal(mtObjList[corev1.Pod]{Items: items})
+	case resource == "blockaffinities.crd.projectcalico.org":
+		return []byte(`{"items":[{"spec":{"cidr":"10.10.5.0/26","node":"dell-worker","state":"confirmed","deleted":"false"}},{"spec":{"cidr":"10.10.7.0/26","node":"k8s-node1","state":"confirmed"}}]}`), nil
 	case resource == "ippools.crd.projectcalico.org":
 		return []byte(`{"items":[{"spec":{"cidr":"10.10.0.0/16","allowedUses":["Workload","Tunnel"]}},{"spec":{"cidr":"fd62::/56"}}]}`), nil
 	}
@@ -475,9 +568,12 @@ func (k wfKube) Apply(_ context.Context, manifest []byte) error {
 		if err := sigsyaml.Unmarshal(manifest, &p); err != nil {
 			return err
 		}
-		if p.Spec.RestartPolicy == corev1.RestartPolicyNever && strings.HasPrefix(p.Name, "mt-job-") {
+		switch {
+		case p.Spec.RestartPolicy == corev1.RestartPolicyNever && k.w.failedJobs[p.Namespace+"/"+p.Name]:
+			p.Status.Phase = corev1.PodFailed
+		case p.Spec.RestartPolicy == corev1.RestartPolicyNever && strings.HasPrefix(p.Name, "mt-job-"):
 			p.Status.Phase = corev1.PodSucceeded
-		} else {
+		default:
 			p.Status.Phase = corev1.PodRunning
 			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 		}
@@ -639,10 +735,20 @@ func (n wfNode) Run(_ context.Context, argv ...string) (string, error) {
 	if err := w.note("node "+joined, write); err != nil {
 		return "", err
 	}
-	if !w.nodeUp || w.plug != "on" {
+	if !w.nodeUp || w.plug != "on" || w.cutHolds() {
 		return "", &mtNodeUnreachable{errors.New("ssh: connect to host 192.168.8.20 port 22: No route to host")}
 	}
 	switch {
+	case argv[0] == "nft" && argv[1] == "-c":
+	case argv[0] == "systemd-run" && argv[1] == "--unit="+mtCutApplyUnit:
+		at := w.now
+		w.cutArmed = &at
+	case argv[0] == "systemd-run":
+	case joined == strings.Join(mtCutPresentArgv(), " "):
+		if w.cutTable() {
+			return "table inet island-cut {}", nil
+		}
+		return "", errors.New("Error: No such file or directory; did you mean table 'filter' in family ip?")
 	case strings.Contains(joined, "is-active"):
 		if w.tetherOn {
 			return "active\n", nil
@@ -694,6 +800,10 @@ type wfHA struct{ w *wfWorld }
 func (h wfHA) State(_ context.Context, entity string) (string, error) {
 	if err := h.w.note("ha state "+entity, false); err != nil {
 		return "", err
+	}
+	if h.w.plug == "off" && h.w.plugLag > 0 {
+		h.w.plugLag--
+		return "on", nil
 	}
 	return h.w.plug, nil
 }
@@ -757,11 +867,22 @@ func (m wfMarker) Save(_ context.Context, win mtWindow) error {
 }
 
 func (m wfMarker) Clear(context.Context) error {
-	if err := m.w.note("marker clear", true); err != nil {
+	if err := m.w.note("marker clear kv", true); err != nil {
 		return err
 	}
 	m.w.markerState.VaultActive, m.w.markerState.KVActive = false, false
 	m.w.markerState.Window = nil // the real Read returns no record once active=false
+	return nil
+}
+
+// ClearVault follows the real store: it writes active=false and leaves
+// Workers KV alone.
+func (m wfMarker) ClearVault(context.Context) error {
+	if err := m.w.note("marker clear vault", true); err != nil {
+		return err
+	}
+	m.w.markerState.VaultActive = false
+	m.w.markerState.Window = nil
 	return nil
 }
 
@@ -818,6 +939,9 @@ func wfMoved() []mtApp {
 	outpost.Path = "/outpost.goauthentik.io"
 	return []mtApp{
 		{Namespace: "authentik", Deployment: "goauthentik-server",
+			// The worker stays and writes the authentik database: a Stopped
+			// writer of the server's Database group (move.stopped-writer).
+			DBOwner: "authentik/goauthentik-server", Stops: []string{"authentik/goauthentik-worker"},
 			Routes: []mtRoute{route("authentik.viktorbarzin.me", "goauthentik-server", 80, 9000, mtAuthAnonymous), outpost},
 			Ports: []mtPort{
 				{Service: "ak-outpost-authentik-embedded-outpost", Port: 9000, TargetPort: 9000, HostPort: 18100, HTTP: true},
@@ -838,26 +962,30 @@ func wfMoved() []mtApp {
 	}
 }
 
+func wfSecretCopy(a mtApp, name string, data map[string]string) corev1.Secret {
+	s := corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: name + mtTwinSuffix, Namespace: a.Namespace, Labels: mtCopyLabels(a)}, Data: map[string][]byte{}}
+	for k, v := range data {
+		s.Data[k] = []byte(v)
+	}
+	return s
+}
+
+func wfTwinDeploy(a mtApp) appsv1.Deployment {
+	one := int32(1)
+	return appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+		ObjectMeta: metav1.ObjectMeta{Name: a.Deployment + mtTwinSuffix, Namespace: a.Namespace}, Spec: appsv1.DeploymentSpec{Replicas: &one}}
+}
+
+func wfNetpol(a mtApp) networkingv1.NetworkPolicy {
+	return networkingv1.NetworkPolicy{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+		ObjectMeta: metav1.ObjectMeta{Name: a.Deployment + "-island-twin", Namespace: a.Namespace}}
+}
+
 func wfTwins() map[string]mtTwin {
 	moved := wfMoved()
 	ak, shop, vw, learn := moved[0], moved[1], moved[2], moved[3]
-	secretCopy := func(a mtApp, name string, data map[string]string) corev1.Secret {
-		s := corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-			ObjectMeta: metav1.ObjectMeta{Name: name + mtTwinSuffix, Namespace: a.Namespace, Labels: mtCopyLabels(a)}, Data: map[string][]byte{}}
-		for k, v := range data {
-			s.Data[k] = []byte(v)
-		}
-		return s
-	}
-	twinDeploy := func(a mtApp) appsv1.Deployment {
-		one := int32(1)
-		return appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
-			ObjectMeta: metav1.ObjectMeta{Name: a.Deployment + mtTwinSuffix, Namespace: a.Namespace}, Spec: appsv1.DeploymentSpec{Replicas: &one}}
-	}
-	netpol := func(a mtApp) networkingv1.NetworkPolicy {
-		return networkingv1.NetworkPolicy{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
-			ObjectMeta: metav1.ObjectMeta{Name: a.Deployment + "-island-twin", Namespace: a.Namespace}}
-	}
+	secretCopy, twinDeploy, netpol := wfSecretCopy, wfTwinDeploy, wfNetpol
 	return map[string]mtTwin{
 		ak.key(): {
 			App: ak, Deployment: twinDeploy(ak), NetworkPolicy: netpol(ak),
@@ -887,13 +1015,13 @@ func wfTwins() map[string]mtTwin {
 // wfPlan is check's report on the fake world: the moved set, its Twins,
 // the island-proxy blockers from the real check and planBlockers.
 func (w *wfWorld) wfPlan(list mtList) mtCheckReport {
-	moved := wfMoved()
-	twins := wfTwins()
+	moved, twins := w.moved, w.twins
 	rep := mtCheckReport{Set: mtMovedSet{Moved: moved}}
 	for _, a := range moved {
 		rep.Apps = append(rep.Apps, mtCheckApp{Twin: twins[a.key()]})
 	}
 	rep.Blockers = append(mtIslandBlockers(list.Precision, moved), w.planBlockers...)
+	rep.ProtectedHosts = w.protected
 	return rep
 }
 
@@ -919,7 +1047,7 @@ func (w *wfWorld) env(out *bytes.Buffer) mtWindowEnv {
 			return w.wfPlan(list), w.note("preflight", false)
 		},
 		Twins: func(_ context.Context, _ mtList, apps []mtApp) (map[string]mtTwin, []mtBlocker, error) {
-			all := wfTwins()
+			all := w.twins
 			out := map[string]mtTwin{}
 			for _, a := range apps {
 				out[a.key()] = all[a.key()]
@@ -927,6 +1055,13 @@ func (w *wfWorld) env(out *bytes.Buffer) mtWindowEnv {
 			return out, nil, w.note("twins", false)
 		},
 		Buckets: func(context.Context, string) ([]string, error) { return []string{"tatkovagradina"}, nil },
+		Quiet: func(context.Context) error {
+			if err := w.note("quiet gate", false); err != nil {
+				return err
+			}
+			return w.quiet
+		},
+		Drills: wfDrills{w},
 	}
 }
 
@@ -989,7 +1124,16 @@ func wfSortedKeys(m map[string]bool) []string {
 // wfStarted runs start to the end on a fresh world and resets the log.
 func wfStarted(t *testing.T) (*wfWorld, mtWindowEnv, *bytes.Buffer) {
 	t.Helper()
+	return wfStartedWith(t, nil)
+}
+
+// wfStartedWith is wfStarted on a world edit changed first.
+func wfStartedWith(t *testing.T, edit func(*wfWorld)) (*wfWorld, mtWindowEnv, *bytes.Buffer) {
+	t.Helper()
 	w := newWfWorld(t)
+	if edit != nil {
+		edit(w)
+	}
 	var out bytes.Buffer
 	env := w.env(&out)
 	if err := mtStart(context.Background(), env); err != nil {

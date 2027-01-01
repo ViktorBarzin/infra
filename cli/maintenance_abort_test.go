@@ -135,7 +135,7 @@ func TestMaintenanceAbort_AbortUndo_MarkerWithoutRecord(t *testing.T) {
 	if err := mtAbort(context.Background(), env); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(w.log, ",") != "marker clear" {
+	if strings.Join(w.log, ",") != "marker clear kv" {
 		t.Fatalf("log %v", w.log)
 	}
 }

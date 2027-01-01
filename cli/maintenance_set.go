@@ -37,11 +37,13 @@ type mtSetEnv struct {
 	resolve mtResolver
 }
 
-// mtWalkResult is the set plus what check prints beside it.
+// mtWalkResult is the set plus what check prints beside it. Blockers are
+// what the walk found that must stop a window (move.stopped-writer).
 type mtWalkResult struct {
-	Set     mtMovedSet
-	Buckets map[string][]mtCheckBucket // by app key
-	Notes   []string
+	Set      mtMovedSet
+	Buckets  map[string][]mtCheckBucket // by app key
+	Notes    []string
+	Blockers []mtBlocker
 }
 
 // mtCand is one Deployment during the walk. stay is "" while it moves.
@@ -231,6 +233,7 @@ func mtWalkSet(ctx context.Context, env mtSetEnv) (mtWalkResult, error) {
 		}
 		return a.key() < b.key()
 	})
+	res.Set.Groups, res.Set.Suspended, res.Blockers = mtDBGroups(snap, list, cands, moved)
 	res.Set.Moved = moved
 
 	nsDone := map[string]bool{}
@@ -254,6 +257,171 @@ func mtWalkSet(ctx context.Context, env mtSetEnv) (mtWalkResult, error) {
 	res.Set.Stays = append(nsStays, depStays...)
 	sort.Strings(res.Notes)
 	return res, nil
+}
+
+// mtDBGroups finds the Database groups once the walk has settled
+// (db.group, move.stopped-writer). Every Deployment that uses a database a
+// moved one uses, moved or staying, joins that database's group; groups
+// that share a Deployment merge. The owner is the group's first Moved app
+// in start order. It sets DBOwner and Stops on moved, which is in start
+// order. A staying Deployment whose databases the finder cannot read, in a
+// namespace where a moved Deployment uses a database, is a blocker: it may
+// write that database from Sofia during the window. An unsuspended CronJob
+// that writes a moved database is a blocker too, unless a moving Twin
+// suspends it; then it is a Suspended writer, with the Moved apps that
+// suspend it, so a Drill batch without them can block on it.
+func mtDBGroups(snap mtSnapshot, list mtList, cands []*mtCand, moved []mtApp) ([]mtDBGroup, []mtSuspendedWriter, []mtBlocker) {
+	names := make([][]string, len(cands))
+	unreadable := make([][]string, len(cands))
+	movedDB := map[string]bool{}
+	movedNS := map[string]bool{}
+	suspended := map[string][]string{} // CronJobs a moving Twin suspends, as namespace/name, to the Twins' apps
+	for i, c := range cands {
+		src := c.src
+		if src.Deployment.Name == "" {
+			src = mtSourceFor(snap, list, mtMovedSet{}, mtApp{Namespace: c.dep.Namespace, Deployment: c.dep.Name})
+		}
+		names[i], unreadable[i] = mtDatabaseNames(src)
+		if c.moving() {
+			for _, cj := range src.CronJobs {
+				suspended[c.dep.Namespace+"/"+cj] = append(suspended[c.dep.Namespace+"/"+cj], c.key)
+			}
+		}
+		if c.moving() && len(names[i]) > 0 {
+			movedNS[c.dep.Namespace] = true
+			for _, n := range names[i] {
+				movedDB[n] = true
+			}
+		}
+	}
+
+	// Union the Deployments of each moved database.
+	parent := make([]int, len(cands))
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(i int) int {
+		if parent[i] != i {
+			parent[i] = find(parent[i])
+		}
+		return parent[i]
+	}
+	first := map[string]int{}
+	for i := range cands {
+		for _, n := range names[i] {
+			if !movedDB[n] {
+				continue
+			}
+			if j, ok := first[n]; ok {
+				parent[find(i)] = find(j)
+			} else {
+				first[n] = i
+			}
+		}
+	}
+	byKey := map[string]int{}
+	for i, c := range cands {
+		byKey[c.key] = i
+	}
+
+	var groups []mtDBGroup
+	done := map[int]bool{}
+	for _, a := range moved { // start order: the first member met owns the group
+		root := find(byKey[a.key()])
+		if done[root] {
+			continue
+		}
+		done[root] = true
+		g := mtDBGroup{Owner: a.key()}
+		dbs := map[string]bool{}
+		var stops []string
+		for i, c := range cands {
+			if find(i) != root {
+				continue
+			}
+			var used []string
+			for _, n := range names[i] {
+				if movedDB[n] {
+					used = append(used, n)
+					dbs[n] = true
+				}
+			}
+			if c.key != g.Owner {
+				stops = append(stops, c.key)
+			}
+			if !c.moving() {
+				g.Writers = append(g.Writers, mtStoppedWriter{Deployment: c.key, Databases: used})
+			}
+		}
+		if len(stops) == 0 {
+			continue // the app shares no database
+		}
+		for _, m := range moved {
+			if find(byKey[m.key()]) == root {
+				g.Members = append(g.Members, m.key())
+			}
+		}
+		g.Databases = sortedKeys(dbs)
+		sort.Slice(g.Writers, func(i, j int) bool { return g.Writers[i].Deployment < g.Writers[j].Deployment })
+		sort.Strings(stops)
+		for i := range moved {
+			if slices.Contains(g.Members, moved[i].key()) {
+				moved[i].DBOwner = g.Owner
+			}
+			if moved[i].key() == g.Owner {
+				moved[i].Stops = stops
+			}
+		}
+		groups = append(groups, g)
+	}
+
+	var blockers []mtBlocker
+	var writers []mtSuspendedWriter
+	// A CronJob's pods are not stopped with a group: one that writes a
+	// moved database would change it after the copy. The CronJobs of a
+	// moving Twin are suspended by start before the copy.
+	for _, cj := range snap.CronJobs {
+		if cj.Spec.Suspend != nil && *cj.Spec.Suspend {
+			continue
+		}
+		stand := appsv1.Deployment{ObjectMeta: cj.ObjectMeta}
+		stand.Spec.Template = cj.Spec.JobTemplate.Spec.Template
+		cjNames, _ := mtDatabaseNames(mtSourceOf(snap, list, mtMovedSet{}, mtApp{Namespace: cj.Namespace, Deployment: cj.Name}, stand))
+		var used []string
+		for _, n := range cjNames {
+			if movedDB[n] {
+				used = append(used, n)
+			}
+		}
+		if len(used) == 0 {
+			continue
+		}
+		if owners := suspended[cj.Namespace+"/"+cj.Name]; len(owners) > 0 {
+			sort.Strings(owners)
+			writers = append(writers, mtSuspendedWriter{CronJob: cj.Namespace + "/" + cj.Name, Owners: owners, Databases: used})
+			continue
+		}
+		blockers = append(blockers, mtCronJobWriterBlocker(cj.Namespace+"/"+cj.Name, used))
+	}
+	for i, c := range cands {
+		if c.moving() || len(unreadable[i]) == 0 || !movedNS[c.dep.Namespace] {
+			continue
+		}
+		blockers = append(blockers, mtBlocker{App: mtWindowScope, Reason: fmt.Sprintf(
+			"%s stays, and the database finder cannot read what it uses (%s), so it may write a database a Moved app of namespace %s takes to the Island; fix it or exclude the namespace in %s",
+			c.key, strings.Join(unreadable[i], "; "), c.dep.Namespace, mtListFile)})
+	}
+	return groups, writers, blockers
+}
+
+// mtCronJobWriterBlocker is the move.stopped-writer blocker of a CronJob
+// "<ns>/<name>" that writes the moved databases dbs and that nothing
+// suspends (mtCronJobBlockerDBs reads it back).
+func mtCronJobWriterBlocker(cj string, dbs []string) mtBlocker {
+	return mtBlocker{App: mtWindowScope, Reason: fmt.Sprintf(
+		"CronJob %s writes %s, which a Moved app takes to the Island, and the window does not suspend it; suspend it in its stack or exclude the namespace in %s",
+		cj, strings.Join(dbs, ", "), mtListFile)}
 }
 
 // mtClosedRoutes are the routes of staying Deployments on the hosts c

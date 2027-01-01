@@ -98,9 +98,10 @@ func TestMaintenanceEnd_EndOrder_ReverseTier_ProxyAndRedisInIslandDown(t *testin
 	}
 }
 
-// end.restore-checked: one transaction for the restore, counts compared
-// before the swap, connections blocked before the renames.
-func TestMaintenanceEnd_EndRestoreChecked(t *testing.T) {
+// end.restore-parallel: the restore runs pg_restore with 4 jobs from the
+// -Fc file, not in one transaction; counts compared before the swap,
+// connections blocked before the renames.
+func TestMaintenanceEnd_EndRestoreParallel(t *testing.T) {
 	w, env, _ := wfStarted(t)
 	if err := mtEnd(context.Background(), env); err != nil {
 		t.Fatal(err)
@@ -109,10 +110,13 @@ func TestMaintenanceEnd_EndRestoreChecked(t *testing.T) {
 	if !ok {
 		t.Fatal("no restore job")
 	}
-	for _, want := range []string{"pg_restore --single-transaction --exit-on-error", "-d 'tatkovagradina_restore'", "pg_dump -Fc -h 192.168.8.20", "set -eo pipefail"} {
+	for _, want := range []string{"pg_restore -j 4 --exit-on-error -L /work/db.list", "-d 'tatkovagradina_restore' /work/db.dump", "pg_dump -Fc -h 192.168.8.20", "-f /work/db.dump", "set -eo pipefail"} {
 		if !strings.Contains(job, want) {
 			t.Errorf("restore script lacks %q:\n%s", want, job)
 		}
+	}
+	if strings.Contains(job, "--single-transaction") {
+		t.Errorf("end.restore-parallel: the restore still runs in one transaction:\n%s", job)
 	}
 	wfAssertOrder(t, w.all,
 		"apply Pod tatkovagradina/mt-job-restore-db-tatkovagradina",
@@ -292,9 +296,9 @@ func TestMaintenanceEnd_EndFailureKeepsTwin_AfterSwapRestoresAgain(t *testing.T)
 	}
 }
 
-// end.restore-checked: a prewindow copy left by an earlier window on the
+// end.restore-parallel: a prewindow copy left by an earlier window on the
 // same day does not block the swap.
-func TestMaintenanceEnd_EndRestoreChecked_PrewindowNameTaken(t *testing.T) {
+func TestMaintenanceEnd_EndRestoreParallel_PrewindowNameTaken(t *testing.T) {
 	w, env, _ := wfStarted(t)
 	w.databases["sofia/tatkovagradina_prewindow_20261221t093000"] = true
 	if err := mtEnd(context.Background(), env); err != nil {
@@ -303,9 +307,9 @@ func TestMaintenanceEnd_EndRestoreChecked_PrewindowNameTaken(t *testing.T) {
 	wfAssertOrder(t, w.log, `RENAME TO "tatkovagradina_prewindow_20261221t093000_2"`, "marker clear")
 }
 
-// end.restore-checked: a database name with no room for its copies is
+// end.restore-parallel: a database name with no room for its copies is
 // refused before Sofia changes.
-func TestMaintenanceEnd_EndRestoreChecked_NameTooLong(t *testing.T) {
+func TestMaintenanceEnd_EndRestoreParallel_NameTooLong(t *testing.T) {
 	w, env, _ := wfStarted(t)
 	s := &mtSession{env: env, list: env.List, win: &mtWindow{Apps: map[string]mtAppState{}}}
 	if _, err := s.prewindowName(context.Background(), strings.Repeat("d", 40)); err == nil || !strings.Contains(err.Error(), "too long") {
@@ -341,6 +345,53 @@ func TestMaintenanceEnd_WakePlug_TurnOffAfterPoweroff(t *testing.T) {
 	wfAssertOrder(t, w.all, "node systemctl poweroff", "node true", "ha switch.turn_off switch.precision")
 	if w.plug != "off" {
 		t.Fatalf("plug %s", w.plug)
+	}
+}
+
+// end.restore-parallel: a failed restore job drops <db>_restore, and the
+// Twin serves again (end.failure-keeps-twin).
+func TestMaintenanceEnd_EndRestoreParallel_FailedRestoreDropsRestoreDB(t *testing.T) {
+	w, env, _ := wfStarted(t)
+	w.failedJobs["tatkovagradina/mt-job-restore-db-tatkovagradina"] = true
+	err := mtEnd(context.Background(), env)
+	if err == nil || !strings.Contains(err.Error(), "mt-job-restore-db-tatkovagradina failed") {
+		t.Fatalf("err = %v", err)
+	}
+	wfAssertOrder(t, w.log,
+		"apply Pod tatkovagradina/mt-job-restore-db-tatkovagradina",
+		`DROP DATABASE IF EXISTS "tatkovagradina_restore"`,
+		"scale tatkovagradina/tatkovagradina-twin 1",
+	)
+	if w.databases["sofia/tatkovagradina_restore"] {
+		t.Fatal("end.restore-parallel: tatkovagradina_restore is still there")
+	}
+	wfNone(t, w.log, `RENAME TO "tatkovagradina_prewindow_`)
+}
+
+// wake.plug: HA London reports the plug's new state a few seconds after
+// the switch, so precision-off polls the state instead of reading it once.
+// The first drill's abort failed on that one read.
+func TestMaintenanceEnd_WakePlug_PrecisionOffPollsThePlug(t *testing.T) {
+	w, env, _ := wfStarted(t)
+	w.plugLag = 3
+	if err := mtEnd(context.Background(), env); err != nil {
+		t.Fatalf("end: %v\n%s", err, wfDump(w.all))
+	}
+	if w.plugLag != 0 {
+		t.Fatalf("wake.plug: %d lagging reads left", w.plugLag)
+	}
+}
+
+// wake.plug: a plug that is still on after 60 s fails precision-off.
+func TestMaintenanceEnd_WakePlug_PrecisionOffGivesUpAfter60s(t *testing.T) {
+	w, env, _ := wfStarted(t)
+	w.plugLag = 1 << 20
+	err := mtEnd(context.Background(), env)
+	if err == nil || !strings.Contains(err.Error(), "precision-off") || !strings.Contains(err.Error(), "1m0s") {
+		t.Fatalf("err = %v", err)
+	}
+	if reads := wfCount(w.all[wfIndex(w.all, 0, "ha switch.turn_off"):], "ha state"); reads < 12 || reads > 14 {
+		t.Fatalf("wake.plug: %d state reads after the switch, want about 13 (every 5 s for 60 s)", reads)
 	}
 }
 
@@ -531,9 +582,9 @@ func TestMaintenanceEnd_StartResumable_VaultClosingNote(t *testing.T) {
 	}
 }
 
-// end.restore-checked: end reads the frame from the Island database and
+// db.round-trip: end reads the frame from the Island database and
 // applies it to <db>_restore on Sofia before the restore job.
-func TestMaintenanceEnd_EndRestoreChecked_FrameBeforeRestore(t *testing.T) {
+func TestMaintenanceEnd_DBRoundTrip_FrameBeforeRestore(t *testing.T) {
 	w, env, _ := wfStarted(t)
 	w.dbFrame = map[string]string{"island/tatkovagradina": `["role", "authentik"]
 ["extension", "pg_trgm", "public", "1.6"]

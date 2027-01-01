@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -226,5 +227,64 @@ func mtWriteFile(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// drill.outage: precision.sofia_networks takes networks in CIDR form only;
+// a host address or a word would cut the wrong range or none.
+func TestDrillOutage_SofiaNetworksAreCIDRs(t *testing.T) {
+	good := strings.Replace(mtGoodList, "  resolvers: [1.1.1.1]\n", "  resolvers: [1.1.1.1]\n  sofia_networks: [10.0.0.0/8, \"2001:470:5a7f::/48\"]\n", 1)
+	l, err := parseMtList([]byte(good))
+	if err != nil {
+		t.Fatalf("drill.outage: %v", err)
+	}
+	if strings.Join(l.Precision.SofiaNetworks, ",") != "10.0.0.0/8,2001:470:5a7f::/48" {
+		t.Fatalf("drill.outage: sofia_networks = %v", l.Precision.SofiaNetworks)
+	}
+	for _, bad := range []string{"10.0.20.5/8", "sofia", "10.0.0.0"} {
+		raw := strings.Replace(mtGoodList, "  resolvers: [1.1.1.1]\n", "  resolvers: [1.1.1.1]\n  sofia_networks: [\""+bad+"\"]\n", 1)
+		if _, err := parseMtList([]byte(raw)); err == nil || !strings.Contains(err.Error(), "sofia_networks") {
+			t.Errorf("drill.outage: %q parsed (err %v), want a sofia_networks error", bad, err)
+		}
+	}
+}
+
+// drill.outage: the real list's sofia_networks cover every Sofia range the
+// scan knows (mtSofiaNets), so the two lists cannot drift apart, and keep
+// London, the public resolvers and Cloudflare out of the cut.
+func TestDrillOutage_RealListCoversSofiaNets(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", mtListFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := parseMtList(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cut []*net.IPNet
+	for _, c := range l.Precision.SofiaNetworks {
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cut = append(cut, n)
+	}
+	inCut := func(ip net.IP) bool {
+		for _, n := range cut {
+			if n.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, n := range mtSofiaNets {
+		if !inCut(n.IP) {
+			t.Errorf("drill.outage: Sofia range %s is not in precision.sofia_networks", n)
+		}
+	}
+	for _, keep := range append([]string{"192.168.8.20", "192.168.8.1", "104.16.0.1", l.Precision.NodeIP}, l.Precision.Resolvers...) {
+		if inCut(net.ParseIP(keep)) {
+			t.Errorf("drill.outage: %s is in precision.sofia_networks, but the Precision must keep reaching it", keep)
+		}
 	}
 }

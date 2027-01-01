@@ -16,7 +16,7 @@ import (
 // non-superuser, so it cannot create an extension or grant to a role the
 // target does not have. The **frame** is those parts. The CLI reads it from
 // the source as postgres and applies it to the target as postgres before
-// pg_restore, which then skips the extension entries (end.restore-checked).
+// pg_restore, which then skips the extension entries (db.round-trip).
 //
 // The preflight lists what the frame does not carry: objects and grants of
 // another role, a database comment, and an extension outside schema public.

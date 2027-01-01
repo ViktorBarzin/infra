@@ -27,9 +27,20 @@ func mtAbort(ctx context.Context, env mtWindowEnv) error {
 	if s == nil {
 		return mtFinishTail(ctx, env)
 	}
-	fmt.Fprintf(env.Out, "Aborting the maintenance window opened at %s.\n", s.windowID())
 	if err := s.loadTwins(ctx); err != nil {
 		return err
+	}
+	if d := s.win.Drill; d != nil {
+		s.armDrill(ctx)
+		// Noted first, so the closing note carries it to a rerun.
+		s.drillFail(mtDrillAborted)
+		if d.Batch == mtDrillTrial {
+			fmt.Fprintf(env.Out, "Aborting the Twin trial opened at %s.\n", s.windowID())
+			return s.closeTrial(ctx)
+		}
+		fmt.Fprintf(env.Out, "Aborting Drill batch %s opened at %s.\n", d.Batch, s.windowID())
+	} else {
+		fmt.Fprintf(env.Out, "Aborting the maintenance window opened at %s.\n", s.windowID())
 	}
 	steps := []mtStep{s.connectorsBackStep()}
 	for i := len(s.moved) - 1; i >= 0; i-- {
@@ -48,53 +59,37 @@ func mtAbort(ctx context.Context, env mtWindowEnv) error {
 		return err
 	}
 	fmt.Fprintln(env.Out, "Maintenance window aborted. The Precision is off.")
+	if s.win.Drill != nil {
+		return s.drillVerdict()
+	}
 	return nil
 }
 
 // undoAppStep reverses the steps before copy-db: Secret copies, the
 // suspended CronJobs, Sablier and the scale-down. Sofia still holds the
-// app's data.
+// app's data. A group member records no Sofia state, so it leaves its
+// Deployment at 0 and its shared Secret copies in place; its owner, which
+// comes after it, brings the whole group back (db.group).
 func (s *mtSession) undoAppStep(app mtApp) mtStep {
-	tw := s.twins[app.key()]
-	ns := app.Namespace
-	jobPods := func() []string {
-		var names []string
-		for _, db := range tw.Databases {
-			names = append(names, mtPodName("mt-job-copy-db", db.Name))
-		}
-		return names
-	}
+	pods, jobSecrets := s.jobObjects(app, "mt-job-copy-db")
+	secrets := append(jobSecrets, s.secretCopiesOf(app)...)
 	return mtStep{
 		Name: "undo-app", App: app.key(),
 		Done: func(ctx context.Context) (bool, error) {
-			for _, c := range tw.SecretCopies {
-				if gone, err := s.absent(ctx, ns, "secrets", c.Name); err != nil || !gone {
-					return false, err
-				}
+			if ok, err := s.allAbsent(ctx, "pods", pods); err != nil || !ok {
+				return false, err
 			}
-			for _, p := range jobPods() {
-				if gone, err := s.absent(ctx, ns, "pods", p); err != nil || !gone {
-					return false, err
-				}
-			}
-			for _, n := range mtDBSecretNames(tw) {
-				if gone, err := s.absent(ctx, ns, "secrets", n); err != nil || !gone {
-					return false, err
-				}
+			if ok, err := s.allAbsent(ctx, "secrets", secrets); err != nil || !ok {
+				return false, err
 			}
 			return s.sofiaBack(ctx, app)
 		},
 		Run: func(ctx context.Context) error {
-			if err := s.deleteAll(ctx, ns, "pods", jobPods()...); err != nil {
+			if err := s.deleteNamed(ctx, "pods", pods); err != nil {
 				return err
 			}
-			if err := s.deleteAll(ctx, ns, "secrets", mtDBSecretNames(tw)...); err != nil {
+			if err := s.deleteNamed(ctx, "secrets", secrets); err != nil {
 				return err
-			}
-			for _, c := range tw.SecretCopies {
-				if err := s.deleteAll(ctx, ns, "secrets", c.Name); err != nil {
-					return err
-				}
 			}
 			return s.bringSofiaBack(ctx, app)
 		},

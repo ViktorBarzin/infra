@@ -35,6 +35,16 @@ func mtStart(ctx context.Context, env mtWindowEnv) error {
 	}
 	s := &mtSession{env: env, marker: st}
 	resume := (st.VaultActive || st.KVActive) && st.Window != nil
+	if resume && st.Window.Drill != nil {
+		return fmt.Errorf("a Drill batch (%s) is open, not a maintenance window: %s", st.Window.Drill.Batch, mtDrillCloseHint(st.Window.Drill.Batch))
+	}
+	if !resume {
+		// Before any change, and only for a new window: users already
+		// live with an open one (start.quiet-gate).
+		if err := s.quietGate(ctx); err != nil {
+			return err
+		}
+	}
 	if resume {
 		w := *st.Window
 		list, err := parseMtList([]byte(w.ListYAML))
@@ -158,9 +168,23 @@ func (s *mtSession) startWindowSteps() []mtStep {
 	return []mtStep{
 		{
 			// The marker comes first, before any other write (marker.set).
+			// A Drill batch other than outage sets Vault alone: the outage
+			// Worker reads Workers KV, and Sofia still serves (drill.no-edge).
 			Name: "marker",
-			Done: func(context.Context) (bool, error) { return s.marker.VaultActive && s.marker.KVActive, nil },
+			Done: func(context.Context) (bool, error) {
+				if s.vaultOnlyMarker() {
+					return s.marker.VaultActive, nil
+				}
+				return s.marker.VaultActive && s.marker.KVActive, nil
+			},
 			Run: func(ctx context.Context) error {
+				if s.vaultOnlyMarker() {
+					if err := s.env.Marker.Save(ctx, *s.win); err != nil {
+						return err
+					}
+					s.marker.VaultActive = true
+					return nil
+				}
 				if err := s.env.Marker.Set(ctx, *s.win); err != nil {
 					return err
 				}
@@ -223,6 +247,14 @@ func (s *mtSession) startWindowSteps() []mtStep {
 			},
 		},
 	}
+}
+
+// vaultOnlyMarker says the window is a Drill batch other than outage: its
+// marker is Vault alone, so the gate scopes it to the batch's namespaces
+// and the outage Worker, which reads Workers KV, does not serve Sofia's
+// hosts (drill.no-edge, gate.drill-scoped).
+func (s *mtSession) vaultOnlyMarker() bool {
+	return s.win.Drill != nil && s.win.Drill.Batch != mtDrillOutage
 }
 
 // podCIDRs are the Calico IPv4 pod pools: the addresses the Twins call
@@ -414,7 +446,9 @@ func (s *mtSession) startAppSteps(app mtApp) []mtStep {
 	tw := s.twins[app.key()]
 	key := app.key()
 	ns := app.Namespace
-	return []mtStep{
+	dbs := s.groupDatabases(app)
+	cronJobs := s.groupCronJobs(app)
+	steps := []mtStep{
 		{
 			Name: "secret-copies", App: key,
 			Done: func(ctx context.Context) (bool, error) {
@@ -441,106 +475,107 @@ func (s *mtSession) startAppSteps(app mtApp) []mtStep {
 				return nil
 			},
 		},
-		{
-			Name: "suspend-cronjobs", App: key,
-			Done: func(ctx context.Context) (bool, error) {
-				if !mtContainsAll(s.win.Apps[key].CronJobs, tw.CronJobs) {
-					return false, nil
-				}
-				return s.cronJobsSuspendedIdle(ctx, ns, tw.CronJobs)
-			},
-			Run: func(ctx context.Context) error {
-				if err := s.updateApp(ctx, key, func(a *mtAppState) { a.CronJobs = mtUnion(a.CronJobs, tw.CronJobs) }); err != nil {
-					return err
-				}
-				for _, cj := range tw.CronJobs {
-					if err := s.env.Kube.Patch(ctx, ns, "cronjobs", cj, mtSuspendPatch(true)); err != nil {
+	}
+	// A group's owner stops the whole group before it copies; its members
+	// find themselves stopped (db.group).
+	if !app.dbMember() {
+		steps = append(steps, []mtStep{
+			{
+				Name: "suspend-cronjobs", App: key,
+				Done: func(ctx context.Context) (bool, error) {
+					if !mtContainsAll(s.win.Apps[key].CronJobs, cronJobs) {
+						return false, nil
+					}
+					return s.cronJobsSuspendedIdle(ctx, ns, cronJobs)
+				},
+				Run: func(ctx context.Context) error {
+					if err := s.updateApp(ctx, key, func(a *mtAppState) { a.CronJobs = mtUnion(a.CronJobs, cronJobs) }); err != nil {
 						return err
 					}
-				}
-				return nil
+					for _, ref := range cronJobs {
+						cns, cj := mtRefIn(ns, ref)
+						if err := s.env.Kube.Patch(ctx, cns, "cronjobs", cj, mtSuspendPatch(true)); err != nil {
+							return err
+						}
+					}
+					return nil
+				},
+				Check: func(ctx context.Context) error {
+					return s.poll(ctx, mtJobTimeout, "CronJobs of "+key+" idle", func(ctx context.Context) (bool, error) {
+						return s.cronJobsSuspendedIdle(ctx, ns, cronJobs)
+					})
+				},
 			},
-			Check: func(ctx context.Context) error {
-				return s.poll(ctx, mtJobTimeout, "CronJobs of "+key+" idle", func(ctx context.Context) (bool, error) {
-					return s.cronJobsSuspendedIdle(ctx, ns, tw.CronJobs)
-				})
+			{
+				// Sofia Traefik's Sablier middleware would scale a parked app back
+				// up while its Twin holds the data, so start turns Sablier off for
+				// it, and for the rest of its group, and end turns it back on.
+				Name: "sablier-off", App: key,
+				Done: func(ctx context.Context) (bool, error) { return s.sablierOffDone(ctx, app) },
+				Run:  func(ctx context.Context) error { return s.sablierOff(ctx, app) },
 			},
-		},
-		{
-			// Sofia Traefik's Sablier middleware would scale a parked app back
-			// up while its Twin holds the data, so start turns Sablier off for
-			// it and end turns it back on.
-			Name: "sablier-off", App: key,
-			Done: func(ctx context.Context) (bool, error) {
-				d, err := s.deployment(ctx, ns, app.Deployment)
-				if err != nil {
-					return false, err
-				}
-				return d.Labels[mtSablierEnable] != "true", nil
-			},
-			Run: func(ctx context.Context) error {
-				if err := s.updateApp(ctx, key, func(a *mtAppState) { a.Sablier = true }); err != nil {
-					return err
-				}
-				return s.env.Kube.Patch(ctx, ns, "deployments", app.Deployment, mtLabelPatch(mtSablierEnable, "false"))
-			},
-		},
-		{
-			// The replicas are recorded once, 0 included: a Sablier-parked app
-			// goes back to 0 at end. Its Twin still runs at 1. The held
-			// Deployments stop first, before the copy.
-			Name: "scale-down", App: key,
-			Done: func(ctx context.Context) (bool, error) {
-				if !s.win.Apps[key].Recorded {
-					return false, nil
-				}
-				for _, name := range mtHeldWith(app) {
-					if ok, err := s.deploymentAt(ctx, ns, name, 0); err != nil || !ok {
+			{
+				// The replicas are recorded once, 0 included: a Sablier-parked app
+				// goes back to 0 at end. Its Twin still runs at 1. The rest of
+				// its group, Stopped writers included, stops first, before the
+				// copy (db.group, move.stopped-writer).
+				Name: "scale-down", App: key,
+				Done: func(ctx context.Context) (bool, error) {
+					if !s.win.Apps[key].Recorded {
+						return false, nil
+					}
+					if ok, err := s.stopsAt0(ctx, app); err != nil || !ok {
 						return false, err
 					}
-				}
-				return s.deploymentAt(ctx, ns, app.Deployment, 0)
-			},
-			Run: func(ctx context.Context) error {
-				if !s.win.Apps[key].Recorded {
-					d, err := s.deployment(ctx, ns, app.Deployment)
-					if err != nil {
-						return err
-					}
-					r := mtSpecReplicas(d)
-					held := map[string]int32{}
-					for _, name := range mtHeldWith(app) {
-						h, err := s.deployment(ctx, ns, name)
+					return s.deploymentAt(ctx, ns, app.Deployment, 0)
+				},
+				Run: func(ctx context.Context) error {
+					if !s.win.Apps[key].Recorded {
+						d, err := s.deployment(ctx, ns, app.Deployment)
 						if err != nil {
-							return fmt.Errorf("deployment %s/%s: %w", ns, name, err)
+							return err
 						}
-						held[name] = mtSpecReplicas(h)
+						r := mtSpecReplicas(d)
+						stopped, err := s.stopsRecorded(ctx, app)
+						if err != nil {
+							return err
+						}
+						if err := s.updateApp(ctx, key, func(a *mtAppState) { a.Replicas, a.Recorded, a.Stopped = r, true, stopped }); err != nil {
+							return err
+						}
 					}
-					if err := s.updateApp(ctx, key, func(a *mtAppState) { a.Replicas, a.Recorded, a.Held = r, true, held }); err != nil {
-						return err
+					for _, ref := range app.Stops {
+						sns, name := mtRefIn(ns, ref)
+						if err := s.scaleAndWait(ctx, sns, name, 0); err != nil {
+							return err
+						}
 					}
-				}
-				for _, name := range mtHeldWith(app) {
-					if err := s.scaleAndWait(ctx, ns, name, 0); err != nil {
-						return err
-					}
-				}
-				return s.scaleAndWait(ctx, ns, app.Deployment, 0)
+					return s.scaleAndWait(ctx, ns, app.Deployment, 0)
+				},
 			},
-		},
+		}...)
+	}
+	return append(steps, []mtStep{
 		{
+			// The owner copies every database of its group once; a member
+			// finds them copied.
 			Name: "copy-db", App: key,
-			Done: func(ctx context.Context) (bool, error) { return s.islandDBsCopied(ctx, tw.Databases) },
+			Done: func(ctx context.Context) (bool, error) { return s.islandDBsCopied(ctx, mtGroupDBList(dbs)) },
 			Run: func(ctx context.Context) error {
-				for _, db := range tw.Databases {
-					if err := s.copyDB(ctx, app, db); err != nil {
-						return fmt.Errorf("database %s: %w", db.Name, err)
+				for _, g := range dbs {
+					if ok, err := s.islandDBsCopied(ctx, []mtDatabase{g.DB}); err != nil {
+						return err
+					} else if ok {
+						continue
+					}
+					if err := s.copyDB(ctx, g.App, g.DB, true); err != nil {
+						return fmt.Errorf("database %s: %w", g.DB.Name, err)
 					}
 				}
 				return nil
 			},
 			Check: func(ctx context.Context) error {
-				if ok, err := s.islandDBsCopied(ctx, tw.Databases); err != nil || !ok {
+				if ok, err := s.islandDBsCopied(ctx, mtGroupDBList(dbs)); err != nil || !ok {
 					return fmt.Errorf("an island database lacks its copy comment (err %v)", err)
 				}
 				return nil
@@ -551,7 +586,7 @@ func (s *mtSession) startAppSteps(app mtApp) []mtStep {
 			Done: func(ctx context.Context) (bool, error) { return s.pvcCopiesDone(ctx, ns, tw.PVCCopies) },
 			Run: func(ctx context.Context) error {
 				for _, c := range tw.PVCCopies {
-					if err := s.copyPVCToIsland(ctx, app, c); err != nil {
+					if err := s.copyPVCToIsland(ctx, app, c, "", true); err != nil {
 						return fmt.Errorf("volume %s: %w", strings.TrimSuffix(c.Name, mtTwinSuffix), err)
 					}
 				}
@@ -563,7 +598,7 @@ func (s *mtSession) startAppSteps(app mtApp) []mtStep {
 			Done: func(ctx context.Context) (bool, error) { return s.bucketsCopied(ctx, ns, tw.BucketKeys) },
 			Run: func(ctx context.Context) error {
 				for _, k := range tw.BucketKeys {
-					if err := s.copyBucketsToIsland(ctx, app, k); err != nil {
+					if err := s.copyBucketsToIsland(ctx, app, k, true); err != nil {
 						return fmt.Errorf("key %s: %w", k.AccessKeyID, err)
 					}
 				}
@@ -598,7 +633,7 @@ func (s *mtSession) startAppSteps(app mtApp) []mtStep {
 				})
 			},
 		},
-	}
+	}...)
 }
 
 func mtContainsAll(have, want []string) bool {
@@ -620,9 +655,11 @@ func mtUnion(a, b []string) []string {
 	return out
 }
 
-func (s *mtSession) cronJobsSuspendedIdle(ctx context.Context, ns string, names []string) (bool, error) {
-	for _, n := range names {
-		cj, err := s.cronJob(ctx, ns, n)
+// cronJobsSuspendedIdle reads refs as mtRefIn does, from namespace ns.
+func (s *mtSession) cronJobsSuspendedIdle(ctx context.Context, ns string, refs []string) (bool, error) {
+	for _, ref := range refs {
+		cns, name := mtRefIn(ns, ref)
+		cj, err := s.cronJob(ctx, cns, name)
 		if err != nil {
 			return false, err
 		}
@@ -650,9 +687,11 @@ func (s *mtSession) islandDBsCopied(ctx context.Context, dbs []mtDatabase) (bool
 
 // copyDB creates the owner role and an empty database in island-postgres,
 // dumps the Sofia database into it from a pod on the Precision, compares
-// row counts and marks the copy with a comment. The island role gets the
-// password of the Twin's Secret copy.
-func (s *mtSession) copyDB(ctx context.Context, app mtApp, db mtDatabase) error {
+// row counts when compare and marks the copy with a comment. The island
+// role gets the password of the Twin's Secret copy. A Twin trial copies
+// while Sofia writes: pg_dump reads one snapshot, so the copy is
+// consistent, but its counts need not match Sofia's a moment later.
+func (s *mtSession) copyDB(ctx context.Context, app mtApp, db mtDatabase, compare bool) error {
 	src, err := s.dbPassword(ctx, app.Namespace, db, false)
 	if err != nil {
 		return err
@@ -689,16 +728,18 @@ CREATE DATABASE %s OWNER %s;
 	if err := s.runDBJob(ctx, app, db, mtPodName("mt-job-copy-db", db.Name), image, script, src, dst); err != nil {
 		return err
 	}
-	from, err := s.sofiaSQL(ctx, db.Name, mtCountsSQL)
-	if err != nil {
-		return err
-	}
-	to, err := s.islandSQL(ctx, db.Name, mtCountsSQL)
-	if err != nil {
-		return err
-	}
-	if err := mtCompareCounts(mtParseCounts(from), mtParseCounts(to)); err != nil {
-		return err
+	if compare {
+		from, err := s.sofiaSQL(ctx, db.Name, mtCountsSQL)
+		if err != nil {
+			return err
+		}
+		to, err := s.islandSQL(ctx, db.Name, mtCountsSQL)
+		if err != nil {
+			return err
+		}
+		if err := mtCompareCounts(mtParseCounts(from), mtParseCounts(to)); err != nil {
+			return err
+		}
 	}
 	_, err = s.islandSQL(ctx, "postgres", fmt.Sprintf("COMMENT ON DATABASE %s IS %s;\n", mtIdent(db.Name), mtLit(s.copyComment())))
 	return err
@@ -758,8 +799,9 @@ func (s *mtSession) pvcCopiesDone(ctx context.Context, ns string, copies []corev
 }
 
 // copyPVCToIsland fills a PVC copy on the Precision from the Sofia volume
-// and marks it copied.
-func (s *mtSession) copyPVCToIsland(ctx context.Context, app mtApp, c corev1.PersistentVolumeClaim) error {
+// and marks it copied. A Twin trial passes the node of the pod that mounts
+// the volume and no sums (holderPods, copyPVC).
+func (s *mtSession) copyPVCToIsland(ctx context.Context, app mtApp, c corev1.PersistentVolumeClaim, senderNode string, sums bool) error {
 	if gone, err := s.absent(ctx, app.Namespace, "persistentvolumeclaims", c.Name); err != nil {
 		return err
 	} else if gone {
@@ -768,11 +810,11 @@ func (s *mtSession) copyPVCToIsland(ctx context.Context, app mtApp, c corev1.Per
 		}
 	}
 	orig := strings.TrimSuffix(c.Name, mtTwinSuffix)
-	sender, receiver, err := s.holderPods(ctx, app, orig, false)
+	sender, receiver, err := s.holderPods(ctx, app, orig, false, senderNode)
 	if err != nil {
 		return err
 	}
-	if err := s.copyPVC(ctx, app.Namespace, sender, receiver, false); err != nil {
+	if err := s.copyPVC(ctx, app.Namespace, sender, receiver, false, sums); err != nil {
 		return err
 	}
 	note, err := mtAnnotatePatch(mtCopiedNote, s.windowID())
@@ -806,8 +848,9 @@ func (s *mtSession) garage(ctx context.Context, argv ...string) (string, error) 
 }
 
 // copyBucketsToIsland imports the app's key into island-garage, creates
-// its buckets with read and write for that key, and mirrors them.
-func (s *mtSession) copyBucketsToIsland(ctx context.Context, app mtApp, k mtBucketKey) error {
+// its buckets with read and write for that key, and mirrors them, checking
+// the mirror when verify (mirrorBuckets).
+func (s *mtSession) copyBucketsToIsland(ctx context.Context, app mtApp, k mtBucketKey, verify bool) error {
 	copyName := k.Secret + mtTwinSuffix
 	id, err := s.secretValue(ctx, app.Namespace, copyName, k.IDKey)
 	if err != nil {
@@ -836,7 +879,7 @@ func (s *mtSession) copyBucketsToIsland(ctx context.Context, app mtApp, k mtBuck
 			return err
 		}
 	}
-	if err := s.mirrorBuckets(ctx, app, k, buckets, "sofia", "island"); err != nil {
+	if err := s.mirrorBuckets(ctx, app, k, buckets, "sofia", "island", verify); err != nil {
 		return err
 	}
 	note, err := mtAnnotatePatch(mtBucketsNote, s.windowID())

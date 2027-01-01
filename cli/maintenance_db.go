@@ -147,6 +147,9 @@ type mtDBFinder struct {
 	dbs      []mtDatabase
 	problems []string
 	seen     map[string]bool
+	// unknown are the places that name the shared Postgres without a
+	// database the finder can tell.
+	unknown []string
 }
 
 func (f *mtDBFinder) problem(format string, a ...any) {
@@ -164,6 +167,32 @@ func (f *mtDBFinder) problem(format string, a ...any) {
 // password is. It also reports MySQL. Each problem is a reason the
 // Deployment stays.
 func mtFindDatabases(src mtSource) ([]mtDatabase, []string) {
+	f := mtRunDBFinder(src)
+	return f.dbs, f.problems
+}
+
+// mtDatabaseNames are the names of the shared-Postgres databases src
+// uses, whether or not a Twin could get their passwords, and the reasons
+// the finder cannot tell them all: a Secret or ConfigMap the pod needs is
+// missing, or a value names the shared Postgres but no database. A Stopped
+// writer needs only the names (move.stopped-writer).
+func mtDatabaseNames(src mtSource) (names, unreadable []string) {
+	f := mtRunDBFinder(src)
+	spec := src.Deployment.Spec.Template.Spec
+	for _, ref := range mtPodSecretRefs(spec) {
+		if _, ok := src.Secrets[ref.Name]; !ok && !ref.Optional {
+			unreadable = append(unreadable, fmt.Sprintf("Secret %s does not exist", ref.Name))
+		}
+	}
+	for _, ref := range mtPodConfigMapRefs(spec) {
+		if _, ok := src.ConfigMaps[ref.Name]; !ok && !ref.Optional {
+			unreadable = append(unreadable, fmt.Sprintf("ConfigMap %s does not exist", ref.Name))
+		}
+	}
+	return sortedKeys(f.seen), append(unreadable, f.unknown...)
+}
+
+func mtRunDBFinder(src mtSource) *mtDBFinder {
 	f := &mtDBFinder{src: src, seen: map[string]bool{}}
 	spec := src.Deployment.Spec.Template.Spec
 	containers := []struct {
@@ -261,7 +290,7 @@ func mtFindDatabases(src mtSource) ([]mtDatabase, []string) {
 		}
 	}
 	sort.Slice(f.dbs, func(i, j int) bool { return f.dbs[i].Name < f.dbs[j].Name })
-	return f.dbs, f.problems
+	return f
 }
 
 // mtDBName is the URL's database, or the role's name, as Postgres defaults.
@@ -278,7 +307,11 @@ func (f *mtDBFinder) add(db mtDatabase, where string) {
 	if db.Name == "" {
 		db.Name = db.Owner
 	}
-	if db.Name == "" || f.seen[db.Name] {
+	if db.Name == "" {
+		f.unknown = append(f.unknown, where+" names the shared Postgres, but no database or role")
+		return
+	}
+	if f.seen[db.Name] {
 		return
 	}
 	f.seen[db.Name] = true

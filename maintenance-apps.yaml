@@ -39,6 +39,38 @@ precision:
   # A fixed anonymous page on a host that stays (namespace echo is
   # excluded). pages.viktorbarzin.me moves with learn (move.partial-host).
   unlisted_probe: https://failover-canary.viktorbarzin.me/saved-canary
+  # What `drill outage` cuts the Precision off from for 30 minutes, so it
+  # runs as if the R730 were gone (drill.outage). The cut keeps the
+  # Precision's own Calico blocks and its own IPv6 /64, which lie inside
+  # 10.0.0.0/8, 2001:470:5a7f::/48 and fd62:f088:7d06::/48; it reads them
+  # from the cluster just before the cut. London (192.168.8.0/24,
+  # 192.168.9.0/24, 192.168.10.0/24, 2a01:4b00:ab23:1200::/56), the
+  # resolvers and Cloudflare stay reachable. Sources:
+  # docs/architecture/networking.md, .claude/reference/proxmox-inventory.md.
+  sofia_networks:
+    # VLANs 10, 20 and 30, WireGuard, the pod pool 10.10.0.0/16, the
+    # services 10.96.0.0/12 and mx2's 10.99.0.0/24 behind the Sofia hub.
+    - 10.0.0.0/8
+    # Home LAN (R730 Proxmox host, HA Sofia), guest Wi-Fi and IoT.
+    - 192.168.1.0/24
+    - 192.168.11.0/24
+    - 192.168.12.0/24
+    # Transit and backup-WAN links to OPNsense, break-glass WireGuard.
+    - 172.31.255.0/30
+    - 172.31.255.4/30
+    - 172.31.254.0/24
+    # Sofia's public IPv4, the A record of the hosts Cloudflare does not proxy.
+    - 176.12.22.76/32
+    # Valchedrym and Mladost 3, reached only through the Sofia hub.
+    - 192.168.0.0/24
+    - 192.168.3.0/24
+    # Sofia's HE /48, the Kubernetes IPv6 pod and service pools, the HE
+    # tunnel, VLAN 10 and the home LAN ULA.
+    - 2001:470:5a7f::/48
+    - fd62:f088:7d06::/48
+    - 2001:470:6e:43d::/64
+    - 2001:470:6f:43d::/64
+    - fdfe:e989:d3ce:1::/64
 
 tunnels:
   sof:

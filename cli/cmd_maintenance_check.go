@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -65,6 +66,10 @@ type mtCheckReport struct {
 	Apps     []mtCheckApp
 	Info     []string
 	Blockers []mtBlocker
+	// ProtectedHosts are the public hosts of the Protected apps (restart
+	// group 1-critical or 2-user-facing), sorted: a Drill batch probes them
+	// throughout (drill.pass).
+	ProtectedHosts []string
 }
 
 // maintenanceHelp is the parent verb. Without it, `homelab maintenance` and
@@ -227,6 +232,7 @@ func mtCheck(ctx context.Context, env mtCheckEnv) (mtCheckReport, error) {
 	}
 	rep.Set = w.Set
 	rep.Info = append(rep.Info, w.Notes...)
+	rep.Blockers = append(rep.Blockers, w.Blockers...)
 	for _, app := range w.Set.Moved {
 		src := mtSourceFor(snap, env.list, w.Set, app)
 		tw, _ := mtBuildTwin(ctx, src, p)
@@ -258,10 +264,29 @@ func mtCheck(ctx context.Context, env mtCheckEnv) (mtCheckReport, error) {
 	}
 	rep.Blockers = append(rep.Blockers, mtIslandBlockers(p, w.Set.Moved)...) // what start's island-proxy would refuse
 	rep.Blockers = append(rep.Blockers, mtGuardBlockers(w.Set.Moved)...)
+	rep.ProtectedHosts = mtProtectedHosts(snap, env.list.Tunnels)
 	return rep, ctx.Err()
 }
 
-// mtCheckDatabases runs start's database preflight (end.restore-checked) in
+// mtProtectedHosts are the tunnel hosts that route to a Deployment of a
+// Protected namespace, sorted.
+func mtProtectedHosts(snap mtSnapshot, tunnels map[string]mtTunnel) []string {
+	seen := map[string]bool{}
+	for key, routes := range mtRoutes(snap, tunnels) {
+		ns, _, _ := strings.Cut(key, "/")
+		if !mtProtected(snap.Groups[ns]) {
+			continue
+		}
+		for _, r := range routes {
+			if r.Tunnel != "" {
+				seen[r.Host] = true
+			}
+		}
+	}
+	return sortedKeys(seen)
+}
+
+// mtCheckDatabases runs start's database preflight (db.round-trip) in
 // the Sofia primary, which the snapshot's Service dbaas/postgresql selects.
 // Each problem blocks the window.
 func mtCheckDatabases(ctx context.Context, kube mtKubeReader, snap mtSnapshot, moved []mtApp, twins map[string]mtTwin, block func(string)) error {
@@ -424,6 +449,7 @@ func mtRenderCheck(w io.Writer, rep mtCheckReport) error {
 		b.WriteString("\n")
 	}
 
+	mtRenderGroups(&b, rep.Set.Groups)
 	if len(rep.Set.Stays) > 0 {
 		b.WriteString("Staying:\n")
 		for _, s := range rep.Set.Stays {
@@ -451,6 +477,32 @@ func mtRenderCheck(w io.Writer, rep mtCheckReport) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// mtRenderGroups prints the Database groups and the Stopped writers
+// (db.group, move.stopped-writer).
+func mtRenderGroups(b *strings.Builder, groups []mtDBGroup) {
+	var writers []string
+	for _, g := range groups {
+		for _, w := range g.Writers {
+			writers = append(writers, fmt.Sprintf("  %s: database %s, stopped by %s\n", w.Deployment, strings.Join(w.Databases, ", "), g.Owner))
+		}
+	}
+	if len(groups) > 0 {
+		b.WriteString("Database groups (each stops, copies, restores and starts as one; the first app runs the group's steps):\n")
+		for _, g := range groups {
+			fmt.Fprintf(b, "  %s: %s\n", strings.Join(g.Databases, ", "), strings.Join(g.Members, ", "))
+		}
+		b.WriteString("\n")
+	}
+	if len(writers) > 0 {
+		sort.Strings(writers)
+		b.WriteString("Stopped writers (they stay in Sofia and are stopped for the window, because a Moved app uses their database):\n")
+		for _, w := range writers {
+			b.WriteString(w)
+		}
+		b.WriteString("\n")
+	}
 }
 
 func mtNetpolSource(tw mtTwin) string {

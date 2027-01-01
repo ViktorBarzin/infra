@@ -105,20 +105,34 @@ type mtWindowEnv struct {
 	Twins func(ctx context.Context, list mtList, apps []mtApp) (map[string]mtTwin, []mtBlocker, error)
 	// Buckets lists the Garage buckets a key may write.
 	Buckets func(ctx context.Context, accessKeyID string) ([]string, error)
+	// Quiet is the quiet gate (start.quiet-gate): an error names the
+	// other users active on the devvm, or says it cannot tell. start and
+	// drill outage skip it when DespiteUsers is set.
+	Quiet        func(ctx context.Context) error
+	DespiteUsers bool
+	// Drills keeps each Drill batch's last result (drill.ladder).
+	Drills mtDrillRecords
 }
 
 // Progress names. A window-wide step records under mtWindowKey in
 // mtWindow.Apps; an app's under mtApp.key(). Reached only moves forward.
 const mtWindowKey = "window"
 
+// A Twin trial runs trial-wait in place of placement and trial-teardown
+// and island-wipe among the close steps; drill outage runs outage-cut and
+// outage-hold after public-gate. trial-copy and trial-twin are a trial's
+// only app steps, so they come last: abort and resume read the order of
+// a real window's steps alone.
 var mtWindowOrder = []string{
-	"marker", "wake", "tether-pause", "island-base", "island-services", "placement", "island-edge", "local-gate", "sofia-connectors-off", "public-gate",
-	"connectors-back", "island-down", "marker-clear", "tether-resume", "precision-off", "closing-clear",
+	"marker", "wake", "tether-pause", "island-base", "island-services", "placement", "trial-wait", "island-edge", "local-gate", "sofia-connectors-off", "public-gate",
+	"outage-cut", "outage-hold", "trial-teardown",
+	"connectors-back", "island-down", "island-wipe", "marker-clear", "tether-resume", "precision-off", "closing-clear",
 }
 
 var mtAppOrder = []string{
 	"secret-copies", "suspend-cronjobs", "sablier-off", "scale-down", "copy-db", "copy-pvc", "copy-buckets", "twin",
 	"twin-down", "restore-db", "restore-pvc", "restore-buckets", "cleanup-app", "undo-app",
+	"trial-copy", "trial-twin",
 }
 
 func mtStepIndex(order []string, step string) int {
@@ -167,6 +181,12 @@ type mtSession struct {
 	// marker is the marker as the verb found it, kept current by the marker
 	// steps, so each Cloudflare call is made once.
 	marker mtMarkerState
+	// A Drill batch's Protected-host probes (drill.pass): armed once
+	// armDrill wraps Sleep, drillLast the last probe, drifted the hosts
+	// already noted.
+	armed     bool
+	drillLast time.Time
+	drifted   map[string]bool
 }
 
 // windowID is the window's start time, which names its copies and stamps.
@@ -183,6 +203,8 @@ func (s *mtSession) reached(key, step string) bool {
 // progress stays in memory: Marker.Save would open the window again.
 func (s *mtSession) record(ctx context.Context) func(mtStep) error {
 	return func(st mtStep) error {
+		// A Drill batch probes its Protected hosts between steps too.
+		s.protectedTick(ctx)
 		key := st.App
 		if key == "" {
 			key = mtWindowKey
@@ -747,11 +769,13 @@ var mtIntegrityScriptRO = mtIntegrityScriptFor(`"file:$f?mode=ro&immutable=1"`)
 const mtClearScript = `find /data -mindepth 1 -delete`
 
 // copyPVC copies one volume between two holder pods: clear the receiver,
-// stream tar through kubectl exec, then compare sha256 lists. check adds the
+// stream tar through kubectl exec, then compare sha256 lists when sums (a
+// Twin trial copies a volume Sofia still writes, so its lists differ and
+// it skips them). check adds the
 // SQLite integrity check, first on the sender, before the receiver loses
 // anything, then on the receiver. end uses it: the Sofia volume has no
 // prewindow copy, so a corrupt island copy must never replace it.
-func (s *mtSession) copyPVC(ctx context.Context, ns, sender, receiver string, check bool) error {
+func (s *mtSession) copyPVC(ctx context.Context, ns, sender, receiver string, check, sums bool) error {
 	if check {
 		if out, err := s.exec(ctx, ns, sender, "work", "", "sh", "-c", mtIntegrityScriptRO); err != nil {
 			return fmt.Errorf("integrity check of the copy on %s, before anything was cleared: %w: %s", sender, err, strings.TrimSpace(out))
@@ -775,16 +799,18 @@ func (s *mtSession) copyPVC(ctx context.Context, ns, sender, receiver string, ch
 	if recvErr != nil {
 		return fmt.Errorf("tar into %s: %w", receiver, recvErr)
 	}
-	a, err := s.exec(ctx, ns, sender, "work", "", "sh", "-c", mtSumScript)
-	if err != nil {
-		return err
-	}
-	b, err := s.exec(ctx, ns, receiver, "work", "", "sh", "-c", mtSumScript)
-	if err != nil {
-		return err
-	}
-	if a != b {
-		return fmt.Errorf("sha256 lists of %s and %s differ", sender, receiver)
+	if sums {
+		a, err := s.exec(ctx, ns, sender, "work", "", "sh", "-c", mtSumScript)
+		if err != nil {
+			return err
+		}
+		b, err := s.exec(ctx, ns, receiver, "work", "", "sh", "-c", mtSumScript)
+		if err != nil {
+			return err
+		}
+		if a != b {
+			return fmt.Errorf("sha256 lists of %s and %s differ", sender, receiver)
+		}
 	}
 	if check {
 		if out, err := s.exec(ctx, ns, receiver, "work", "", "sh", "-c", mtIntegrityScript); err != nil {
@@ -796,8 +822,10 @@ func (s *mtSession) copyPVC(ctx context.Context, ns, sender, receiver string, ch
 
 // holderPods starts a sender and a receiver that sleep, for copyPVC.
 // fromCopy says which side mounts the PVC copy: false at start (Sofia sends),
-// true at end (the Precision sends).
-func (s *mtSession) holderPods(ctx context.Context, app mtApp, pvc string, fromCopy bool) (string, string, error) {
+// true at end (the Precision sends). senderNode, when set, pins a Sofia
+// sender to the node of the pod that mounts the volume: a Twin trial copies
+// while that pod runs, and a ReadWriteOnce volume attaches to one node.
+func (s *mtSession) holderPods(ctx context.Context, app mtApp, pvc string, fromCopy bool, senderNode string) (string, string, error) {
 	copyName := pvc + mtTwinSuffix
 	sender, receiver := mtPodName("mt-send", pvc), mtPodName("mt-recv", pvc)
 	mk := func(name, claim string, onNode, readOnly bool) corev1.Pod {
@@ -810,6 +838,9 @@ func (s *mtSession) holderPods(ctx context.Context, app mtApp, pvc string, fromC
 		pods = []corev1.Pod{mk(sender, copyName, true, true), mk(receiver, pvc, false, false)}
 	} else {
 		pods = []corev1.Pod{mk(sender, pvc, false, true), mk(receiver, copyName, true, false)}
+		if senderNode != "" {
+			pods[0].Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": senderNode}
+		}
 	}
 	for _, p := range pods {
 		if err := s.deleteAll(ctx, p.Namespace, "pods", p.Name); err != nil {
@@ -847,9 +878,10 @@ func (s *mtSession) rcloneEnv(k mtBucketKey) []corev1.EnvVar {
 	return env
 }
 
-// mirrorBuckets runs rclone sync (which deletes extra objects) then rclone
-// check for each bucket, in a pod on the Precision.
-func (s *mtSession) mirrorBuckets(ctx context.Context, app mtApp, k mtBucketKey, buckets []string, from, to string) error {
+// mirrorBuckets runs rclone sync (which deletes extra objects) then, when
+// verify, rclone check for each bucket, in a pod on the Precision. A Twin
+// trial mirrors buckets Sofia still writes, so it does not verify.
+func (s *mtSession) mirrorBuckets(ctx context.Context, app mtApp, k mtBucketKey, buckets []string, from, to string, verify bool) error {
 	if len(buckets) == 0 {
 		return nil
 	}
@@ -857,7 +889,10 @@ func (s *mtSession) mirrorBuckets(ctx context.Context, app mtApp, k mtBucketKey,
 	script.WriteString("set -e\n")
 	for _, b := range buckets {
 		q := shellQuote(b)
-		fmt.Fprintf(&script, "rclone sync %s:%s %s:%s\nrclone check %s:%s %s:%s\n", from, q, to, q, from, q, to, q)
+		fmt.Fprintf(&script, "rclone sync %s:%s %s:%s\n", from, q, to, q)
+		if verify {
+			fmt.Fprintf(&script, "rclone check %s:%s %s:%s\n", from, q, to, q)
+		}
 	}
 	pod := s.helperPod(app, mtPodName("mt-job-rclone", from, k.AccessKeyID), mtiRcloneImage, []string{"sh", "-c", script.String()}, s.rcloneEnv(k), nil, nil, true, nil)
 	return s.runJob(ctx, pod)

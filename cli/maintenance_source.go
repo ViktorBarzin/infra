@@ -675,6 +675,13 @@ func mtDedupRoutes(rs []mtRoute) []mtRoute {
 // snapshot. set gives the moved siblings whose Service names the Twin
 // keeps (move.sibling-names).
 func mtSourceFor(snap mtSnapshot, list mtList, set mtMovedSet, app mtApp) mtSource {
+	dep, _ := snap.deployment(app.Namespace, app.Deployment)
+	return mtSourceOf(snap, list, set, app, dep)
+}
+
+// mtSourceOf is mtSourceFor for a given pod owner: a Deployment, or the
+// stand-in mtDBGroups makes for a CronJob's pod template.
+func mtSourceOf(snap mtSnapshot, list mtList, set mtMovedSet, app mtApp, dep appsv1.Deployment) mtSource {
 	ns := app.Namespace
 	src := mtSource{
 		App:        app,
@@ -686,7 +693,6 @@ func mtSourceFor(snap mtSnapshot, list mtList, set mtMovedSet, app mtApp) mtSour
 		NodeIP:     snap.nodeIP(list.Precision),
 		NodeTaints: snap.nodeTaints(),
 	}
-	dep, _ := snap.deployment(ns, app.Deployment)
 	dep = mtWithoutLoop(dep)
 	src.Deployment = dep
 	src.Services = snap.mtDeploymentServices(dep)

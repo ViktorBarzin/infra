@@ -1,6 +1,6 @@
 # Maintenance window
 
-A **Maintenance window** keeps as much of the homelab running as fits while the Sofia R730 is off. `homelab maintenance check` and `start` work out the moved set from the live cluster: every Deployment that the exclude list does not name and that passes the move rules, workers included. `start` moves each **Moved app** to the **Island** on the Dell Precision in London, as a **Twin** of its live Deployment. Kyverno gives each Twin its namespace's restart-group class (ADR-0066). `homelab maintenance end` moves the data back. Every host that stays in Sofia shows its **Saved pages** through the outage Worker.
+A **Maintenance window** keeps as much of the homelab running as fits while the Sofia R730 is off. `homelab maintenance check` and `start` work out the moved set from the live cluster: every Deployment that the exclude list does not name and that passes the move rules, workers included. `start` moves each **Moved app** to the **Island** on the Dell Precision in London, as a **Twin** of its live Deployment. Kyverno gives each Twin its namespace's restart-group class (ADR-0066). `homelab maintenance end` moves the data back. Every host that stays in Sofia shows its **Saved pages** through the outage Worker. Before the first real window, `homelab maintenance drill` climbs a ladder of **Drill batches** with the R730 on (see "The Drill").
 
 Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are ADR-0053 (the Island) and ADR-0055 (the exclude list and Authentik on the Island), which amends it. ADR-0066 replaced ADR-0055's Island tiers with the restart group. The first design, with the reasons for each detail, is `docs/plans/2026-12-21-planned-maintenance-failover-design.md`; where it describes one allow list, ADR-0055 replaces it. The requirements and their IDs are in `specs/005-maintenance-window/spec.md`. The operator steps are in `docs/runbooks/maintenance-window.md`.
 
@@ -27,8 +27,9 @@ Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are
 | What | Where |
 |---|---|
 | The list | `maintenance-apps.yaml` at the repo root |
-| The verbs | `cli/`, files `maintenance_*.go` and `cmd_maintenance_*.go`. `homelab maintenance check` is read; `start`, `end`, `abort` and `purge` are write |
-| The moved-set walk | `cli/maintenance_set.go` |
+| The verbs | `cli/`, files `maintenance_*.go` and `cmd_maintenance_*.go`. `homelab maintenance check` is read; `start`, `end`, `abort`, `purge` and `drill` are write |
+| The moved-set walk | `cli/maintenance_set.go`; Database groups in `cli/maintenance_dbgroup.go` |
+| The Drill | `cli/maintenance_drill.go` |
 | The gate | `scripts/maintenance-gate.py`, called by `scripts/tg` and by `scripts/first-party-deploy.sh` |
 | Namespace `island`, restart group `1-critical` | `stacks/opportunistic-nodes/island.tf` |
 | Host-namespace exclusion | `stacks/kyverno/modules/kyverno/security-policies.tf`, `deny-host-namespaces` only |
@@ -37,6 +38,8 @@ Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are
 | The window alert | `stacks/backup-mx/cloud-init.yaml.tftpl`, gatus group `maintenance` |
 | Workers KV namespace | `maintenance-marker`, in `stacks/cloudflared/modules/cloudflared/maintenance_kv.tf` |
 | Window record | Vault `secret/maintenance` |
+| Drill results | Vault `secret/maintenance-drills`, one key per batch |
+| The cut | nftables table `inet island-cut` on the Precision, only during `drill outage` |
 
 ## The list
 
@@ -45,7 +48,7 @@ Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are
 | Section | Holds |
 |---|---|
 | `marker` | `vault_path` (`secret/maintenance`), `kv_namespace_title` (`maintenance-marker`), `kv_key` (`active`), `cloudflare_account_id` |
-| `precision` | `node` (`dell-worker`), `node_ip`, `ssh`, `ha_url`, `ha_instance`, `plug_entity`, `resolvers`, `sofia_traefik`, `unlisted_probe` (a URL on a host that stays in Sofia) |
+| `precision` | `node` (`dell-worker`), `node_ip`, `ssh`, `ha_url`, `ha_instance`, `plug_entity`, `resolvers`, `sofia_traefik`, `unlisted_probe` (a URL on a host that stays in Sofia), `sofia_networks` (the CIDRs the **Outage simulation** cuts off) |
 | `tunnels` | per tunnel: the Sofia cloudflared `namespace`, `deployment`, token `secret` and `key`, the island connector's `metrics_port`, and the `domains` it serves. A host belongs to a tunnel when it is one of the domains or under one |
 | `exclude` | entries `{namespace, deployment?, reason}`. Without `deployment` the whole namespace stays. Platform namespaces are entries with reason `platform` |
 | `absent` | the **Absent services**. `shared` applies to every app, `namespaces.<ns>` to one namespace. A name is a host, a `<service>.<namespace>` name, `ns:<namespace>` for every Service of a namespace, or an IP address |
@@ -120,17 +123,39 @@ The Island names and the app's **Absent services** pass. A value that is one ema
 - **Databases** (**move.db-detect**). A `postgres://`, `postgresql://` or `postgresql+<driver>://` URL whose host is an Island Postgres name gives the owner role and the database. So does a `<P>HOST` value that names the shared Postgres, read with the values of the same prefix: `<P>NAME`, `<P>DATABASE`, `<P>DB` or `<P>DBNAME`, `<P>USER` or `<P>USERNAME`, and `<P>PASSWORD` or `<P>PASS`. `AUTHENTIK_POSTGRESQL__*` and `DATABASE_HOST` are such groups. The role password comes from the URL, then the same-prefix password value, then `<P>PASSWORD_FILE` through its volume, and last from the role's vault-database Secret (its one key, or the key `password`). A password in plain text, and any name of `mysql.dbaas`, keep the Deployment in Sofia.
 - **Buckets.** A Secret value shaped like a Garage key ID, with its secret as the one other Garage-shaped value in the same Secret, is looked up with `garage key info`. The buckets where the key can write are the app's buckets. The Island imports the same key, so the Twin's Secret copy works unchanged.
 
+### Database groups and Stopped writers
+
+Several Deployments can use one database: chess-coach, chess-coach-engine and chess-coach-jobs all use `chess_coach`. If only one of them stopped before the copy, the others would keep writing and the copy would miss their writes. So the walk forms **Database groups** once it has settled (**db.group**):
+
+1. It runs the database finder on every Deployment, the ones that stay included, excluded namespaces too.
+2. Every Deployment that uses a database a moved Deployment uses joins that database's group. Groups that share a Deployment merge. The match is by database name, so a group can span namespaces.
+3. A member that stays is a **Stopped writer** (**move.stopped-writer**): it stays in Sofia, but it is stopped for the window. basket-worker (database `basket`), wealth-worker (`wealth`) and the Authentik worker (`authentik`) are Stopped writers.
+4. The group's owner is its first Moved app in start order.
+
+```
+ start (owner first)                          end (reverse order: members first)
+ owner scale-down: Stopped writers and        member twin-down
+   members to 0, then the owner               owner twin-down
+ owner copy-db: each database once            owner restore-db: each database, once every Twin is down
+ member copy-db: finds them copied            member cleanup-app: its Sofia Deployment stays at 0
+                                              owner cleanup-app: owner, members and Stopped writers back
+```
+The owner's `sablier-off`, `suspend-cronjobs` and `scale-down` act for every member. `scale-down` records each Deployment's replicas once, in the window record, then stops the others before the owner. At `end`, members come before the owner, so the owner's `restore-db` runs after every member's `twin-down`. A member's `cleanup-app` leaves its Sofia Deployment at 0, and the owner's `cleanup-app` starts them all after the swap. An `abort` of an owner before `copy-db` starts the whole group again.
+
+A Deployment that stays, in a namespace with a moved database, whose databases the finder cannot read, is a window blocker: it might write a moved database from Sofia. `suspend-cronjobs` covers the CronJobs that mount a member's PVC. An unsuspended CronJob that writes a moved database, without mounting a member's PVC, is a window blocker instead: the Deployments of the group are the only writers the window stops.
+
 ## The verbs
 
 | Verb | Steps, in order |
 |---|---|
 | `check` | reads only. Prints the moved set with restart groups and memory, each Twin with its inline env values printed as `(not printed)`, and each Deployment or namespace that stays with its reason. A moved app that shares a host with a Deployment that stays gets a note naming the paths `island-proxy` closes. Lists window blockers and exits non-zero on any. A Precision that is not Ready, or an open window, is a note, not a blocker |
-| `start` | on a new window, a preflight with `check`'s blockers and a database round-trip check; `marker`, `wake`, `tether-pause`, `island-base`, `island-services`; per app, in start order, `secret-copies`, `suspend-cronjobs`, `sablier-off`, `scale-down`, `copy-db`, `copy-pvc`, `copy-buckets`, `twin`; then `placement`, `island-edge`, `local-gate`, `sofia-connectors-off`, `public-gate` |
+| `start` | on a new window, the quiet gate, a preflight with `check`'s blockers and a database round-trip check; `marker`, `wake`, `tether-pause`, `island-base`, `island-services`; per app, in start order, `secret-copies`, `suspend-cronjobs`, `sablier-off`, `scale-down`, `copy-db`, `copy-pvc`, `copy-buckets`, `twin`; then `placement`, `island-edge`, `local-gate`, `sofia-connectors-off`, `public-gate` |
 | `end` | `connectors-back`; per app, in reverse start order, `twin-down`, `restore-db`, `restore-pvc`, `restore-buckets`, `cleanup-app`; then `island-down`, `marker-clear`, `tether-resume`, `precision-off` |
 | `abort` | `connectors-back`; in reverse start order, `undo-app` for an app that has not finished `copy-db` and `end`'s app steps for the rest; then `end`'s window-wide steps |
 | `purge` | refuses while a window is open; drops every `<db>_prewindow_*` database in Sofia and deletes `/var/lib/state/island` over SSH |
+| `drill trial\|app <ns>...\|nice-to-have\|outage` | opens one **Drill batch**; see "The Drill" |
 
-The write verbs hold the presence claim `infra:maintenance-window`. `end`, `abort` and a resumed `start` use the moved set and list saved in the window record, not the file. The runbook explains each step and its failures.
+The write verbs hold the presence claim `infra:maintenance-window`. `end`, `abort` and a resumed `start` use the moved set and list saved in the window record, not the file. `end` restores each database with `pg_restore -j 4` from a dump file into `<db>_restore`, with no transaction around the whole restore (**end.restore-parallel**): nothing else uses that database, and a failed restore or compare drops it. One transaction took 5 min 44 s for Authentik in the first Drill. The frame of settings, ACL, extensions and grant-only roles goes in first, as at `copy-db` (**db.round-trip**). The runbook explains each step and its failures.
 
 Authentik is first in start order, so its database copies first, and sign-in is down only while that copy runs. `end` brings it back last, so sign-in stays on its Twin while the other apps restore.
 
@@ -144,7 +169,7 @@ All Island pods are bare Pods in namespace `island` on `dell-worker`, with host 
 | `island-garage` | The live Garage image, standalone. Port 3900, data under `/var/lib/state/island/garage` |
 | `island-redis` | The live Redis image on the node IP, port 6379. It starts empty, with no persistence, and no data is copied either way (**island.redis-empty**). It loads Sofia's ACL users, so an app that logs in as its own user still can |
 | `island-proxy` | Caddy, digest-pinned, bound to `127.0.0.1:443` with `tls internal` for `traefik.traefik.svc.cluster.local`. Moved hosts go to their Twins' hostPorts. Other hosts go to Sofia Traefik with a 3 s dial timeout. Answers `/.well-known/maintenance-window` on every moved host with 200 and `maintenance window open since <time>`. It also listens on the node IP on each moved Service port over plain HTTP and routes by Host to the hostPort, so a Twin reaches a moved sibling by its Service name. Those listeners remove client `X-Authentik-*` headers and answer 403 to any caller outside the Calico IPv4 pod pools and the node IP, so a LAN client cannot reach a forward-auth Twin past its guard. They admit the whole pool, not the node's blocks, because Calico gives the Precision another block once about 60 pods run there; during a window the only other pods are London's. `start` stops at `island-services` when there is no enabled IPv4 pod pool |
-| Authentik server Twin | `goauthentik-server`, 1 replica, in namespace `authentik`, first in start order. It serves `authentik.viktorbarzin.me` and the embedded outpost. There is no worker and no outpost controller on the Island, and the Sofia worker is held at 0 for the window (**island.authentik-no-worker**) |
+| Authentik server Twin | `goauthentik-server`, 1 replica, in namespace `authentik`, first in start order. It serves `authentik.viktorbarzin.me` and the embedded outpost. There is no worker and no outpost controller on the Island. The Sofia worker is a Stopped writer of database `authentik`, at 0 for the window (**island.authentik-no-worker**) |
 | `island-connector-<tunnel>` | The live cloudflared image with the existing tunnel token, one per tunnel that serves a moved host. `hostAliases` maps `traefik.traefik.svc.cluster.local` to `127.0.0.1` |
 
 The images are copied from the live CNPG Cluster `pg-cluster-v18`, `garage/garage`, the pod behind `redis/redis-master` and `cloudflared/cloudflared`, so they never drift from Sofia. The Caddyfile, `garage.toml` and `pg_hba.conf` are text templates in `.go` files. The devvm rebuild hash covers only `*.go`, `*.js`, `go.mod`, `go.sum` and `ios_assets`.
@@ -183,9 +208,11 @@ The marker is in two stores, so a gate can read it whichever half of the homelab
 | Vault `secret/maintenance` | `active=true`, `started_at`, `state` | `end` writes `active=false`. It does not delete the path |
 | Workers KV, namespace `maintenance-marker`, key `active` | value `true` | the key is deleted |
 
-`state` is JSON: the list as `start` read it, the moved set with hostPorts, the Twins left Pending, each app's last step, the recorded replicas, the Deployments held at 0 with an app and their replicas (the Authentik worker), the suspended CronJobs and the Sofia connector replicas. `end` and `abort` use that copy, not the file.
+`state` is JSON: the list as `start` read it, the moved set with hostPorts and Database groups, the Twins left Pending, each app's last step, the recorded replicas, the Deployments an owner stopped for its group with their replicas, the suspended CronJobs, the Sofia connector replicas and, during a Drill, `drill: {batch, namespaces}`. A stopped Deployment or CronJob is keyed `<ns>/<name>`; a bare name means the app's own namespace, so a record written before Database groups still reads. `end` and `abort` use that copy, not the file. A Drill batch other than `outage` sets only the Vault marker.
 
 `scripts/maintenance-gate.py` is standard-library Python. While a window may be open it refuses every stack and every deploy (**gate.window-wide**). It reads no list.
+
+During a Drill batch it reads `state.drill` from the window record (**gate.drill-scoped**). During `trial` it passes every stack and every deploy, whatever the namespaces hold: a Twin trial changes nothing in Sofia. During `app` and `nice-to-have` it refuses only what touches a moved namespace: a stack whose `.tf` or `.hcl` files hold the namespace as a quoted string, and a deploy into it. Matching the files rather than the stack name covers a namespace created by a stack of another name, such as `website` in `stacks/blog`; a stack that only mentions the name is refused too. During `outage`, or with no `drill` key, it is window-wide. A record it cannot parse while the marker is set refuses everything.
 
 - `scripts/tg` calls it as `stack <name>` for `plan`, `apply`, `destroy`, `refresh`, `import` and `state`, on every stack. `init`, `validate` and `fmt` pass. This covers the `default.yml` apply, drift detection and every local run.
 - `scripts/first-party-deploy.sh` calls it as `deploy <ns>/<deploy>...` before any `kubectl` call. The Woodpecker pipeline `.woodpecker/first-party-deploy.yml` has one `deploy` step in `infra-ci`. It always logs in to Vault, so a sealed Vault blocks every first-party deploy.
@@ -202,6 +229,64 @@ The outage Worker reads the same KV key through its `MAINTENANCE` binding. With 
 
 Sofia Prometheus is off during a window, so `ops.window-alert` runs on mx2's gatus, outside Sofia. The endpoint in group `maintenance` probes `https://test-failover.viktorbarzin.me/.well-known/maintenance-window` every 15 minutes. The outage Worker answers that path from the marker in Workers KV: 404 when no window is open, 200 while one is, 503 when KV cannot be read. Only 404 is healthy. With a failure threshold of 48, Slack gets an alert after 12 h. The probe reads the marker, so a `start` that stopped early is seen too. No secret and no Prometheus is needed.
 
+## The Drill
+
+A **Drill** runs the window with the R730 on, in **Drill batches**, to find faults a few apps at a time. The first Drill, on 2027-01-01, ran `start` for the whole moved set and stopped at chess-coach's `copy-db`. Database groups and Stopped writers came from it, and so did the ladder: small batches, and no change a user of a **Protected app** can see. A Protected app is a namespace in restart group `1-critical` or `2-user-facing`.
+
+```
+ drill trial ----> drill app <ns>... ----> drill nice-to-have ----> drill outage
+ Twin trials        named namespaces        group 3 namespaces        full start + the cut
+ Vault marker       Vault marker            Vault marker              Vault and KV marker
+ closes itself      closed by end           closed by end             closes itself
+ each rung runs only after the last run of the rung before it passed (drill.ladder)
+```
+
+`homelab maintenance drill` is in `cli/maintenance_drill.go` (**drill.verb**). `abort` closes any batch.
+
+### Drill state in Vault
+
+The window record gains `drill: {batch, namespaces}`. `batch` is `trial`, `app`, `nice-to-have` or `outage`; `namespaces` are the namespaces the batch moves. Only `outage` sets the Workers KV marker, so in every other batch the outage Worker and the mx2 alert behave as outside a window (**drill.no-edge**).
+
+Each batch writes its result to Vault `secret/maintenance-drills`, one key per batch: the time, `pass` or `fail`, the failed probes and, for `trial`, the apps it did not try (`skipped`: those that sat it out and those whose trial Twin stayed Pending). The batch's last line names the skipped apps too. The record is written before the closing note is cleared, so when the Vault write fails, the next `end` or `abort` finishes from the note and writes it again. `drill` reads the key of the rung below before it changes anything, and refuses unless it is a pass.
+
+### Batches
+
+| Batch | Steps |
+|---|---|
+| `trial` | `marker` (Vault only), `wake`, `tether-pause`, `island-base`, `island-services`; per app `trial-copy` and `trial-twin`; `local-gate`; `trial-teardown`; `island-down`, `marker-clear`, `tether-resume`, `precision-off` |
+| `app <ns>...`, `nice-to-have` | `start`'s window and app steps for the batch's namespaces, then `placement` and `local-gate`. No `island-edge`, `sofia-connectors-off` or `public-gate`: Sofia Traefik reaches each Twin through its Service, as during any `start`. `end` closes the batch |
+| `outage` | the quiet gate, the full `start`, the cut, probes while it holds, then `end` once the cut is gone |
+
+`drill app` refuses a Protected app by name before any change, and `nice-to-have` moves only namespaces in group `3-nice-to-have` (**drill.protected**). A Database group never pulls a Protected app into a batch: `drill app` refuses such a namespace, and `nice-to-have` leaves its apps out and names them.
+
+### The Twin trial
+
+A **Twin trial** checks that a Twin starts and answers, with Sofia untouched (**drill.trial**). `trial-copy` copies the app's database, volumes and buckets while the Sofia app runs and writes; the copy is thrown away, so a torn copy only weakens the trial. Nothing in Sofia is scaled, suspended, relabelled or restored.
+
+| Part | Trial Twin | Twin of a window |
+|---|---|---|
+| Labels | `island-trial: <app>` in place of the app's labels, so no Sofia Service selects it | the app's labels plus `island-twin: "true"`, so the app's Service selects it |
+| NetworkPolicy | ingress only from the node IP; egress only to the node IP and to DNS on the public resolvers | Ingress only: the node IP, namespace `traefik` and the Twins of the namespace |
+| Reached by | `island-proxy`, by hostPort | `island-proxy` by hostPort, and Sofia Traefik through the Service |
+
+Because a trial Twin reaches nothing outside the Island, an app that calls an outside API as it starts can fail its trial and still work in a window.
+
+### Probes
+
+Each batch judges itself by the status class of `/` (2xx to 5xx), fetched over public HTTPS from the devvm (**drill.pass**): every moved host before the batch opens, which is the baseline; each app's hosts after its `twin` step, every 5 s until the class matches the baseline, for 60 s at most; every Protected app host every 30 s while a `drill` verb or `end` runs; every moved host and every Protected app host after `end`. Nothing probes between the return of `drill app` or `drill nice-to-have` and the start of `end`. A batch passes when its steps and `end` exit 0 and no probe drifts. In `outage`, a host served from the Island or by a **Saved page** is not drift. The HTTP client and the clock are injected, so the tests run with neither.
+
+### The cut
+
+`drill outage` simulates the R730 going away while it is still on (**drill.outage**). After `start`, the CLI creates an nftables table `inet island-cut` on the Precision. It accepts loopback, keeps the Precision's own Calico blocks and its IPv6 node network `2001:470:5a7f:8::/64`, and drops traffic to every range in `precision.sofia_networks`. The keep rules come first because Sofia's IPv6 ranges contain the Precision's node address and its IPv6 Calico block.
+
+The Calico blocks come from `blockaffinities.crd.projectcalico.org` for `dell-worker` with state `confirmed`, read just before the cut. A block holds 64 addresses, and the Twins can fill one, so Calico may claim a second block during `start`. The node's `spec.podCIDRs` is kube-controller-manager's allocation, which Calico IPAM does not use.
+
+A `systemd-run --on-active=30min` timer on the Precision deletes the table, so the cut ends even if the CLI dies. While it holds, the devvm and the kube API are on the far side of it: SSH to the Precision fails and `dell-worker` is NotReady. The CLI probes only over public HTTPS and calls nothing on the Precision until SSH works again and `nft list table inet island-cut` fails; then it runs `end`. A reboot during the cut would leave the State volume locked, because Tang is in Sofia.
+
+### The quiet gate
+
+`start` and `drill outage` refuse while another user of the devvm is active (**start.quiet-gate**). The users are those in `/etc/ttyd-user-map`, minus the operator. For each, the CLI runs as that user with `sudo -n -u`: a bounded `find -mmin -30 -print -quit` under `~/.claude/projects`, `~/.codex/sessions` and `~/.pi/agent/sessions`, and `tmux list-sessions` with `session_activity`. Any hit in the last 30 minutes makes the user active, so a running agent counts. The refusal names the users; `--despite-users` overrides it. A missing map or a failed read refuses, because the CLI cannot tell who is online.
+
 ## State and resumability
 
 Every step of `start`, `end` and `abort` has three parts: a read of live state that says whether its result is already there, the change, and a check of the change. A step already done is skipped. After each step the window record in Vault is updated. A failed step stops the run and names the step and the app.
@@ -215,7 +300,7 @@ Every step of `start`, `end` and `abort` has three parts: a read of live state t
 
 ### Writes outside Terraform
 
-The verbs create transient objects with `kubectl apply --server-side --field-manager=homelab-maintenance`, and use `kubectl scale`, `kubectl patch --type=merge` and `kubectl delete`. ADR-0053 approved this exception to the Terraform-only rule. It covers only the objects a window creates, scales or suspends, and `end` returns each one to its declared state. The Authentik worker is one: `start` scales it to 0 and `end` scales it back. That includes the `sablier.enable` label, which `start` sets to `false` on a Sofia Deployment so Sablier does not wake it while its Twin holds the data. Every object `start` creates carries `app.kubernetes.io/managed-by=homelab-maintenance` and `maintenance.viktorbarzin.me/app=<ns>.<deploy>`.
+The verbs create transient objects with `kubectl apply --server-side --field-manager=homelab-maintenance`, and use `kubectl scale`, `kubectl patch --type=merge` and `kubectl delete`. ADR-0053 approved this exception to the Terraform-only rule. It covers only the objects a window creates, scales or suspends, and `end` returns each one to its declared state. Every Stopped writer is one, the Authentik worker among them: `start` scales it to 0 and `end` scales it back. A Twin trial and its NetworkPolicy are such objects too. The cut is not a cluster object: it is an nftables table on the Precision that its own timer deletes after 30 minutes. That includes the `sablier.enable` label, which `start` sets to `false` on a Sofia Deployment so Sablier does not wake it while its Twin holds the data. Every object `start` creates carries `app.kubernetes.io/managed-by=homelab-maintenance` and `maintenance.viktorbarzin.me/app=<ns>.<deploy>`.
 
 ## Outside calls
 
@@ -224,10 +309,10 @@ Each outside call gets one attempt. A 401, 403 or 429 from Cloudflare stops the 
 | Service | Calls |
 |---|---|
 | Cloudflare API | The first marker read of a run makes 2 calls: list the KV namespaces to find `maintenance-marker`, then read the key. The CLI keeps the namespace ID for the run, so each later read is 1 call. The gate makes none. `start` writes the key once and `end` deletes it once. Auth is the global key in `secret/platform#cloudflare_api_key`, the one the Cloudflare provider uses |
-| HA London | `check` and the `start` preflight read the plug state once. `wake` makes 1 call to switch it on, then waits on the node, not on HA. `precision-off` makes 1 call to switch it off and reads the state to check it |
+| HA London | `check` and the `start` preflight read the plug state once. `wake` makes 1 call to switch it on, then waits on the node, not on HA. `precision-off` makes 1 call to switch it off, then reads the state until it is off, for up to 60 s, because HA reports the new state a few seconds late (**wake.plug**) |
 | Prometheus | `check` and the `start` preflight make 1 query for database sizes, through `prometheus-query.viktorbarzin.lan` |
 | Public DNS | the scan resolves env literals and ConfigMap values through `precision.resolvers`, once per name per run. Never Secret values |
-| Public HTTP | `public-gate`: one request per moved host that the gates do not skip, Authentik's health path, and `precision.unlisted_probe`, resolved through the public resolvers to reach Cloudflare's edge |
+| Public HTTP | `public-gate`: one request per moved host that the gates do not skip, Authentik's health path, and `precision.unlisted_probe`, resolved through the public resolvers to reach Cloudflare's edge. A Drill batch's probes: one request per moved host before it opens and after `end`, up to 12 per app after its switch, and one per Protected app host every 30 s while a `drill` verb or `end` runs |
 
 ## Accepted limits
 

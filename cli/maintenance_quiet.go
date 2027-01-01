@@ -1,0 +1,197 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The quiet gate (spec 005 start.quiet-gate): start and drill outage refuse
+// while a user of the devvm other than the operator was active in the last
+// mtQuietWindow. Activity is a Claude, Codex or Pi session file written, or
+// tmux activity. The reads run as each user with sudo -n, because homes
+// are private.
+
+// mtQuietWindow is how recent activity must be to count.
+const mtQuietWindow = 30 * time.Minute
+
+// mtQuietMap is the file that lists the devvm's users, generated from
+// roster.yaml by t3-provision-users.
+const mtQuietMap = "/etc/ttyd-user-map"
+
+// mtQuietSessionDirs are the agent session trees under a user's home.
+var mtQuietSessionDirs = []string{".claude/projects", ".codex/sessions", ".pi/agent/sessions"}
+
+// mtQuietProbe says whether user was active in the last mtQuietWindow, and
+// why. An error means it could not tell.
+type mtQuietProbe func(ctx context.Context, user string) (active bool, why string, err error)
+
+// mtQuietRun runs argv on the devvm and returns its stdout and stderr.
+type mtQuietRun func(ctx context.Context, argv ...string) (stdout, stderr string, err error)
+
+// mtParseUserMap returns the OS users of /etc/ttyd-user-map, whose lines
+// are "<authuser>=<osuser>", unique and sorted. Blank lines, comments and
+// lines without an OS user are skipped.
+func mtParseUserMap(raw []byte) []string {
+	var users []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		_, osUser, ok := strings.Cut(line, "=")
+		if osUser = strings.TrimSpace(osUser); ok && osUser != "" {
+			users = append(users, osUser)
+		}
+	}
+	slices.Sort(users)
+	return slices.Compact(users)
+}
+
+// mtQuietGate refuses while a user in mapPath other than operator is
+// active, and names each one. A missing or empty map, or a read that
+// fails, refuses too: the gate cannot tell who is online.
+func mtQuietGate(ctx context.Context, mapPath, operator string, probe mtQuietProbe) error {
+	const override = "pass --despite-users to go ahead anyway"
+	raw, err := os.ReadFile(mapPath)
+	if err != nil {
+		return fmt.Errorf("quiet gate: cannot tell who is online: %v; %s", err, override)
+	}
+	users := mtParseUserMap(raw)
+	if len(users) == 0 {
+		return fmt.Errorf("quiet gate: cannot tell who is online: %s lists no users; %s", mapPath, override)
+	}
+	var active, failed []string
+	for _, u := range users {
+		if u == operator {
+			continue
+		}
+		on, why, err := probe(ctx, u)
+		switch {
+		case err != nil:
+			failed = append(failed, fmt.Sprintf("%s (%v)", u, err))
+		case on:
+			active = append(active, fmt.Sprintf("%s (%s)", u, why))
+		}
+	}
+	var parts []string
+	if len(active) > 0 {
+		parts = append(parts, fmt.Sprintf("active in the last %d min: %s",
+			int(mtQuietWindow.Minutes()), strings.Join(active, ", ")))
+	}
+	if len(failed) > 0 {
+		parts = append(parts, "cannot tell whether these users are online: "+strings.Join(failed, ", "))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("quiet gate: %s; wait for them or %s", strings.Join(parts, "; "), override)
+}
+
+// newMtQuietProbe is the real probe: sudo -n on the devvm, homes from the
+// password database, the system clock.
+func newMtQuietProbe() mtQuietProbe {
+	home := func(name string) (string, error) {
+		u, err := user.Lookup(name)
+		if err != nil {
+			return "", err
+		}
+		return u.HomeDir, nil
+	}
+	return mtQuietProbeWith(mtQuietExec, home, time.Now)
+}
+
+// mtQuietFindScript runs as the user: it keeps the session trees that
+// exist, because a user who never ran Codex has no ~/.codex, and stops at
+// the first entry changed inside the window. -H follows a tree that is a
+// symlink. Its arguments are the trees; none is interpolated.
+var mtQuietFindScript = `n=$#
+for d do [ -d "$d" ] && set -- "$@" "$d"; done
+shift "$n"
+[ "$#" -eq 0 ] || exec find -H "$@" -mmin -` + strconv.Itoa(int(mtQuietWindow.Minutes())) + ` -print -quit`
+
+// mtQuietProbeWith builds the probe from its effects, for tests.
+func mtQuietProbeWith(run mtQuietRun, home func(string) (string, error), now func() time.Time) mtQuietProbe {
+	return func(ctx context.Context, name string) (bool, string, error) {
+		dir, err := home(name)
+		if err != nil {
+			return false, "", err
+		}
+		as := []string{"sudo", "-n", "-u", name, "--"}
+		var why []string
+
+		find := append(slices.Clone(as), "sh", "-c", mtQuietFindScript, "sh")
+		for _, d := range mtQuietSessionDirs {
+			find = append(find, filepath.Join(dir, d))
+		}
+		out, _, err := run(ctx, find...)
+		if err != nil {
+			return false, "", fmt.Errorf("reading session files: %w", err)
+		}
+		if path := strings.TrimSpace(out); path != "" {
+			why = append(why, fmt.Sprintf("session file %s changed in the last %d min", path, int(mtQuietWindow.Minutes())))
+		}
+
+		out, stderr, err := run(ctx, append(slices.Clone(as), "tmux", "list-sessions", "-F", "#{session_activity}")...)
+		if err != nil && !mtTmuxNoServer(stderr) {
+			return false, "", fmt.Errorf("reading tmux sessions: %w: %s", err, strings.TrimSpace(stderr))
+		}
+		if err == nil {
+			last, err := mtTmuxLastActivity(out)
+			if err != nil {
+				return false, "", err
+			}
+			if ago := now().Sub(last); !last.IsZero() && ago < mtQuietWindow {
+				why = append(why, fmt.Sprintf("tmux activity %s ago", ago.Round(time.Minute)))
+			}
+		}
+		return len(why) > 0, strings.Join(why, ", "), nil
+	}
+}
+
+// mtTmuxNoServer is true when tmux failed only because the user runs no
+// tmux server: no socket, or a stale one.
+func mtTmuxNoServer(stderr string) bool {
+	return strings.Contains(stderr, "no server running") || strings.Contains(stderr, "error connecting to")
+}
+
+// mtTmuxLastActivity returns the newest session_activity, in Unix seconds
+// one per line, or the zero time when there are no sessions.
+func mtTmuxLastActivity(out string) (time.Time, error) {
+	var last time.Time
+	for _, line := range strings.Fields(out) {
+		sec, err := strconv.ParseInt(line, 10, 64)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("reading tmux sessions: session_activity %q is not a time", line)
+		}
+		if t := time.Unix(sec, 0); t.After(last) {
+			last = t
+		}
+	}
+	return last, nil
+}
+
+// mtQuietExec is the real mtQuietRun.
+func mtQuietExec(ctx context.Context, argv ...string) (string, string, error) {
+	if len(argv) == 0 {
+		return "", "", errors.New("empty command")
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		err = fmt.Errorf("%s: %w: %s", strings.Join(argv[:min(len(argv), 6)], " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), stderr.String(), err
+}

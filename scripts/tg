@@ -218,8 +218,10 @@ done
 # maintenance window is open, the Moved apps run on the island, and a plan or
 # apply here would act on the Sofia copy that the window replaces. Every op
 # that reads or writes state is refused on every stack when the Vault marker
-# secret/maintenance is set or cannot be read. init, validate and fmt still
-# run. Each gated op costs one Vault read and no Cloudflare call.
+# secret/maintenance is set or cannot be read; during drill trial nothing
+# is refused, and during drill app or nice-to-have only stacks that name a
+# moved namespace are (gate.drill-scoped). init, validate and fmt still run. Each gated op costs
+# one Vault read and no Cloudflare call.
 if { $is_tf_op || $is_mutating; } && [ -n "$STACK_NAME" ]; then
   if ! "$REPO_ROOT/scripts/maintenance-gate.py" stack "$STACK_NAME"; then
     echo "ERROR: stack '$STACK_NAME' was refused by the maintenance gate; its reason is above (docs/runbooks/maintenance-window.md)." >&2

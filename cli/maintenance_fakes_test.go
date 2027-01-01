@@ -410,3 +410,7 @@ func (m *fakeMtMarker) Clear(context.Context) error {
 	m.writes = append(m.writes, "clear")
 	return nil
 }
+func (m *fakeMtMarker) ClearVault(context.Context) error {
+	m.writes = append(m.writes, "clear vault")
+	return nil
+}

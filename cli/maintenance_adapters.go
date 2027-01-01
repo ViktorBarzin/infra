@@ -262,6 +262,12 @@ func (m *mtMarkerStore) Clear(ctx context.Context) error {
 	if status != http.StatusOK && status != http.StatusNotFound {
 		return fmt.Errorf("marker: Workers KV DELETE answered %d: %s", status, body)
 	}
+	return m.ClearVault(ctx)
+}
+
+// ClearVault writes active=false and keeps the record and the keys it does
+// not own. It sends nothing to Cloudflare.
+func (m *mtMarkerStore) ClearVault(context.Context) error {
 	data, _, err := m.kv.Get(m.cfg.VaultPath)
 	if err != nil && !errors.Is(err, errFleetNotFound) {
 		return fmt.Errorf("marker: vault %s: %w", m.cfg.VaultPath, err)
