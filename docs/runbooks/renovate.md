@@ -182,7 +182,7 @@ A second CronJob, `renovate/renovate-apps`, updates first-party app repos: their
 | Repo list | `repositories` in that file, 46 repos, processed in order: the five that carried CVE-2026-111497 on 2026-12-08 (trading, broker-sync, job-hunter, stremio-nvenc, insta2spotify), the five app-stack repos (`viktor/tasks` since 2026-10-16; datenight, trip-reel and cloud since 2026-11-14; wealth since 2026-11-24), every other image repo (2026-12-08), the ten apps added on 2027-01-01 (basket, bite-to-watch, chess-coach, freedify, ha-fleet-manager, jobs, recruiter-responder, tatkovagradina, agentmd, terminal-lobby), and chesscom-streak and tv last |
 | Coverage | `scripts/check-renovate-coverage.sh` (GitHub workflow `lint-renovate-coverage.yml`) fails a push when a repo in `stacks/ci-route/repos.txt` is neither in `repositories` nor in `stacks/renovate/files/not-renovated.txt` with its reason (app-stack, app-template, portal-immich-frame, telemetry) |
 | Schedule and kill switch | `variable "apps_schedule"` (`47 */6 * * *`, the same minute as the 3-hourly infra job) and `variable "apps_suspended"` in `stacks/renovate/main.tf` |
-| Cache (repo clones, lookups, the OSV database, the Bun binary) | PVC `renovate/renovate-apps-cache`, 5Gi with autoresize to 20Gi, no backup |
+| Cache (lookups, the OSV database, the Bun binary; the repo in progress) | PVC `renovate/renovate-apps-cache`, 5Gi with autoresize to 20Gi, no backup. Each repo is cloned fresh and deleted when the run moves on (`persistRepoData: false`): kept clones held every Bun app's `node_modules` and outgrew the 20Gi cap |
 | Metrics | Pushgateway `job="renovate"`, `instance="apps"`; no alert reads it yet |
 
 Policy, from ADR-0001:

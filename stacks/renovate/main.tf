@@ -473,7 +473,8 @@ resource "kubernetes_config_map" "renovate_apps" {
   }
 }
 
-# Repo clones, lookup cache, the OSV database and the Bun binary containerbase
+# The clone of the repo in progress (config-apps.js deletes each when it moves
+# on), lookup cache, the OSV database and the Bun binary containerbase
 # installs (binarySource=install). Public data, rebuilt by the next run if
 # lost, so no backup. Separate from renovate-cache: both are RWO, and sharing
 # one would tie the two jobs to the same node.

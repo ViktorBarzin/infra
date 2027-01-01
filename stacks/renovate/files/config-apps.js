@@ -118,7 +118,14 @@ module.exports = {
 
   baseDir: '/tmp/renovate',
   cacheDir: '/tmp/renovate/cache',
-  persistRepoData: true,
+  // Each repo is cloned fresh and its directory deleted when Renovate moves
+  // on. Kept clones held every Bun app's node_modules from its lock file
+  // updates (tv 1.6 GB, bite-to-watch 1.1 GB, 7.8 GB over 8 apps on
+  // 2027-01-01), so 46 apps outgrew the volume's 20 GiB cap and a run
+  // stopped with ENOSPC. All the app repos' git data is about 0.5 GB, cloned
+  // from the in-cluster Forgejo; the repository cache below still spares
+  // Renovate from re-reading unchanged branches.
+  persistRepoData: false,
   repositoryCache: 'enabled',
 
   // Bun for bun.lock updates. `install` makes containerbase download the exact
