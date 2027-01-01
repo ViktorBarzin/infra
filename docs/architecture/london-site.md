@@ -793,7 +793,9 @@ time, so falling asleep after midnight counts for the evening before.
   then 36673). `/set_users.cgi` there changes the password, and the camera
   applies it only after `/reboot.cgi`. ONVIF answers on 10080.
 - **Frigate poll**: the REST sensor `sensor.day_kitchen_first_sighting` asks
-  `/api/events` for the first `Viktor` sighting since Wake every 30 s. It reads
+  `/api/events` for the first `Viktor` sighting since Wake every 5 minutes;
+  the step records the event's own start time,
+  so the interval only delays it. It reads
   `none` when there is none and `error` when Frigate does not answer. It calls
   `https://10.0.20.203` with `Host: frigate-london.viktorbarzin.lan` and basic
   auth as `ha-london` (password in Vault `secret/frigate` and in the Pi's
@@ -839,9 +841,14 @@ person comes into the kitchen. Package `/homeassistant/packages/kitchen_people.y
   alert gets their own push. Frigate's own web push is not used: it sends
   when the alert opens, before a face is matched, and not again when the name
   arrives, and its only repeat filter is a cooldown per camera.
-- `sensor.kitchen_people` polls `/api/review?cameras=london_kitchen&severity=alert`
-  every 10 s, by the same route and login as the Day timeline poll. Its state
-  lists `<alert id>=<name>`. Automation `kitchen_people_push` pushes;
+- `sensor.kitchen_people` is a trigger-based template sensor fed by MQTT
+  topic `frigate/reviews` (messages `new`, `update`, `end`, one per change of
+  a review item), filtered to camera `london_kitchen`, severity `alert` and
+  zone `kitchen`. Frigate publishes to ha-sofia's broker; the London router's
+  Mosquitto bridges in that one topic ("Frigate bridge" above), so nothing
+  polls Frigate. A 5-second local re-render turns a nameless alert into
+  `other` 45 s after it started. Attribute `reviews` holds the alerts of the
+  last 10 minutes. Its state lists `<alert id>=<name>`. Automation `kitchen_people_push` pushes;
   `input_text.kitchen_push_last` holds the start of the alert each name last
   pushed for.
 - Add a person: `POST /api/faces/<name>/create`, then

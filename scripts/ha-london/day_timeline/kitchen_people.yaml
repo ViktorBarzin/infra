@@ -9,6 +9,11 @@
 #   no name       -> "I saw another person in the kitchen."
 # Each name pushes once per alert. The face library itself (who is in it, the
 # photos) lives in Frigate only, never in this repo.
+#
+# Frigate publishes each review item on MQTT topic frigate/reviews (type new,
+# update, end) to ha-sofia's broker. The London router's Mosquitto, which this
+# MQTT integration uses, bridges in that one topic (infra
+# scripts/london-flint/provision.sh). So nothing here polls Frigate.
 # Docs: docs/architecture/london-site.md, "Kitchen people".
 
 input_text:
@@ -18,58 +23,84 @@ input_text:
     name: Kitchen people last push
     max: 255
 
-rest:
-  # Same route and login as the Day timeline poll (packages/day_timeline.yaml):
-  # ingress frigate-london, basic auth as ha-london, kitchen camera only.
-  # /api/review returns alerts still open plus those that ended after "after".
-  - resource_template: >-
-      https://10.0.20.203/api/review?cameras=london_kitchen&severity=alert&limit=5&after={{ (now().timestamp() - 600) | int }}
-    headers:
-      Host: frigate-london.viktorbarzin.lan
-    authentication: basic
-    username: ha-london
-    password: !secret frigate_ha_london_password
-    verify_ssl: false
-    scan_interval: 10
-    timeout: 8
+template:
+  - triggers:
+      # Only the kitchen camera's alerts reach the template.
+      - trigger: mqtt
+        topic: frigate/reviews
+        value_template: "{{ value_json.after.camera }}/{{ value_json.after.severity }}"
+        payload: london_kitchen/alert
+        id: review
+      # A local re-render, no request: an alert with no name becomes "other"
+      # 45 s after it started, even if Frigate sends nothing in between.
+      - trigger: time_pattern
+        seconds: "/5"
+        id: tick
     sensor:
       # State: "<alert id>=<name>" for each name on each alert, oldest alert
       # first, joined by ";". An alert with no name 45 s after it started, or
       # once it ended, gives "<alert id>=other". The alert id starts with its
       # start time in epoch seconds.
+      # Attribute reviews: the alerts of the last 10 minutes seen in zone
+      # kitchen, id -> [start, end or 0, names]. Both templates build it the
+      # same way from the previous value (this) and the message, because
+      # "this" is not defined in a trigger block's variables.
       - name: Kitchen people
-        unique_id: kitchen_people
-        value_template: >-
-          {%- if value_json is not defined or value_json is not list -%} error
-          {%- else -%}
+        unique_id: kitchen_people_mqtt
+        attributes:
+          reviews: >-
             {%- set t = now().timestamp() -%}
-            {%- set ns = namespace(out=[]) -%}
-            {%- for r in value_json | sort(attribute='start_time') -%}
-              {%- set names = r.data.sub_labels | default([]) -%}
-              {%- if names -%}
-                {%- for n in names -%}{%- set ns.out = ns.out + [r.id ~ '=' ~ n] -%}{%- endfor -%}
-              {%- elif r.end_time or t - r.start_time > 45 -%}
-                {%- set ns.out = ns.out + [r.id ~ '=other'] -%}
-              {%- endif -%}
+            {%- set ns = namespace(d={}) -%}
+            {%- for id, r in (this.attributes.reviews | default({}, true)).items()
+                if not r[1] or r[1] > t - 600 -%}
+              {%- set ns.d = dict(ns.d, **{id: r}) -%}
             {%- endfor -%}
-            {{ ns.out | join(';') if ns.out else 'none' }}
+            {%- if trigger.id == 'review' -%}
+              {%- set a = trigger.payload_json.after -%}
+              {%- if 'kitchen' in (a.data.zones | default([])) or a.id in ns.d -%}
+                {%- set ns.d = dict(ns.d, **{a.id: [a.start_time, a.end_time or 0, a.data.sub_labels | default([])]}) -%}
+              {%- endif -%}
+            {%- endif -%}
+            {{ ns.d }}
+        state: >-
+          {%- set t = now().timestamp() -%}
+          {%- set ns = namespace(d={}) -%}
+          {%- for id, r in (this.attributes.reviews | default({}, true)).items()
+              if not r[1] or r[1] > t - 600 -%}
+            {%- set ns.d = dict(ns.d, **{id: r}) -%}
+          {%- endfor -%}
+          {%- if trigger.id == 'review' -%}
+            {%- set a = trigger.payload_json.after -%}
+            {%- if 'kitchen' in (a.data.zones | default([])) or a.id in ns.d -%}
+              {%- set ns.d = dict(ns.d, **{a.id: [a.start_time, a.end_time or 0, a.data.sub_labels | default([])]}) -%}
+            {%- endif -%}
           {%- endif -%}
+          {%- set out = namespace(l=[]) -%}
+          {%- for id, r in ns.d.items() | sort(attribute='1.0') -%}
+            {%- if r[2] -%}
+              {%- for n in r[2] -%}{%- set out.l = out.l + [id ~ '=' ~ n] -%}{%- endfor -%}
+            {%- elif r[1] or t - r[0] > 45 -%}
+              {%- set out.l = out.l + [id ~ '=other'] -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ out.l | join(';') if out.l else 'none' }}
 
 automation:
   - id: kitchen_people_push
     alias: Kitchen people - push when a person comes in
     description: >-
       Push to Viktor's iPhone once per name per Frigate alert on the London
-      kitchen camera. sensor.kitchen_people polls Frigate's alerts;
-      input_text.kitchen_push_last stops a second push for the same alert.
+      kitchen camera. sensor.kitchen_people follows Frigate's alerts over
+      MQTT; input_text.kitchen_push_last stops a second push for the same alert.
     mode: queued
     triggers:
       - trigger: state
         entity_id: sensor.kitchen_people
+        to: ~
     conditions:
       - condition: template
         value_template: >-
-          {{ trigger.to_state.state not in ['none', 'error', 'unknown', 'unavailable'] }}
+          {{ trigger.to_state.state not in ['none', 'unknown', 'unavailable'] }}
     actions:
       - variables:
           last: "{{ states('input_text.kitchen_push_last') | from_json(default={}) }}"
