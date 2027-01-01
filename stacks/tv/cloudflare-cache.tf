@@ -1,12 +1,6 @@
 # Zone-wide Cloudflare cache settings filed under tv, the stack that asked for
 # them. The zone's Cache Rules (http_request_cache_settings) moved to the zone
 # owner, stacks/cloudflared/modules/cloudflared/cache_rules.tf.
-removed {
-  from = cloudflare_ruleset.tv_cache
-  lifecycle {
-    destroy = false
-  }
-}
 
 # ---------------------------------------------------------------------------
 # SMART TIERED CACHE. This setting is ZONE-WIDE, not f1-only.

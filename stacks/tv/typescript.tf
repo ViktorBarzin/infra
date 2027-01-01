@@ -132,6 +132,9 @@ locals {
       # viewer's video goes through the Relays, Server preloads included.
       { name = "UPSTREAM_COPY_MAX_MB", value = "768", secret = null, key = null, optional = null, field = null },
       { name = "PRELOAD_EDGE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
+      # Preload warming through Cloudflare is off until the Cloudflare-route
+      # gate ships in the tv repo; that change removes this line.
+      { name = "PRELOAD_CF_WARM_MBPS", value = "0", secret = null, key = null, optional = null, field = null },
       { name = "TRANSCODER_URL", value = local.ts_transcoder_url, secret = null, key = null, optional = null, field = null },
       { name = "TRANSCODE_SOURCE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
       { name = "CONTROL_URL", value = local.ts_control_url, secret = null, key = null, optional = null, field = null },

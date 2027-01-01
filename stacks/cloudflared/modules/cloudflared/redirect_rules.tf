@@ -79,5 +79,26 @@ resource "cloudflare_ruleset" "redirect_rules" {
         }
       }
     },
+    # www has no record of its own: the zone's proxied `*` CNAME covers it, so
+    # every request reaches the edge and this rule. Without it www fell
+    # through to the tunnel and cost an origin request for a host nothing
+    # serves.
+    {
+      ref         = "www_to_apex"
+      description = "www.viktorbarzin.me goes to the same path and query on viktorbarzin.me"
+      expression  = "(http.host eq \"www.viktorbarzin.me\")"
+      action      = "redirect"
+      enabled     = true
+
+      action_parameters = {
+        from_value = {
+          status_code           = 308
+          preserve_query_string = true
+          target_url = {
+            expression = "concat(\"https://viktorbarzin.me\", http.request.uri.path)"
+          }
+        }
+      }
+    },
   ]
 }
