@@ -164,27 +164,16 @@ resource "kubernetes_deployment" "plotting-book" {
               }
             }
           }
+          # Authentik forward-auth (module.ingress, auth = "required") signs
+          # people in before they reach the app. The app turns the
+          # X-Authentik-* headers Traefik sets into its own session, so there
+          # is no second login. Traefik strips client-sent X-Authentik-*
+          # headers (traefik stack, strip-client-identity), which is what
+          # makes them safe to trust. This replaced direct Google sign-in
+          # on 2027-01-01.
           env {
-            name = "GOOGLE_CLIENT_ID"
-            value_from {
-              secret_key_ref {
-                name = "plotting-book-secrets"
-                key  = "google_client_id"
-              }
-            }
-          }
-          env {
-            name = "GOOGLE_CLIENT_SECRET"
-            value_from {
-              secret_key_ref {
-                name = "plotting-book-secrets"
-                key  = "google_client_secret"
-              }
-            }
-          }
-          env {
-            name  = "GOOGLE_CALLBACK_URL"
-            value = "https://plotting-book.viktorbarzin.me/api/auth/google/callback"
+            name  = "TRUST_AUTH_PROXY"
+            value = "true"
           }
           env {
             name  = "DB_PATH"
@@ -291,7 +280,7 @@ module "ingress" {
   name            = "plotting-book"
   tls_secret_name = var.tls_secret_name
 
-  custom_content_security_policy = "default-src 'self' blob: data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob: https://accounts.google.com; form-action 'self' https://accounts.google.com; frame-ancestors 'self' *.viktorbarzin.me viktorbarzin.me"
+  custom_content_security_policy = "default-src 'self' blob: data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob:; form-action 'self'; frame-ancestors 'self' *.viktorbarzin.me viktorbarzin.me"
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Plotting Book"
