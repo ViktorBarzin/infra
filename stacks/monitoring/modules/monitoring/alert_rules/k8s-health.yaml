@@ -685,7 +685,18 @@ groups:
       # it never reads again, and its IO stall is the wait on those one-pass
       # NFS reads: 0.06 peak on the 2026-12-30 run, 0.52 on 2026-12-31.
       # The restore's cost to live services shows up where it lands: in
-      # HDDSaturated on sdd and in the CNPG primary's own stall.
+      # HDDSaturated on sdd.
+      # dbaas is skipped while a restore pod (restore-*) runs in
+      # pg-restore-test (2027-01-01). A full restore writes the whole ~30 GB
+      # pgdata to the uncapped scratch class on sdd, the same disk as the
+      # live CNPG volumes, and the primary (pinned at its limit by page
+      # cache of 32 GB of data) stalls on it: 41-53% on the manual run of
+      # 2027-01-01 02:15-02:35 while sdd sat 93-99% busy, 0.08 once the
+      # base copy ended and WAL replay began. Viktor accepted that load
+      # (412efb243: the capped classes made CNPG's 5 s recovery check fail)
+      # and runs the full test monthly at 04:00, so during a restore this
+      # alert only restates a known, accepted cost. Outside a restore the
+      # primary is alerted as before.
       - alert: ContainerMemoryThrashing
         expr: |
           max by (namespace, container) (
@@ -697,6 +708,8 @@ groups:
               max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"})
             ) > 0.97
           )
+          unless on (namespace)
+          label_replace(count(kube_pod_status_phase{namespace="pg-restore-test", pod=~"restore-.+", phase=~"Pending|Running"} > 0), "namespace", "dbaas", "", "")
         for: 5m
         keep_firing_for: 15m
         labels:
