@@ -54,27 +54,33 @@ groups:
           summary: "Garage bucket pg-cluster-v18-wal is {{ $value | humanizePercentage }} of its quota"
           description: "The WAL archive is above 80% of its 160 GiB quota. Above the planned peak (about 130 GB) the WAL volume grew or retention is not deleting old bases. Check the newest Backups (kubectl -n dbaas get backups) and the sidecar log for retention errors; raising quota_gib in stacks/garage local.app_buckets also needs room in the SAS pool (SASThinPoolFilling) and the data PVC's storage_limit. Runbook: docs/runbooks/garage.md, \"Storage cost\"."
       - alert: PGRestoreTestFailed
-        # The weekly restore test (CronJob dbaas/pg-restore-test, Thursday)
-        # pushes pg_restore_test_success 1 or 0 on every run.
-        expr: pg_restore_test_success{job="pg-restore-test"} == 0
+        # CronJob dbaas/pg-restore-test (Thursday) pushes
+        # pg_restore_test_success 1 or 0 on every run, to the group of its
+        # mode: "check" (read-only copy check, most weeks) or "full" (a
+        # restore, first Thursday of a month).
+        expr: pg_restore_test_success{job="pg-restore-test", mode=~"check|full"} == 0
         for: 0m
         labels:
           severity: warning
           subsystem: postgres
         annotations:
-          summary: "The weekly Postgres restore test failed"
-          description: "pg-restore-test could not write its marker on the live primary or see that segment archived within 10 min, could not restore pg-cluster-v18 from the off-host copy of its WAL archive (/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal), or the restored data failed the marker check. Read the last Job's log (kubectl -n dbaas logs job/<latest pg-restore-test job>, and -c marker for the marker step) and check that the scratch namespace pg-restore-test is gone. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
+          summary: "The Postgres restore test ({{ $labels.mode }}) failed"
+          description: "pg-restore-test could not write its marker on the live primary or see that segment archived within 10 min, found the off-host copy of the WAL archive (/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal) unreadable or short of the target, or (mode full) could not restore pg-cluster-v18 from it or the restored data failed the marker check. Read the last Job's log (kubectl -n dbaas logs job/<latest pg-restore-test job>; -c marker and -c check for the init steps) and check that the scratch namespace pg-restore-test is empty. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
       - alert: PGRestoreTestStale
-        expr: (time() - pg_restore_test_last_success_timestamp{job="pg-restore-test"}) > 691200
+        # A full restore also proves the copy, so the weekly limit counts
+        # either mode's success; the monthly one counts full restores only.
+        expr: |
+          label_replace((time() - max by (job) (pg_restore_test_last_success_timestamp{job="pg-restore-test", mode=~"check|full"})) > 691200, "mode", "check", "", "")
+          or (time() - pg_restore_test_last_success_timestamp{job="pg-restore-test", mode="full"}) > 3110400
         for: 0m
         labels:
           severity: warning
           subsystem: postgres
         annotations:
-          summary: "The Postgres restore test last passed {{ $value | humanizeDuration }} ago (threshold: 8 days, weekly)"
-          description: "Nobody has proved for over a week that the WAL archive restores. Check the pg-restore-test CronJob and its last Job. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
+          summary: "The Postgres restore test ({{ $labels.mode }}) last passed {{ $value | humanizeDuration }} ago (threshold: 8 days for the weekly check, 36 days for the monthly restore)"
+          description: "Nobody has proved recently that the WAL archive's off-host copy is whole (check) or that it restores (full). Check the pg-restore-test CronJob and its last Job. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
       - alert: PGRestoreTestNeverRun
-        expr: absent(pg_restore_test_last_success_timestamp{job="pg-restore-test"})
+        expr: absent(pg_restore_test_last_success_timestamp{job="pg-restore-test", mode=~"check|full"})
         for: 48h
         labels:
           severity: warning

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Fake curl for tests/pg-restore-test.test.sh: a push (--data-binary) goes
-# to $PUSHED; any other call answers the Pushgateway JSON in $PGW.
+# to $PUSHED, and its URL to $PUSH_URL.
 case "$*" in
-  *--data-binary*) cat >"$PUSHED" ;;
-  *) echo "$PGW" ;;
+  *--data-binary*) cat >"$PUSHED"; echo "${*: -1}" >"$PUSH_URL" ;;
 esac

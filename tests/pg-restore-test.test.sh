@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Checks the pure helpers of stacks/dbaas/modules/dbaas/files/pg-restore-test.sh
-# (CronJob pg-restore-test): the recovery target taken from the Pushgateway's
-# garage-backup group, the marker verdict after a restore, and the marker
-# step's wait for the archiver (against a fake psql). The restore
-# itself runs only against the cluster (docs/runbooks/restore-postgresql.md).
-# Needs bash and jq.
+# (CronJob pg-restore-test): the weekly/monthly mode, the marker verdict after
+# a restore, the marker step's wait for the archiver (against a fake psql),
+# and how a failed step or a passing check is pushed. The copy check is
+# tests/pg-backup-check.test.py; the restore itself runs only against the
+# cluster (docs/runbooks/restore-postgresql.md). Needs bash.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR/..
@@ -15,15 +15,10 @@ expect() { # name want got
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want '$2', got '$3'"; FAILS=$((FAILS + 1)); fi
 }
 
-# The shape the Pushgateway answers on /api/v1/metrics (sampled 2026-12-26).
-pgw='{"status":"success","data":[
- {"labels":{"job":"mysql-backup"},"backup_last_success_timestamp":{"metrics":[{"labels":{"job":"mysql-backup"},"value":"1.7e+09"}]}},
- {"labels":{"job":"garage-backup"},
-  "backup_last_success_timestamp":{"time_stamp":"2026-12-26T10:48:05Z","type":"UNTYPED","metrics":[{"labels":{"instance":"","job":"garage-backup"},"value":"1.798282085e+09"}]},
-  "garage_backup_duration_seconds":{"metrics":[{"labels":{"instance":"","job":"garage-backup"},"value":"3545"}]}}]}'
-expect "target is 30 min before the run started" "$((1798282085 - 3545 - 1800))" "$(target_from_pushgateway "$pgw")"
-expect "no garage-backup group: no target" "" "$(target_from_pushgateway '{"data":[{"labels":{"job":"x"}}]}')"
-expect "no success pushed yet: no target" "" "$(target_from_pushgateway '{"data":[{"labels":{"job":"garage-backup"},"garage_backup_duration_seconds":{"metrics":[{"value":"5"}]}}]}')"
+expect "day 1: full restore" full "$(mode_for 1)"
+expect "day 7: full restore" full "$(mode_for 7)"
+expect "day 8: check" check "$(mode_for 8)"
+expect "day 31: check" check "$(mode_for 31)"
 
 t=1798270000
 verdict() { check_markers "$@" >/dev/null && echo pass || echo fail; }
@@ -52,23 +47,44 @@ expect "segment never archived: the log names it" 1 "$(grep -c 'segment 00000001
 # never fires.
 # Run the file as the CronJob does (bash <file>): a trap that reads main's
 # locals passes when main runs in a subshell of this one, and failed live.
-export PUSHED PGW="$pgw"
+export PUSHED PUSH_URL MODE
 PUSHED=$(mktemp)
+PUSH_URL=$(mktemp)
 set +e # sourcing the script turned errexit on in this shell
 run_main() {
   PATH="$HERE/tests/pg-restore-test:$PATH" RCLONE_IMAGE=rclone READY_TIMEOUT=0 \
     bash "$HERE/stacks/dbaas/modules/dbaas/files/pg-restore-test.sh" 2>&1
 }
 echo 0 >"$MARKER_DIR/rc"
-run_main >/dev/null
-expect "failed run exits non-zero" 1 "$?"
-expect "failed run pushes success 0" "pg_restore_test_success 0" "$(grep success "$PUSHED" 2>/dev/null)"
-expect "failed run pushes its target" "pg_restore_test_target_timestamp $((1798282085 - 3545 - 1800))" "$(grep target "$PUSHED" 2>/dev/null)"
+echo 0 >"$MARKER_DIR/check.rc"
+echo 1798276740 >"$MARKER_DIR/target"
+echo "12:00:00 copy PASS" >"$MARKER_DIR/check.log"
+MODE=full run_main >/dev/null
+expect "failed restore exits non-zero" 1 "$?"
+expect "failed restore pushes success 0" "pg_restore_test_success 0" "$(grep "^pg_restore_test_success " "$PUSHED" 2>/dev/null)"
+expect "failed restore pushes its target" "pg_restore_test_target_timestamp 1798276740" "$(grep target "$PUSHED" 2>/dev/null)"
+expect "failed restore pushes to the full group" 1 "$(grep -c '/metrics/job/pg-restore-test/mode/full$' "$PUSH_URL")"
+
 : >"$PUSHED"
+MODE=check run_main >/dev/null
+expect "passing check exits 0" 0 "$?"
+expect "passing check pushes success 1" "pg_restore_test_success 1" "$(grep "^pg_restore_test_success " "$PUSHED")"
+expect "passing check pushes its success time" 1 "$(grep -c last_success_timestamp "$PUSHED")"
+expect "passing check pushes to the check group" 1 "$(grep -c '/metrics/job/pg-restore-test/mode/check$' "$PUSH_URL")"
+
+: >"$PUSHED"
+echo 1 >"$MARKER_DIR/check.rc"
+echo "12:00:00 FAIL: WAL segment 0000001B0000006400000090 is missing" >"$MARKER_DIR/check.log"
+out=$(MODE=full run_main)
+expect "failed check fails the run before any restore" 1 "$(grep -c 'copy check failed: .*0000001B0000006400000090' <<<"$out")"
+expect "failed check pushes success 0" "pg_restore_test_success 0" "$(grep "^pg_restore_test_success " "$PUSHED")"
+
+: >"$PUSHED"
+echo 0 >"$MARKER_DIR/check.rc"
 echo 1 >"$MARKER_DIR/rc"
-expect "failed marker step fails the run before any restore" 1 "$(run_main | grep -c 'marker step failed')"
-expect "failed marker step pushes success 0" "pg_restore_test_success 0" "$(grep success "$PUSHED" 2>/dev/null)"
-rm -rf "$PUSHED" "$MARKER_DIR"
+expect "failed marker step fails the run" 1 "$(MODE=check run_main | grep -c 'marker step failed')"
+expect "failed marker step pushes success 0" "pg_restore_test_success 0" "$(grep "^pg_restore_test_success " "$PUSHED" 2>/dev/null)"
+rm -rf "$PUSHED" "$PUSH_URL" "$MARKER_DIR"
 
 if [ "$FAILS" -ne 0 ]; then echo "$FAILS failed"; exit 1; fi
 echo "PASS: pg-restore-test helpers"

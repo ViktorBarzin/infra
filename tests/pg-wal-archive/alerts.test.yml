@@ -16,10 +16,17 @@ tests:
         values: '80x60'
       - series: 'garage_bucket_quota_bytes{job="garage-backup",bucket="pg-cluster-v18-wal"}'
         values: '160x60'
-      - series: 'pg_restore_test_success{job="pg-restore-test"}'
+      - series: 'pg_restore_test_success{job="pg-restore-test",mode="check"}'
         values: '1x60'
-      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test"}'
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test",mode="check"}'
         values: '-86400x60'
+      - series: 'pg_restore_test_success{job="pg-restore-test",mode="full"}'
+        values: '1x60'
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test",mode="full"}'
+        values: '-2592000x60'
+      # The group the test pushed before it had modes: ignored.
+      - series: 'pg_restore_test_success{job="pg-restore-test"}'
+        values: '0x60'
     alert_rule_test:
       - {eval_time: 59m, alertname: PGWalArchivingFailing, exp_alerts: []}
       - {eval_time: 59m, alertname: PGBaseBackupStale, exp_alerts: []}
@@ -85,22 +92,46 @@ tests:
         alertname: PGWalArchiveBucketNearQuota
         exp_alerts:
           - exp_labels: {severity: warning, subsystem: postgres, bucket: pg-cluster-v18-wal}
-  # The last restore test failed, and the last success is 9 days old.
+  # The last check failed, and the last success of either mode is 9 days old.
   - interval: 1m
     input_series:
-      - series: 'pg_restore_test_success{job="pg-restore-test"}'
+      - series: 'pg_restore_test_success{job="pg-restore-test",mode="check"}'
         values: '0x30'
-      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test"}'
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test",mode="check"}'
+        values: '-864000x30'
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test",mode="full"}'
         values: '-777600x30'
     alert_rule_test:
       - eval_time: 10m
         alertname: PGRestoreTestFailed
         exp_alerts:
-          - exp_labels: {severity: warning, subsystem: postgres, job: pg-restore-test}
+          - exp_labels: {severity: warning, subsystem: postgres, job: pg-restore-test, mode: check}
       - eval_time: 10m
         alertname: PGRestoreTestStale
         exp_alerts:
-          - exp_labels: {severity: warning, subsystem: postgres, job: pg-restore-test}
+          - exp_labels: {severity: warning, subsystem: postgres, job: pg-restore-test, mode: check}
+  # The week after a full restore: the check group is 14 days old, but the
+  # full restore passed 7 days ago, so nothing is stale.
+  - interval: 1m
+    input_series:
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test",mode="check"}'
+        values: '-1209600x30'
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test",mode="full"}'
+        values: '-604800x30'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: PGRestoreTestStale, exp_alerts: []}
+  # Checks pass weekly, but no full restore for 37 days.
+  - interval: 1m
+    input_series:
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test",mode="check"}'
+        values: '-86400x30'
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test",mode="full"}'
+        values: '-3196800x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PGRestoreTestStale
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: pg-restore-test, mode: full}
   # No restore test ever pushed: fires after 48h.
   - interval: 1h
     input_series:

@@ -171,39 +171,61 @@ kubectl -n garage exec deploy/garage -- /garage bucket info pg-cluster-v18-wal
 
 ## Restore test
 
-CronJob `dbaas/pg-restore-test`, Thursday 04:00 UTC. Its init container
-`marker` inserts a row in `verify_probe.wal_restore_marker` on the live
-primary, runs `pg_switch_wal()` and waits up to 10 minutes until
-`pg_stat_archiver` shows that segment archived; if not, the run fails. The
-main container then reads the last successful `garage-backup` run from the
-Pushgateway and restores to 30 minutes before that run started, from the
-off-host copy, into namespace `pg-restore-test`. The copy is last night's, so
-this run's marker is checked next week. Pass: the newest marker at or before
-the target (usually last week's) is present, no marker is after it, and
-`pg_dump` of `terraform_state` succeeds. A recovery that runs out of WAL
-before the target never becomes healthy (Postgres: `recovery ended before
-configured recovery target was reached`). It pushes `pg_restore_test_success`
-and `pg_restore_test_last_success_timestamp`.
+CronJob `dbaas/pg-restore-test`, Thursday 04:00 UTC, in one of two modes:
+`full` on the first Thursday of a month, `check` on the others. A full
+restore writes the whole data directory (about 30 GB) to sdd; the check
+writes nothing.
 
-Alerts: `PGRestoreTestFailed`, `PGRestoreTestStale`, `PGRestoreTestNeverRun`.
-Read the Job log (`kubectl -n dbaas logs job/<newest pg-restore-test job>`;
-the marker step's is `-c marker`).
-The log names the target and the marker it found. A leftover Cluster or
-Deployment in `pg-restore-test` is deleted by the next run. Run it with a
-chosen target by setting `TARGET_TIME` on a copy of the Job. The throwaway
-Cluster's volume (120Gi) is on `proxmox-lvm-encrypted-sas-scratch` (reclaim
-`Delete`), so its LV leaves the SAS pool with the Cluster; on a Retain class it
-stays behind as a Released PV. The class is uncapped: the restore takes about
-45 minutes and keeps sdd about 99% busy, so the live primary on the same disks
-is slow while it runs, which is why it runs at night. A capped volume (300 IOPS
-/ 40 MB/s and 150 / 20 were tried) makes a new backend start take longer than
-the 5 s connect timeout CNPG 1.30's full-recovery Job uses to poll
+Every run, the init container `marker` inserts a row in
+`verify_probe.wal_restore_marker` on the live primary, runs `pg_switch_wal()`
+and waits up to 10 minutes until `pg_stat_archiver` shows that segment
+archived; if not, the run fails. Then the init container `check`
+(`files/pg-backup-check.py`, in the Barman Cloud sidecar image) reads the
+off-host copy read-only. Its target is 30 minutes before the last successful
+`garage-backup` run started (Pushgateway). It picks the newest `DONE` base that
+ended before the target and reads its `data.tar.zst` to the end (zstd
+checksums, a whole tar with `PG_VERSION` and `global/pg_control`). It then
+follows the WAL from the base's `begin_wal`, on the timeline the newest
+`.history` file gives for each segment, and requires every segment to be
+there and to decompress to 16 MiB, up to the first one archived at or after
+the target. A missing segment is named in the log: a restore would stop
+there. A check run ends here.
+
+A full run then restores to the same target from the copy into namespace
+`pg-restore-test`. The copy is last night's, so this run's marker is checked
+by a later full run. Pass: the newest marker at or before the target (usually
+last week's) is present, no marker is after it, and `pg_dump` of
+`terraform_state` succeeds. A recovery that runs out of WAL before the target
+never becomes healthy (Postgres: `recovery ended before configured recovery
+target was reached`).
+
+Each run pushes `pg_restore_test_success` and
+`pg_restore_test_last_success_timestamp` to the Pushgateway group
+`job=pg-restore-test, mode=<check|full>`. Alerts: `PGRestoreTestFailed` (either
+mode), `PGRestoreTestStale` (no success of either mode for 8 days, or no full
+restore for 36), `PGRestoreTestNeverRun`. Read the Job log (`kubectl -n dbaas
+logs job/<newest pg-restore-test job>`; the init steps are `-c marker` and
+`-c check`). The log names the mode, the target, the base and the last WAL
+segment it reached.
+
+Run it by hand from a copy of the CronJob's Job, with `MODE=full` or
+`MODE=check` on the `test` container to choose the mode, and `TARGET_TIME`
+(ISO 8601) on the `check` container to choose the target. A leftover Cluster
+or Deployment in `pg-restore-test` is deleted by the next full run.
+
+The throwaway Cluster's volume (120Gi) is on
+`proxmox-lvm-encrypted-sas-scratch` (reclaim `Delete`), so its LV leaves the
+SAS pool with the Cluster; on a Retain class it stays behind as a Released PV.
+The class is uncapped: the restore takes about 45 minutes and keeps sdd about
+99% busy, so the live primary on the same disks is slow while it runs. That is
+why it runs at night and only monthly. A capped volume (300 IOPS / 40 MB/s and
+150 / 20 were tried) makes a new backend start take longer than the 5 s
+connect timeout CNPG 1.30's full-recovery Job uses to poll
 `pg_is_in_recovery()`, so the attempt fails as "instance in recovery". The
-script waits up to 3 hours (`READY_TIMEOUT`, Job deadline 4 hours).
-The throwaway Cluster runs with `fsync = off`: on the capped volume an fsync
-can wait close to a minute, and CNPG's full-recovery Job gives up on a 5 s
-connect timeout while it polls `pg_is_in_recovery()`, then retries by
-restoring the base again beside the old data until the volume is full.
+script waits up to 3 hours (`READY_TIMEOUT`, Job deadline 4 hours). The
+throwaway Cluster runs with `fsync = off`: an fsync can wait behind a
+restartpoint's sync, and CNPG's full-recovery Job then misses that 5 s
+connect timeout and retries by restoring the base again beside the old data.
 
 ### Long-lived migration snapshots — check these for anything older than 14 days
 Two uncompressed one-off dumps sit alongside the rolling ones and are **not**

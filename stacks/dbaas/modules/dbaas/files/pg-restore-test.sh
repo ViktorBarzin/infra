@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# CronJob pg-restore-test (stacks/dbaas/modules/dbaas/restore_test.tf), weekly.
-# Proves that pg-cluster-v18 restores from the OFF-HOST copy of its WAL
-# archive, the one garage-backup writes to /srv/nfs/cloud-buckets each night:
+# CronJob pg-restore-test (stacks/dbaas/modules/dbaas/restore_test.tf),
+# Thursdays. Proves that pg-cluster-v18 restores from the OFF-HOST copy of its
+# WAL archive, the one garage-backup writes to /srv/nfs/cloud-buckets each
+# night. Two modes (MODE overrides):
+#   check  most weeks: the init container "check" (pg-backup-check.py) reads
+#          the copy's base and WAL up to the target and writes nothing; steps
+#          1 and 5 below.
+#   full   the first Thursday of a month: all the steps below. A restore
+#          writes the whole ~30 GB data directory to sdd, so it runs monthly.
 #
 # pg-restore-test.sh marker   (init container, the cluster's image, psql)
 #   0. Insert a row in verify_probe.wal_restore_marker on the live primary,
@@ -10,7 +16,8 @@
 #      (ARCHIVE_WAIT seconds, then fail). The off-host copy gets the row the
 #      next night, so next week's run checks it.
 # pg-restore-test.sh          (main container, kubectl)
-#   1. Fail if the marker step failed ($MARKER_DIR/rc). Serve
+#   1. Fail if the marker step or the check failed ($MARKER_DIR/rc,
+#      $MARKER_DIR/check.rc); TARGET is the check's ($MARKER_DIR/target). Serve
 #      /srv/nfs/cloud-buckets/current/pg-cluster-v18-wal read-only as S3
 #      (rclone serve s3, Deployment rclone-s3 in namespace pg-restore-test).
 #   2. Bootstrap a one-instance throwaway Cluster there, with the source's
@@ -23,11 +30,12 @@
 #   3. In the restored verify_probe database, a wal_restore_marker row at or
 #      before TARGET (last week's run's) must be present, and none after it.
 #   4. pg_dump terraform_state to /dev/null.
-#   5. Push pg_restore_test_* to the Pushgateway (alerts PGRestoreTest*) and
-#      delete everything it made, success or not.
+#   5. Push pg_restore_test_* to the Pushgateway group mode=<mode> (alerts
+#      PGRestoreTest*) and delete everything it made, success or not.
 #
 # Runbook: docs/runbooks/restore-postgresql.md, "Restore test". Pure helpers
-# and the marker step are tested by tests/pg-restore-test.test.sh.
+# and the marker step are tested by tests/pg-restore-test.test.sh, the check
+# by tests/pg-backup-check.test.py.
 set -euo pipefail
 # A failed command inside $(...) fails the script too (write_marker).
 shopt -s inherit_errexit
@@ -51,17 +59,10 @@ MARKER_DIR="${MARKER_DIR:-/work}"
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 
-# target_from_pushgateway <pushgateway /api/v1/metrics JSON>: TARGET as epoch
-# seconds, 30 min before the newest successful garage-backup run started
-# (backup_last_success_timestamp - garage_backup_duration_seconds - 1800).
-# Empty when garage-backup has not pushed both.
-target_from_pushgateway() {
-  jq -r '
-    [.data[] | select(.labels.job == "garage-backup")] | first // {} |
-    (.backup_last_success_timestamp.metrics[0].value // "") as $end |
-    (.garage_backup_duration_seconds.metrics[0].value // "") as $dur |
-    if $end == "" or $dur == "" then "" else
-      (($end | tonumber) - ($dur | tonumber) - 1800 | floor | tostring) end' <<<"$1"
+# mode_for <day of month>: full on the first Thursday of a month (the
+# CronJob runs on Thursdays, so on days 1-7), check otherwise.
+mode_for() {
+  if [ "$1" -le 7 ]; then echo full; else echo check; fi
 }
 
 # check_markers <target epoch> <newest marker at or before target, epoch or
@@ -125,13 +126,15 @@ marker_step() {
 
 push() { # success duration target
   local now; now=$(date +%s)
+  # One group per mode, so a check's push does not hide the last full
+  # restore's timestamps (PGRestoreTestStale watches each).
   {
     echo "pg_restore_test_success $1"
     echo "pg_restore_test_duration_seconds $2"
     echo "pg_restore_test_target_timestamp ${3:-0}"
     echo "pg_restore_test_last_run_timestamp $now"
     [ "$1" = 1 ] && echo "pg_restore_test_last_success_timestamp $now"
-  } | curl -sf --data-binary @- "$PUSHGATEWAY/metrics/job/pg-restore-test" || log "WARN: Pushgateway push failed"
+  } | curl -sf --data-binary @- "$PUSHGATEWAY/metrics/job/pg-restore-test/mode/$mode" || log "WARN: Pushgateway push failed"
 }
 
 cleanup() {
@@ -145,38 +148,47 @@ cleanup() {
 # Globals: the EXIT trap runs after main's locals are gone.
 start=0
 target=""
+mode=""
 
 main() {
   local target_iso image key secret i phase pod newest after
   start=$(date +%s)
   target=""
+  mode=${MODE:-$(mode_for "$(date -u +%-d)")}
   on_exit() {
     local rc=$?
-    cleanup
+    # A check touches nothing in $NS; a manual full run may be using it.
+    [ "$mode" = check ] || cleanup
     [ "$rc" -eq 0 ] || push 0 $(( $(date +%s) - start )) "$target"
     exit "$rc"
   }
   trap on_exit EXIT
+  log "mode $mode"
 
-  [ -n "$RCLONE_IMAGE" ] || { echo "RCLONE_IMAGE is not set" >&2; exit 1; }
-  # A leftover from a killed run would block the names below.
-  cleanup
-
-  if [ -n "${TARGET_TIME:-}" ]; then
-    target=$(date -u -d "$TARGET_TIME" +%s)
-  else
-    target=$(target_from_pushgateway "$(curl -sf "$PUSHGATEWAY/api/v1/metrics")")
-  fi
-  [ -n "$target" ] || { echo "no successful garage-backup run in the Pushgateway; nothing to restore from" >&2; exit 1; }
-  target_iso=$(date -u -d "@$target" +%Y-%m-%dT%H:%M:%SZ)
-  image=$(kubectl -n "$SRC_NS" get cluster "$SRC" -o jsonpath='{.spec.imageName}')
-  log "target $target_iso, image $image"
-
+  target=$(cat "$MARKER_DIR/target" 2>/dev/null || true)
   [ "$(cat "$MARKER_DIR/rc" 2>/dev/null)" = 0 ] || {
     echo "marker step failed: $(cat "$MARKER_DIR/log" 2>/dev/null || echo 'no result')" >&2
     exit 1
   }
   log "marker written and archived: $(cat "$MARKER_DIR/marker")"
+  [ "$(cat "$MARKER_DIR/check.rc" 2>/dev/null)" = 0 ] || {
+    echo "copy check failed: $(cat "$MARKER_DIR/check.log" 2>/dev/null || echo 'no result')" >&2
+    exit 1
+  }
+  log "copy checked: $(tail -n 3 "$MARKER_DIR/check.log" | tr '\n' ' ')"
+
+  if [ "$mode" = check ]; then
+    push 1 $(( $(date +%s) - start )) "$target"
+    log "PASS (check) in $(( $(date +%s) - start ))s"
+    return
+  fi
+
+  [ -n "$RCLONE_IMAGE" ] || { echo "RCLONE_IMAGE is not set" >&2; exit 1; }
+  # A leftover from a killed run would block the names below.
+  cleanup
+  target_iso=$(date -u -d "@$target" +%Y-%m-%dT%H:%M:%SZ)
+  image=$(kubectl -n "$SRC_NS" get cluster "$SRC" -o jsonpath='{.spec.imageName}')
+  log "target $target_iso, image $image"
 
   key="restore$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   secret=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
