@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -186,6 +187,53 @@ func TestQuietGate_ProbeRunsBoundedReadsAsTheUser(t *testing.T) {
 	}
 	if got := r.calls[1].argv[5:]; !slices.Equal(got, []string{"tmux", "list-sessions", "-F", "#{session_activity}"}) {
 		t.Errorf("tmux argv = %v", got)
+	}
+}
+
+// start.quiet-gate: the find walks each session tree only as deep as its
+// session files, because a full walk of ~/.claude/projects (GBs, on the
+// disk etcd shares) is what the devvm scan guard forbids. A fresh file
+// deeper than that, such as a subagent transcript, is not read.
+func TestQuietGate_FindScriptIsDepthBounded(t *testing.T) {
+	home := t.TempDir()
+	mk := func(rel string, age time.Duration) {
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Now().Add(-age)
+		if err := os.Chtimes(p, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func() string {
+		args := []string{"-c", mtQuietFindScript, "sh"}
+		for _, tr := range mtQuietSessionTrees {
+			args = append(args, tr.arg(home))
+		}
+		out, err := exec.Command("sh", args...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	mk(".claude/projects/p/old.jsonl", 2*time.Hour)
+	mk(".claude/projects/p/s1/subagents/agent-a.jsonl", time.Minute)
+	mk(".codex/sessions/2027/01/01/old.jsonl", 2*time.Hour)
+	if got := run(); got != "" {
+		t.Fatalf("found %q below the session depth or outside the window", got)
+	}
+	mk(".codex/sessions/2027/01/01/new.jsonl", time.Minute)
+	if got := run(); !strings.HasSuffix(got, ".codex/sessions/2027/01/01/new.jsonl") {
+		t.Fatalf("codex session: got %q", got)
+	}
+	mk(".pi/agent/sessions/--home--/new.jsonl", time.Minute)
+	mk(".claude/projects/p/new.jsonl", time.Minute)
+	if got := run(); got == "" {
+		t.Fatal("no recent session found")
 	}
 }
 

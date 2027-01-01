@@ -285,7 +285,7 @@ A `systemd-run --on-active=30min` timer on the Precision deletes the table, so t
 
 ### The quiet gate
 
-`start` and `drill outage` refuse while another user of the devvm is active (**start.quiet-gate**). The users are those in `/etc/ttyd-user-map`, minus the operator. For each, the CLI runs as that user with `sudo -n -u`: a bounded `find -mmin -30 -print -quit` under `~/.claude/projects`, `~/.codex/sessions` and `~/.pi/agent/sessions`, and `tmux list-sessions` with `session_activity`. Any hit in the last 30 minutes makes the user active, so a running agent counts. The refusal names the users; `--despite-users` overrides it. A missing map or a failed read refuses, because the CLI cannot tell who is online.
+`start` and `drill outage` refuse while another user of the devvm is active (**start.quiet-gate**). The users are those in `/etc/ttyd-user-map`, minus the operator. For each, the CLI runs as that user with `sudo -n -u`: a `find -mmin -30 -print -quit` for session files under `~/.claude/projects` and `~/.pi/agent/sessions` (depth 2) and `~/.codex/sessions` (depth 4), no deeper, because the devvm scan guard forbids a full walk of `~/.claude/projects`, and `tmux list-sessions` with `session_activity`. Any hit in the last 30 minutes makes the user active, so a running agent counts. The refusal names the users; `--despite-users` overrides it. A missing map or a failed read refuses, because the CLI cannot tell who is online.
 
 ## State and resumability
 

@@ -28,8 +28,26 @@ const mtQuietWindow = 30 * time.Minute
 // roster.yaml by t3-provision-users.
 const mtQuietMap = "/etc/ttyd-user-map"
 
-// mtQuietSessionDirs are the agent session trees under a user's home.
-var mtQuietSessionDirs = []string{".claude/projects", ".codex/sessions", ".pi/agent/sessions"}
+// mtQuietSessionTrees are the agent session trees under a user's home and
+// the depth of their session files: Claude's <project>/<id>.jsonl, Codex's
+// YYYY/MM/DD/<file>.jsonl, Pi's <cwd>/<file>.jsonl. The find goes no
+// deeper: ~/.claude/projects holds GBs of subagent transcripts on the disk
+// etcd shares, and the devvm scan guard forbids a full walk of it.
+var mtQuietSessionTrees = []mtQuietTree{
+	{".claude/projects", 2},
+	{".codex/sessions", 4},
+	{".pi/agent/sessions", 2},
+}
+
+type mtQuietTree struct {
+	dir   string
+	depth int
+}
+
+// arg is the tree as mtQuietFindScript takes it: "<depth>:<path>".
+func (t mtQuietTree) arg(home string) string {
+	return strconv.Itoa(t.depth) + ":" + filepath.Join(home, t.dir)
+}
 
 // mtQuietProbe says whether user was active in the last mtQuietWindow, and
 // why. An error means it could not tell.
@@ -110,14 +128,16 @@ func newMtQuietProbe() mtQuietProbe {
 	return mtQuietProbeWith(mtQuietExec, home, time.Now)
 }
 
-// mtQuietFindScript runs as the user: it keeps the session trees that
-// exist, because a user who never ran Codex has no ~/.codex, and stops at
-// the first entry changed inside the window. -H follows a tree that is a
-// symlink. Its arguments are the trees; none is interpolated.
-var mtQuietFindScript = `n=$#
-for d do [ -d "$d" ] && set -- "$@" "$d"; done
-shift "$n"
-[ "$#" -eq 0 ] || exec find -H "$@" -mmin -` + strconv.Itoa(int(mtQuietWindow.Minutes())) + ` -print -quit`
+// mtQuietFindScript runs as the user. Each argument is "<depth>:<tree>";
+// it skips a tree that does not exist, because a user who never ran Codex
+// has no ~/.codex, and prints the first session file changed inside the
+// window. -H follows a tree that is a symlink. No argument is interpolated.
+var mtQuietFindScript = `for a do
+  d=${a#*:}
+  [ -d "$d" ] || continue
+  f=$(find -H "$d" -maxdepth "${a%%:*}" -type f -name '*.jsonl' -mmin -` + strconv.Itoa(int(mtQuietWindow.Minutes())) + ` -print -quit) || exit 1
+  [ -z "$f" ] || { printf '%s\n' "$f"; exit 0; }
+done`
 
 // mtQuietProbeWith builds the probe from its effects, for tests.
 func mtQuietProbeWith(run mtQuietRun, home func(string) (string, error), now func() time.Time) mtQuietProbe {
@@ -130,8 +150,8 @@ func mtQuietProbeWith(run mtQuietRun, home func(string) (string, error), now fun
 		var why []string
 
 		find := append(slices.Clone(as), "sh", "-c", mtQuietFindScript, "sh")
-		for _, d := range mtQuietSessionDirs {
-			find = append(find, filepath.Join(dir, d))
+		for _, t := range mtQuietSessionTrees {
+			find = append(find, t.arg(dir))
 		}
 		out, _, err := run(ctx, find...)
 		if err != nil {
