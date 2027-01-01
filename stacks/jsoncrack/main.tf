@@ -55,7 +55,9 @@ resource "kubernetes_deployment" "jsoncrack" {
       spec {
         priority_class_name = local.rg.class
         container {
-          image = "viktorbarzin/jsoncrack:latest"
+          # Built once by hand (Docker Hub, 2024-02-07) and never since, so
+          # the digest pin stays put; nothing rebuilds it.
+          image = "viktorbarzin/jsoncrack:latest@sha256:1276cf1d9ac34ed3acfe8da4bb930089e145cfe0c6da1a1d38b1e761a0cec9a8"
           name  = "jsoncrack"
           port {
             container_port = 8080
@@ -90,7 +92,6 @@ resource "kubernetes_deployment" "jsoncrack" {
     ignore_changes = [
       spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image,                                   # FIRST_PARTY_IMAGE: hand-built first-party image, outside Renovate
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].replicas, # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)

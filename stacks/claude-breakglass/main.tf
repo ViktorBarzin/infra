@@ -21,8 +21,13 @@ locals {
   namespace = "claude-breakglass"
   # Same image as claude-agent-service — the breakglass code lives in that repo
   # under app/breakglass/, and the deployment below overrides the command.
+  # The tag is the one the Deployment is created with: claude-agent-service's
+  # deploy pipeline sets each new build's tag here too (CI_SETS_IMAGE below;
+  # its account's rights: ci_deploy_foreign_deployments in
+  # stacks/woodpecker/repo-accounts.tf). Until 2027-01-01 this ran :latest,
+  # pulled at every start.
   image     = "ghcr.io/viktorbarzin/claude-agent-service"
-  image_tag = "latest"
+  image_tag = "aed4f829"
   labels = {
     app = "claude-breakglass"
   }
@@ -202,7 +207,6 @@ resource "kubernetes_deployment" "breakglass" {
             chown -R 1000:1000 /home/agent/.claude /workspace
           EOT
           ]
-          image_pull_policy = "Always"
           security_context {
             run_as_user = 0
           }
@@ -221,9 +225,8 @@ resource "kubernetes_deployment" "breakglass" {
         }
 
         container {
-          name              = "claude-breakglass"
-          image             = "${local.image}:${local.image_tag}"
-          image_pull_policy = "Always"
+          name  = "claude-breakglass"
+          image = "${local.image}:${local.image_tag}"
 
           # Override the image's default CMD (the claude-agent-service uvicorn)
           # with the breakglass entrypoint: ssh-agent bootstrap + ssh aliases,
@@ -329,6 +332,7 @@ resource "kubernetes_deployment" "breakglass" {
       spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
       spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].spec[0].init_container[0].image,                              # CI_SETS_IMAGE: seed-agent runs the same image
     ]                                                                                   # KYVERNO_LIFECYCLE_V1
   }
 

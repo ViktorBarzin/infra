@@ -18,7 +18,7 @@
 # existed. Nothing here needs a PDB, a second replica or a page.
 
 # ---------------------------------------------------------------------------
-# THE IMAGE TAG IS THIS VARIABLE'S DEFAULT. The image does not exist yet.
+# THE IMAGE IS OUR OWN BUILD (pinned by digest below).
 # ---------------------------------------------------------------------------
 # There is no maintained upstream container for any WebTorrent tracker.
 # Checked 2026-09-08: Novage/wt-tracker (the one the design doc names) has no
@@ -41,13 +41,11 @@
 # UI step). CI now publishes to f1-wt-tracker, a package it created itself.
 # Both are private and pull with the namespace's ghcr-credentials secret.
 #
-# ORDER OF OPERATIONS: the image must be pushed BEFORE this stack applies, or
-# the pod sits in ImagePullBackOff until it appears. Nothing else breaks while
-# it does — see "NOT ON THE CRITICAL PATH" above.
-variable "wt_tracker_image_tag" {
-  type    = string
-  default = "latest"
-}
+# The image is pinned as :latest@sha256:<digest> (2027-01-01): a node pulls
+# each digest once, and the shared image store keeps the one the pod runs.
+# When the tv repo's Tracker workflow pushes a new :latest, Renovate moves the
+# digest here and the rails apply it (renovate.json5, the first-party
+# :latest@sha256 rule).
 
 resource "kubernetes_deployment" "wt_tracker" {
   metadata {
@@ -85,9 +83,8 @@ resource "kubernetes_deployment" "wt_tracker" {
       spec {
         priority_class_name = local.rg.class
         container {
-          name              = "wt-tracker"
-          image             = "ghcr.io/viktorbarzin/tv-tracker:${var.wt_tracker_image_tag}"
-          image_pull_policy = "Always"
+          name  = "wt-tracker"
+          image = "ghcr.io/viktorbarzin/tv-tracker:latest@sha256:ed8af473499178698605abd4dc35140642aaee4e1f1931c17a10b446dc0c5ca9"
 
           # `--ws` alone: no HTTP announce endpoint and no UDP socket, because
           # browsers only ever speak the WebSocket flavour. The CLI treats "no
