@@ -2,6 +2,15 @@
 
 set -e
 
+# Issues one certificate through Let's Encrypt's DNS challenge on Cloudflare.
+# Defaults: the viktorbarzin.me wildcard into ./secrets. The renew-tls pipeline
+# runs it a second time with CERT_NAME=ha-london.viktorbarzin.me,
+# CERT_DOMAINS=ha-london.viktorbarzin.me and CERT_OUT=ha-london-tls for the
+# certificate the ha-london Pi serves on the London LAN
+# (docs/architecture/london-site.md, "Home Assistant on the London LAN").
+CERT_NAME="${CERT_NAME:-viktorbarzin.me}"
+CERT_DOMAINS="${CERT_DOMAINS:-viktorbarzin.me *.viktorbarzin.me}"
+CERT_OUT="${CERT_OUT:-./secrets}"
 
 export le_dir="/tmp/le/"
 export config_dir="$le_dir/out/config"
@@ -74,12 +83,20 @@ curl -s "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/dns_reco
 done
 
 echo "Executing certbot renew command"
-certbot certonly --manual --preferred-challenges=dns --email me@viktorbarzin.me --server https://acme-v02.api.letsencrypt.org/directory --agree-tos --manual-auth-hook $certbot_auth --config-dir $config_dir --work-dir $le_dir/workdir --logs-dir $le_dir/logsdir --no-eff-email --manual-cleanup-hook $certbot_cleanup --key-type ecdsa --elliptic-curve secp384r1 -d viktorbarzin.me -d *.viktorbarzin.me
+# No globbing, so *.viktorbarzin.me reaches certbot as written.
+set -f
+domain_args=""
+for d in $CERT_DOMAINS; do
+    domain_args="$domain_args -d $d"
+done
+# shellcheck disable=SC2086 # domain_args is a list of arguments
+certbot certonly --manual --preferred-challenges=dns --email me@viktorbarzin.me --server https://acme-v02.api.letsencrypt.org/directory --agree-tos --manual-auth-hook $certbot_auth --config-dir $config_dir --work-dir $le_dir/workdir --logs-dir $le_dir/logsdir --no-eff-email --manual-cleanup-hook $certbot_cleanup --key-type ecdsa --elliptic-curve secp384r1 --cert-name "$CERT_NAME" $domain_args
+set +f
+
+mkdir -p "$CERT_OUT"
+cp --remove-destination "$config_dir/live/$CERT_NAME/fullchain.pem" "$CERT_OUT"
+cp --remove-destination "$config_dir/live/$CERT_NAME/privkey.pem" "$CERT_OUT"
 
 
-cp --remove-destination $config_dir/live/viktorbarzin.me/fullchain.pem ./secrets
-cp --remove-destination $config_dir/live/viktorbarzin.me/privkey.pem ./secrets
-
-
-echo "Done renewing cert. Output certificates stored in ./secrets\n"
-ls ./secrets
+echo "Done renewing cert. Output certificates stored in $CERT_OUT"
+ls "$CERT_OUT"

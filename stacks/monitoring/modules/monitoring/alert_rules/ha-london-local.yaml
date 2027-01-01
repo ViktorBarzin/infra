@@ -1,0 +1,36 @@
+groups:
+  # ha-london on the London LAN (docs/architecture/london-site.md, "Home
+  # Assistant on the London LAN"). London's split DNS sends
+  # ha-london.viktorbarzin.me to the Pi's NGINX proxy add-on, so if it stops
+  # answering, the flat loses Home Assistant while it still works from outside.
+  - name: ha-london local HTTPS
+    rules:
+      - alert: HaLondonLocalHttpsDown
+        expr: probe_success{job="ha-london-local"} == 0
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: home-assistant
+        annotations:
+          summary: "ha-london HTTPS on the London LAN failing for >15m"
+          description: "https://192.168.8.103 with SNI ha-london.viktorbarzin.me has not answered 200 with a valid certificate for >15m. London devices resolve ha-london.viktorbarzin.me to the Pi, so Home Assistant is unreachable in the flat. Check the NGINX proxy add-on (core_nginx_proxy) on the Pi and its log; rerun `scripts/ha-london-tls/deploy.sh` with a certificate from the renew-tls pipeline. If the whole tunnel to London is down, LondonTunnelDown fires too."
+      - alert: HaLondonLocalCertExpiring
+        # The pipeline replaces it weekly, so under 21 days means three
+        # renew-tls runs in a row did not deploy it.
+        expr: (probe_ssl_earliest_cert_expiry{job="ha-london-local"} - time()) / 86400 < 21
+        for: 1h
+        labels:
+          severity: warning
+          subsystem: home-assistant
+        annotations:
+          summary: "ha-london LAN certificate expires in {{ $value | humanize }} days"
+          description: "The weekly renew-tls pipeline (steps renew-tls-ha-london and deploy-ha-london-tls) has not put a new ha-london.viktorbarzin.me certificate on the Pi for three weeks. Read the last renew-tls run in Woodpecker."
+      - alert: HaLondonLocalProbeMissing
+        expr: absent(up{job="ha-london-local"})
+        for: 30m
+        labels:
+          severity: warning
+          subsystem: home-assistant
+        annotations:
+          summary: "Probe job ha-london-local is gone: HaLondonLocalHttpsDown cannot fire"
+          description: "Prometheus has no up series for job ha-london-local. Check extraScrapeConfigs in stacks/monitoring prometheus_chart_values.tpl."

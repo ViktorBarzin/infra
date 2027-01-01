@@ -186,6 +186,49 @@ steps:
         fi
         echo "TLS secret updated in all $TOTAL namespaces"
 
+  # ha-london.viktorbarzin.me alone, for the Pi on the London LAN
+  # (docs/architecture/london-site.md, "Home Assistant on the London LAN").
+  # Its own certificate, so the Pi never holds the wildcard's key. After the
+  # wildcard steps, so a failure here never holds back the cluster's
+  # certificate. Not committed: the commit step adds only secrets/ and state/.
+  - name: renew-tls-ha-london
+    image: alpine:3.25
+    environment:
+      CLOUDFLARE_TOKEN:
+        from_secret: CLOUDFLARE_TOKEN
+      CLOUDFLARE_ZONE_ID:
+        from_secret: CLOUDFLARE_ZONE_ID
+      CERT_NAME: ha-london.viktorbarzin.me
+      CERT_DOMAINS: ha-london.viktorbarzin.me
+      CERT_OUT: ha-london-tls
+    commands:
+      - "apk add --no-cache certbot curl jq"
+      - "./scripts/renew-tls.sh"
+
+  - name: deploy-ha-london-tls
+    image: alpine:3.25
+    commands:
+      - "apk add --no-cache curl jq openssh-client openssl"
+      # The SSH key (authorized in the Pi's SSH add-on as "woodpecker
+      # renew-tls -> ha-london") and the Pi's host key are in Vault
+      # secret/ci/ha-london. Never print them.
+      - |
+        SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+        VAULT_ADDR=http://vault-active.vault.svc.cluster.local:8200
+        VAULT_TOKEN=$(curl -s -X POST "$VAULT_ADDR/v1/auth/kubernetes/login" \
+          -d "{\"role\":\"ci\",\"jwt\":\"$SA_TOKEN\"}" | jq -r .auth.client_token)
+        if [ -z "$VAULT_TOKEN" ] || [ "$VAULT_TOKEN" = "null" ]; then
+          echo "ERROR: Vault kubernetes login failed; ha-london keeps its old certificate"
+          exit 1
+        fi
+        umask 077
+        S=$(curl -sf -H "X-Vault-Token: $VAULT_TOKEN" "$VAULT_ADDR/v1/secret/data/ci/ha-london")
+        printf '%s\n' "$S" | jq -r .data.data.ssh_private_key > /tmp/ha-london-key
+        printf '%s\n' "$S" | jq -r .data.data.known_hosts > /tmp/ha-london-known-hosts
+        SSH_OPTS="-i /tmp/ha-london-key -o IdentitiesOnly=yes -o UserKnownHostsFile=/tmp/ha-london-known-hosts" \
+          ./scripts/ha-london-tls/deploy.sh ha-london-tls/fullchain.pem ha-london-tls/privkey.pem
+        rm -f /tmp/ha-london-key
+
   - name: slack
     image: curlimages/curl:8.24.0
     commands:

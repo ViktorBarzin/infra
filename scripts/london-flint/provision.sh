@@ -211,6 +211,36 @@ else
 	echo "network: router-to-ha-sofia rule present"
 fi
 
+# Guest Wi-Fi (the wall panel lives there) reaches Home Assistant's HTTPS on
+# the Pi and nothing else on the LAN, so split DNS works for it too and the
+# panel keeps working when the tunnel to Sofia is down.
+gr_want="firewall.ha_london_guest=rule
+firewall.ha_london_guest.name='Guest-to-ha-london-https'
+firewall.ha_london_guest.src='guest'
+firewall.ha_london_guest.dest='lan'
+firewall.ha_london_guest.family='ipv4'
+firewall.ha_london_guest.proto='tcp'
+firewall.ha_london_guest.dest_ip='192.168.8.103'
+firewall.ha_london_guest.dest_port='443'
+firewall.ha_london_guest.target='ACCEPT'"
+if [ "$(uci -q show firewall.ha_london_guest)" != "$gr_want" ]; then
+	uci -q delete firewall.ha_london_guest || true
+	uci set firewall.ha_london_guest=rule
+	uci set firewall.ha_london_guest.name='Guest-to-ha-london-https'
+	uci set firewall.ha_london_guest.src='guest'
+	uci set firewall.ha_london_guest.dest='lan'
+	uci set firewall.ha_london_guest.family='ipv4'
+	uci set firewall.ha_london_guest.proto='tcp'
+	uci set firewall.ha_london_guest.dest_ip='192.168.8.103'
+	uci set firewall.ha_london_guest.dest_port='443'
+	uci set firewall.ha_london_guest.target='ACCEPT'
+	uci commit firewall
+	/etc/init.d/firewall reload >/dev/null 2>&1
+	echo "changed: firewall guest Wi-Fi may reach ha-london on 443"
+else
+	echo "firewall: guest Wi-Fi reaches ha-london on 443"
+fi
+
 # London traffic reaches Sofia under each device's own address: no masquerade
 # into the tunnel zone. GL's 4.11.3 upgrade (2026-12-05) set the zone's masq
 # and masq6 back to 1 while leaving the VPN client's "IP Masquerading" toggle
@@ -283,8 +313,19 @@ fi
 # answer over 1232 bytes fails; plain A lookups are far below that.
 # The entries live in a servers file, not dnsmasq's server list, because GL
 # replaces that list on every boot and every save of its DNS page.
+#
+# Split DNS for Home Assistant (docs/architecture/london-site.md, "Home
+# Assistant on the London LAN"): ha-london.viktorbarzin.me answers with the
+# Pi, 192.168.8.103, where the NGINX proxy add-on serves the name's own
+# certificate (scripts/ha-london-tls/deploy.sh). Without it London devices
+# went to Sofia's Traefik and back over the tunnel: 0.3 s to the first byte
+# against 0.01 s on the LAN. The host record gives the A answer; the empty
+# server line keeps the name local, so AAAA gets an empty answer instead of
+# Sofia's IPv6 address, which clients would prefer. (dnsmasq 2.92 forwards
+# AAAA for a host record or address= line alone, and address=/name/:: answers
+# with the address ::.)
 servers=/etc/dnsmasq.servers
-printf 'server=%s\n' /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.20.201 /10.in-addr.arpa/10.0.20.201 >/tmp/dnsmasq.servers.new
+printf 'server=%s\n' /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.20.201 /10.in-addr.arpa/10.0.20.201 /ha-london.viktorbarzin.me/ >/tmp/dnsmasq.servers.new
 if ! cmp -s /tmp/dnsmasq.servers.new "$servers"; then
 	mv /tmp/dnsmasq.servers.new "$servers"
 	dhcp_changed=1
@@ -294,6 +335,17 @@ else
 fi
 grep -qxF "$servers" /etc/sysupgrade.conf || echo "$servers" >>/etc/sysupgrade.conf
 [ "$(uci -q get dhcp.@dnsmasq[0].serversfile)" = "$servers" ] || { uci set dhcp.@dnsmasq[0].serversfile="$servers"; dhcp_changed=1; }
+hr_want="dhcp.ha_london_lan=hostrecord
+dhcp.ha_london_lan.name='ha-london.viktorbarzin.me'
+dhcp.ha_london_lan.ip='192.168.8.103'"
+if [ "$(uci -q show dhcp.ha_london_lan)" != "$hr_want" ]; then
+	uci -q delete dhcp.ha_london_lan || true
+	uci set dhcp.ha_london_lan=hostrecord
+	uci set dhcp.ha_london_lan.name='ha-london.viktorbarzin.me'
+	uci set dhcp.ha_london_lan.ip='192.168.8.103'
+	dhcp_changed=1
+	echo "changed: dnsmasq host record ha-london.viktorbarzin.me -> 192.168.8.103"
+fi
 if [ "$dhcp_changed" = 1 ]; then
 	uci commit dhcp
 	/etc/init.d/dnsmasq restart
@@ -326,6 +378,11 @@ else
 	echo "WARNING dnsmasq: openwrt-london.viktorbarzin.lan does not resolve via Technitium"
 fi
 # Canary: AdGuard answers through GL's encrypted DNS and still blocks ads.
+if answers ha-london.viktorbarzin.me 192.168.8.103 && [ -z "$(dig +short +time=2 +tries=1 @127.0.0.1 ha-london.viktorbarzin.me AAAA)" ]; then
+	echo "dns: ha-london.viktorbarzin.me answers the Pi, no IPv6"
+else
+	echo "WARNING dns: ha-london.viktorbarzin.me does not answer 192.168.8.103 alone"
+fi
 if answers doubleclick.net 0.0.0.0; then
 	echo "dns: AdGuard answers and blocks ads"
 else

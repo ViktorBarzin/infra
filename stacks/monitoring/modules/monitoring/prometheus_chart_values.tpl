@@ -1850,6 +1850,28 @@ extraScrapeConfigs: |
         target_label: instance
       - target_label: __address__
         replacement: 'blackbox-exporter.monitoring.svc.cluster.local:9115'
+  # --- ha-london on the London LAN --------------------------------------------
+  # London's split DNS sends ha-london.viktorbarzin.me to the Pi, where the
+  # NGINX proxy add-on serves its own certificate, renewed and copied there by
+  # the weekly renew-tls pipeline. Alerts: HaLondonLocalHttpsDown,
+  # HaLondonLocalCertExpiring (alert_rules/ha-london-local.yaml).
+  - job_name: 'ha-london-local'
+    scrape_interval: 2m
+    scrape_timeout: 30s
+    metrics_path: /probe
+    params:
+      module: [http_ha_london_local]
+    static_configs:
+      - targets: ["https://192.168.8.103/manifest.json"]
+        labels:
+          service: 'ha-london'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 'blackbox-exporter.monitoring.svc.cluster.local:9115'
   # --- Outside-cluster ingress backends --------------------------------------
   # Ingress backends that live outside the cluster (Services with manual
   # Endpoints, ExternalName Services, stacks/reverse-proxy) have no pod and
