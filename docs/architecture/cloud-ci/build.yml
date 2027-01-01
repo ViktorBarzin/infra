@@ -2,9 +2,10 @@ name: Build and Push
 
 # Off-infra build (infra ADR-0002; default stack in ADR-0001). One
 # GitHub-hosted job lints, type-checks, builds both images and pushes them to
-# GHCR, tags the repo with its next vX.Y.Z (svu), and signals the Woodpecker
-# deploy pipeline, which rolls Deployments `cloud` and `cloud-reconciler` in
-# namespace `cloud` (infra stacks/cloud).
+# GHCR, releases the repo's next vX.Y.Z (ViktorBarzin/actions release), tags
+# both images X.Y.Z, and signals the Woodpecker deploy pipeline, which rolls
+# Deployments `cloud` and `cloud-reconciler` in namespace `cloud` (infra
+# stacks/cloud) to X.Y.Z.
 #
 # Private GitHub Actions minutes are nearly used up (Cloud v1 plan, "In
 # numbers"), so this runs on pushes to master only, in one job, and a newer
@@ -37,24 +38,22 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  SVU_VERSION: 3.4.1
-  SVU_SHA256: 7ee8c91998c15109130638dc661a912d5f426e2f8642f6f6c04e6502be920770
-
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     # A build takes 1-3 minutes; a stuck one stops here instead of billing
     # GitHub's default of 6 hours.
     timeout-minutes: 15
+    # One release at a time: two builds would compute the same version, and
+    # the second tag push would fail.
+    concurrency:
+      group: release-${{ github.repository }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 0      # full history + tags so svu sees the last vX.Y.Z
-          fetch-tags: true
       - id: meta
         run: echo "sha=$(echo ${{ github.sha }} | cut -c1-8)" >> "$GITHUB_OUTPUT"
       # On the homelab fallback runner (runner=homelab) the image builds on the
@@ -106,7 +105,7 @@ jobs:
           no-cache: true
       - run: bun install --frozen-lockfile
       # The @viktorbarzin/* packages come from Forgejo's npm registry
-      # (bunfig.toml, app-stack ADR-0003). Say so plainly when one is missing
+      # (bunfig.toml, app-kit ADR-0003). Say so plainly when one is missing
       # instead of failing inside bun.
       - name: Check the @viktorbarzin packages resolve on Forgejo
         if: failure()
@@ -121,46 +120,24 @@ jobs:
             if [ -z "$version" ]; then missing="$missing $spec"; fi
           done
           if [ -n "$missing" ]; then
-            echo "::error title=publish @viktorbarzin packages first::Not on Forgejo's npm registry:$missing. Publish them from viktor/app-stack (README, 'Releasing'), then refresh this repo with app-stack's scripts/export-template.ts."
+            echo "::error title=publish @viktorbarzin packages first::Not on Forgejo's npm registry:$missing. Publish them from viktor/app-kit (README, 'Releasing'), then refresh this repo with app-kit's scripts/export-template.ts."
             exit 1
           fi
-          [ -f bun.lock ] || { echo "::error title=bun.lock missing::Run app-stack's scripts/export-template.ts; it writes bun.lock."; exit 1; }
+          [ -f bun.lock ] || { echo "::error title=bun.lock missing::Run app-kit's scripts/export-template.ts; it writes bun.lock."; exit 1; }
       - run: bun run check
       # vite writes src/routeTree.gen.ts, which typecheck needs.
       - run: bun run build
       - run: bun run typecheck
 
-      # Auto-semver (svu): tag-only, pushed to CANONICAL Forgejo (GitHub tags
-      # would be wiped by the next mirror sync). Best-effort: never blocks the
-      # build. The download is checked against a pinned sha256 in a step that
-      # holds no token; only the tag push sees FORGEJO_GIT_TOKEN.
-      - name: Compute the next semver (svu, pinned)
-        id: svu
-        run: |
-          set +e
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          curl -sSLo svu.tgz "https://github.com/caarlos0/svu/releases/download/v${SVU_VERSION}/svu_${SVU_VERSION}_linux_amd64.tar.gz" \
-            && echo "${SVU_SHA256}  svu.tgz" | sha256sum -c - \
-            && tar -xzf svu.tgz svu && rm svu.tgz || { echo "svu download failed (non-blocking)"; exit 0; }
-          CUR=$(./svu current 2>/dev/null)
-          NEXT=$(./svu next 2>/dev/null)
-          rm -f svu
-          echo "svu current=[$CUR] next=[$NEXT]"
-          if [ -n "$NEXT" ] && [ "$NEXT" != "$CUR" ]; then echo "next=$NEXT" >> "$GITHUB_OUTPUT"; fi
-          exit 0
-      - name: Push the semver tag to Forgejo
-        if: steps.svu.outputs.next != ''
-        env:
-          FORGEJO_GIT_TOKEN: ${{ secrets.FORGEJO_GIT_TOKEN }}
-          FORGEJO_REPO: ${{ vars.FORGEJO_REPO || 'viktor/cloud' }}
-          NEXT: ${{ steps.svu.outputs.next }}
-        run: |
-          set +e
-          git config user.email "ci@viktorbarzin.me"
-          git config user.name "cloud-ci"
-          git tag "$NEXT" 2>/dev/null
-          git push "https://${FORGEJO_REPO%%/*}:${FORGEJO_GIT_TOKEN}@forgejo.viktorbarzin.me/${FORGEJO_REPO}.git" "$NEXT" && echo "pushed tag $NEXT to forgejo" || echo "tag push failed (non-blocking)"
-          exit 0
+      # The next vX.Y.Z from conventional commits, at least a patch, tagged
+      # on Forgejo (ViktorBarzin/actions, release), after the checks pass so
+      # a failing commit is not released. Both images get X.Y.Z and the
+      # deploy sets it.
+      - id: release
+        uses: ViktorBarzin/actions/release@v1.1.0
+        with:
+          forgejo-token: ${{ secrets.FORGEJO_GIT_TOKEN }}
+          forgejo-repo: viktor/cloud
 
       # The checks leave build output in the workspace; the push builds from
       # the commit alone, as the background build did, so every layer comes
@@ -196,6 +173,7 @@ jobs:
           build-args: |
             SERVICE_VERSION=${{ steps.meta.outputs.sha }}
           tags: |
+            ghcr.io/viktorbarzin/cloud:${{ steps.release.outputs.version }}
             ghcr.io/viktorbarzin/cloud:${{ steps.meta.outputs.sha }}
             ghcr.io/viktorbarzin/cloud:latest
       - name: Build and push the reconciler image
@@ -210,6 +188,7 @@ jobs:
           build-args: |
             SERVICE_VERSION=${{ steps.meta.outputs.sha }}
           tags: |
+            ghcr.io/viktorbarzin/cloud-reconciler:${{ steps.release.outputs.version }}
             ghcr.io/viktorbarzin/cloud-reconciler:${{ steps.meta.outputs.sha }}
             ghcr.io/viktorbarzin/cloud-reconciler:latest
       # Keep the newest ~10 versions of each image (latest rides the newest).
@@ -236,7 +215,7 @@ jobs:
               "https://ci.viktorbarzin.me/api/repos/${{ vars.WOODPECKER_REPO_ID }}/pipelines" \
               -H "Authorization: Bearer ${{ secrets.WOODPECKER_TOKEN }}" \
               -H "Content-Type: application/json" \
-              -d "{\"branch\":\"master\",\"variables\":{\"IMAGE_TAG\":\"${{ steps.meta.outputs.sha }}\"}}")
+              -d "{\"branch\":\"master\",\"variables\":{\"IMAGE_TAG\":\"${{ steps.release.outputs.version }}\"}}")
             if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 300 ]; then
               echo "Woodpecker deploy triggered (HTTP $STATUS)"; exit 0
             fi

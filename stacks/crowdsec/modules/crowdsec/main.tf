@@ -800,7 +800,7 @@ resource "kubernetes_deployment" "crowdsec-web" {
         container {
           name = "crowdsec-web"
           # Own image (ADR-0002): viktor/crowdsec_web builds on GitHub Actions,
-          # pushes ghcr.io/viktorbarzin/crowdsec_web:<sha>, and its Woodpecker
+          # pushes ghcr.io/viktorbarzin/crowdsec_web:<X.Y.Z>, and its Woodpecker
           # deploy (repo 444) sets this tag (CI_SETS_IMAGE below). Until
           # 2026-10-19 this ran a hand-built Docker Hub :latest from 2025-10.
           image = "ghcr.io/viktorbarzin/crowdsec_web:bc1d69cf"

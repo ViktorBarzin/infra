@@ -1207,7 +1207,7 @@ resource "kubernetes_deployment" "x402_gateway" {
       spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       # CI_SETS_IMAGE: first-party image. The GHA->ghcr build (ADR-0002
-      # infra#28) set-images the running :sha8 tag; don't let terragrunt
+      # infra#28) set-images the running :X.Y.Z release tag; don't let terragrunt
       # revert it to :latest.
       spec[0].template[0].spec[0].container[0].image,
       # The tier label is stamped on the live object by resource governance.

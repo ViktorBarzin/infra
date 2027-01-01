@@ -34,21 +34,27 @@ emptyDirs that a Kyverno policy adds (`stacks/woodpecker/gha_runner_scratch.tf`,
 4Gi each), so a step name change in `viktor/gha-runner`'s `.woodpecker/gha-runner.yml` (`run-jobs`,
 `docker`) must change that policy too. Feature
 branches mirror but build/deploy nothing unless `.ci-route.yml` names them,
-the safety valve. The `build` job: lint/test → `svu` cuts the next `vX.Y.Z` tag to
-CANONICAL Forgejo (GHA secret `FORGEJO_GIT_TOKEN` = write:repository PAT) + bakes
-`VERSION` → `buildx` `linux/amd64` `provenance:false` (single-manifest, dodges
-the orphaned-index-children class) → push `ghcr.io/viktorbarzin/<name>:<sha8>` +
-`:latest` → `delete-package-versions` keep-10. The deploy trigger (the build
+the safety valve. The `build` job: lint/test → the shared release step
+`ViktorBarzin/actions/release@<version>` (Forgejo `viktor/actions`) cuts the
+next `vX.Y.Z` tag on master, at least a patch per build, and pushes it to
+CANONICAL Forgejo (GHA secret `FORGEJO_GIT_TOKEN` = write:repository PAT; a job
+`concurrency` group per repo keeps two builds from taking one version) →
+`buildx` `linux/amd64` `provenance:false` (single-manifest, dodges the
+orphaned-index-children class) → push `ghcr.io/viktorbarzin/<name>:<X.Y.Z>` +
+`:<sha8>` (+ `:latest` in some repos) → `delete-package-versions` keep-10.
+Build args that record the commit (`SERVICE_VERSION`, `APP_VERSION`) stay the
+commit id: the error fixer matches releases against commits. Branch builds
+release nothing and keep the `:<sha8>` tag. The deploy trigger (the build
 job's last step since 2026-09-24; a separate `deploy` job in older repos) POSTs
 `ci.viktorbarzin.me/api/repos/<id>/pipelines` (the GitHub-mirror's Woodpecker
 registration, github-forge; GHA secret `WOODPECKER_TOKEN`) with `IMAGE_TAG` +
-`IMAGE_NAME` → `.woodpecker/deploy.yml` (event:**manual** ONLY, so the raw
+`IMAGE_NAME` (the `X.Y.Z` version on master) → `.woodpecker/deploy.yml` (event:**manual** ONLY, so the raw
 Forgejo→GitHub mirror pushes don't fire a tag-less deploy) runs `kubectl set
 image deployment/<app> …` in-cluster as the repo's own ServiceAccount
 (`ci-deploy-<namespace>`, set by a Kyverno MutatingPolicy from the pod's
 `woodpecker-ci.org/repo-id` label; map in `stacks/woodpecker/repo-accounts.tf`,
 no kubeconfig). **A new deploying repo must be added to `ci_deploy_repos`**, or
-its step runs as `default`, which has no rights. Deployment image is `ignore_changes` (`# CI_SETS_IMAGE`) so the SHA
+its step runs as `default`, which has no rights. Deployment image is `ignore_changes` (`# CI_SETS_IMAGE`) so the version
 sticks vs `terragrunt apply`. The same deploy sets the new tag on every CronJob
 that runs the image (`kubectl set image cronjob/<name> ...`, after the
 Deployments roll out), and the CronJob image is `CI_SETS_IMAGE` too, so it

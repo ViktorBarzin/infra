@@ -1506,7 +1506,7 @@ had synced every App's secrets (the drill assumes it had).
 The drill builds from a throwaway worktree of the cloud clone at the
 release that was live when the dumps were written, so the shared clone
 stays on its branch. That is usually the reconciler image now (its tag is
-the commit's short SHA:
+the version `X.Y.Z`, and the git tag `vX.Y.Z` names its commit:
 `kubectl -n cloud get deploy cloud-reconciler -o jsonpath='{..image}'`).
 When a release deployed after the dump time, take the one before it from
 `gh run list --repo ViktorBarzin/cloud --workflow "Build and Push"`: a
@@ -1518,7 +1518,7 @@ removes the container, the worktree, the dumps and the key file however
 the block ends.
 
 ```sh
-SHA=<short sha of the reconciler image>
+SHA=v<X.Y.Z of the reconciler image>   # an image tagged with a short sha: that sha
 CLOUD=~/code/cloud BUN=/usr/local/bin/bun
 umask 077; D=$(mktemp -d /var/tmp/cloud-dr.XXXXXX)   # mode 700
 trap 'docker rm -f cloud-dr-pg >/dev/null 2>&1; git -C "$CLOUD" worktree remove --force "$D/src" 2>/dev/null; rm -rf "$D"' EXIT

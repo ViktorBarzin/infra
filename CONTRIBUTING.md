@@ -59,14 +59,16 @@ Open a PR. Admin reviews and runs `homelab tf apply <stack>`.
 
 ### 5. Set Up CI/CD (Optional)
 
-For automated deploys on push, create `.woodpecker/deploy.yml` in your app repo:
+For automated deploys, your GitHub Actions build releases a semver version
+with `ViktorBarzin/actions/release` and starts `.woodpecker/deploy.yml` with
+that version as `IMAGE_TAG` (`docs/agents/ci-cd.md`):
 
 ```yaml
 steps:
   - name: deploy
     image: bitnami/kubectl:latest
     commands:
-      - kubectl set image deployment/<app-name> <app-name>=<image>:${CI_COMMIT_SHA:0:8} -n <namespace>
+      - kubectl set image deployment/<app-name> <app-name>=<image>:${IMAGE_TAG} -n <namespace>
 ```
 
 ## Resource Constraints

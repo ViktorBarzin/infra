@@ -142,9 +142,9 @@ resource "kubernetes_deployment" "freedify" {
         container {
           # ADR-0002 off-infra builds (2026-06-12, infra#22): GHA on the GitHub
           # mirror pushes ghcr.io/viktorbarzin/freedify; the Woodpecker deploy
-          # pipeline rolls :sha8 via kubectl set image. Public package — no
+          # pipeline rolls the :X.Y.Z release via kubectl set image. Public package — no
           # pull secret needed. The image is ignore_changes'd below so applies
-          # don't revert the deployed :sha8; this literal only seeds creates.
+          # don't revert the deployed :X.Y.Z; this literal only seeds creates.
           image = "ghcr.io/viktorbarzin/freedify:${var.tag}"
           name  = "freedify"
 
