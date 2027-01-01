@@ -11,3 +11,5 @@ PyYAML==6.0.3
 octodns==1.22.0
 octodns-cloudflare==2.0.1
 octodns-bind==1.1.0
+# ha-london-jobs (stacks/health/ha_london_jobs.tf): sleep_stage_cleanup.py reads and repairs ha-london history in Postgres
+psycopg2-binary==2.9.13
