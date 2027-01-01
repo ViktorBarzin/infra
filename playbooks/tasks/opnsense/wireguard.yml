@@ -80,3 +80,25 @@
   when: >-
     not ansible_check_mode and
     (opn_wg_peers is changed or opn_wg_servers is changed or opn_wg_general is changed)
+
+# The tunnel's IPv6 address (interface_address_v6) lives on the interface
+# assignment, like pfSense's 10.3.2.1/24: an interface configure flushes the
+# instance's own tunnel addresses. It makes 2001:470:5a7f:8::/64 on-link on
+# wg0, so no static route is needed; the london peer's allowed_ips carry it.
+- name: WireGuard interface IPv6 address
+  ansible.builtin.script:
+    cmd: >-
+      interface_address6.php {{ (opn_wg.tunnels | first).interface }}
+      {{ ((opn_wg.tunnels | first).interface_address_v6).split('/') | join(' ') }}
+      {{ 'check' if ansible_check_mode else 'apply' }}
+    executable: /usr/local/bin/php
+  check_mode: false
+  register: opn_wg_address6
+  changed_when: opn_wg_address6.stdout is search('^changed', multiline=true)
+  failed_when: opn_wg_address6.rc != 0 or opn_wg_address6.stdout is search('^error', multiline=true)
+  when: opn_wg_on and (opn_wg.tunnels | first).interface_address_v6 is defined
+
+- name: WireGuard interface IPv6 address change
+  ansible.builtin.debug:
+    var: opn_wg_address6.stdout_lines
+  when: opn_wg_address6 is changed

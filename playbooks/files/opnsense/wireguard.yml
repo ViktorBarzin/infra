@@ -10,10 +10,21 @@ tunnels:
   enabled: true
   interface: opt2
   interface_address: 10.3.2.1/24
+  # London's IPv6, carved from Sofia's HE /48: the tunnel carries it to the
+  # London Flint, which routes 2001:470:5a7f:8::20 to dell-worker (Calico's
+  # IPv6 node address). Set on opt2 like the IPv4 address, by
+  # tasks/opnsense/interface_address6.php: OPNsense's interface configure
+  # flushes the instance's tunnel addresses (10.3.0.1/32 below is never on wg0).
+  interface_address_v6: 2001:470:5a7f:8::1/64
   listen_port: 51821
   addresses:
   - 10.3.0.1/32
-  mtu: 1200
+  # 1350 carries a 1280-byte IPv6 pod packet in Calico's IPv6 VXLAN (70 bytes)
+  # unfragmented; at 1280 every such packet was dropped, since IPv6 does not
+  # fragment in transit (docs/architecture/vpn.md, "MTU"). Each site's path
+  # carries 1350 + 60 bytes of WireGuard over IPv4: Valchedrym's PPPoE link is
+  # 1492, the rest 1500 (DF pings, 2027-01-01).
+  mtu: 1350
   public_key: 3OeDa6Z3Z6vPVxn/WKJujYL7DoDYPPpI5W+2glUYLHU=
   private_key_vault_field: wireguard_tun_wg0_private_key
   description: null
@@ -37,6 +48,7 @@ peers:
   - 192.168.8.0/24
   - 192.168.9.0/24
   - 192.168.10.0/24
+  - 2001:470:5a7f:8::/64
   endpoint: null
   keepalive: 25
   preshared_key_vault_field: wg_psk_london

@@ -360,7 +360,10 @@ resource "kubectl_manifest" "installation_dual_stack" {
             disableNewAllocations = false
           },
         ]
-        nodeAddressAutodetectionV6 = { cidrs = ["2001:470:5a7f:20::/64"] }
+        # VLAN 20's /64 for the VMs, and London's /64 (routed over the site
+        # tunnel, playbooks/files/opnsense/wireguard.yml) for dell-worker,
+        # whose calico_ipv6_address sits on a dummy interface.
+        nodeAddressAutodetectionV6 = { cidrs = ["2001:470:5a7f:20::/64", "2001:470:5a7f:8::/64"] }
         # No BGP: calico-node runs without BIRD (CALICO_NETWORKING_BACKEND
         # vxlan) and its readiness checks Felix only. Both pools are VXLAN, so
         # Felix programs every route to another node's pods (proto 80, also
@@ -420,18 +423,19 @@ resource "kubectl_manifest" "installation_dual_stack" {
 }
 
 # Pod MTU on dell-worker, the first Opportunistic worker (ADR-0045). It
-# reaches the cluster from London through the WireGuard tunnel, whose path MTU
-# is 1200 bytes. Felix auto-detects the MTU from the host's own interfaces
-# (Wi-Fi, 1500), so without this its pods would get 1450 and every large
-# packet would be fragmented in the tunnel.
+# reaches the cluster from London through the WireGuard tunnel, whose MTU is
+# 1350 bytes. Felix auto-detects the MTU from the host's own interfaces
+# (Wi-Fi, 1500), so without this its pods would get 1430 and every large
+# packet would need the tunnel to fragment it.
 #
-# The pod MTU is 1280, not the 1150 the tunnel fits without fragmenting
-# (1200 less 50 bytes of VXLAN): every pod in this cluster has an IPv6
-# address, and Linux turns IPv6 off on an interface below 1280, so at 1150
-# the Calico CNI cannot set up a pod at all ("failed to disable DAD for
-# eth0"). Calico's VXLAN device leaves DF unset, so a 1280-byte pod packet
-# (1330 with VXLAN) is fragmented at the tunnel and arrives; checked from the
-# Dell with 20 pings each at 1200, 1330 and 1430 bytes, no loss.
+# The pod MTU is 1280, the smallest an interface with IPv6 may have: every
+# pod in this cluster has an IPv6 address, and below 1280 Linux turns IPv6
+# off on the pod interface, so the Calico CNI cannot set up a pod at all
+# ("failed to disable DAD for eth0"). The tunnel is sized for it: a 1280-byte
+# pod packet is 1330 bytes in IPv4 VXLAN and 1350 in IPv6 VXLAN, so neither
+# is fragmented. IPv6 VXLAN must fit, because IPv6 is never fragmented in
+# transit: at a 1280-byte tunnel every full-size IPv6 pod packet was dropped
+# (docs/architecture/vpn.md, "MTU").
 #
 # The Installation's calicoNetwork.mtu is cluster-wide and stays unset here, so
 # the cni-config carries mtu 0 and each node takes its pod MTU from the file
@@ -442,7 +446,9 @@ resource "kubectl_manifest" "installation_dual_stack" {
 # environment variable that would take precedence. This is keyed on the node
 # name, not on the opportunistic label, because the MTU belongs to the path
 # to London, not to the role. It only changes pods on dell-worker: Sofia pods
-# keep 1430, and TCP settles on the smaller MSS that the Dell side announces.
+# keep 1430; TCP settles on the smaller MSS that the Dell side announces, and
+# a larger Sofia packet gets Packet Too Big from the Sofia node's VXLAN
+# device once OPNsense has told that node the tunnel's MTU.
 resource "kubectl_manifest" "felix_dell_worker_mtu" {
   depends_on = [helm_release.tigera_operator]
   yaml_body = yamlencode({

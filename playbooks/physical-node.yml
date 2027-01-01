@@ -37,6 +37,11 @@
 #   wifi           optional: {vault_path, interface}. The SSID and PSK are the
 #                  `ssid` and `psk` keys at vault_path, read at run time
 #   gpu_driver     optional: the Ubuntu -server driver branch, for example 580
+#   calico_ipv6_address  optional: Calico's IPv6 node address, for a node away
+#                  from VLAN 20 ("Calico's IPv6 node address")
+#   calico_ipv6_link     optional, with wifi: {link_local, router, routes}, the
+#                  Wi-Fi link-local address the site router routes the address
+#                  to, the router's link-local address and the ranges sent to it
 #
 # SECRETS. Nothing secret is in this repository. The State volume's recovery
 # passphrase is `recovery_passphrase` in Vault secret/physical-node-recovery-<host>, apart from the
@@ -397,6 +402,18 @@
             wifis:
               {{ wifi_interface }}:
                 dhcp4: true
+          {% if calico_ipv6_link is defined %}
+                # Calico's IPv6 address reaches Sofia through the site router
+                # (calico_ipv6_link in host_vars); the router's host route
+                # comes back to this static link-local address.
+                addresses: ["{{ calico_ipv6_link.link_local }}/64"]
+                routes:
+          {% for net in calico_ipv6_link.routes %}
+                  - to: "{{ net }}"
+                    via: "{{ calico_ipv6_link.router }}"
+                    from: "{{ calico_ipv6_address }}"
+          {% endfor %}
+          {% endif %}
                 access-points:
                   {{ (wifi_secret.stdout | from_json).data.data.ssid | to_json }}:
                     password: {{ (wifi_secret.stdout | from_json).data.data.psk | to_json }}
@@ -410,6 +427,25 @@
       ansible.builtin.command: netplan generate
       changed_when: false
       when: wifi is defined and wifi_netplan.changed and not ansible_check_mode
+      tags: [base, wifi]
+
+    # The same link-local address and routes now, with ip, which adds them
+    # without reconfiguring the Wi-Fi link this session runs over. The netplan
+    # file above keeps them across boots.
+    - name: Calico's IPv6 routes to Sofia are live
+      ansible.builtin.shell:
+        cmd: |
+          set -e
+          ip -6 addr show dev {{ wifi_interface }} | grep -q 'inet6 {{ calico_ipv6_link.link_local }}/64 ' || {
+            ip -6 addr add {{ calico_ipv6_link.link_local }}/64 dev {{ wifi_interface }}; echo changed; }
+          {% for net in calico_ipv6_link.routes %}
+          ip -6 route show {{ net }} | grep -q 'via {{ calico_ipv6_link.router }} dev {{ wifi_interface }} .*src {{ calico_ipv6_address }}' || {
+            ip -6 route replace {{ net }} via {{ calico_ipv6_link.router }} dev {{ wifi_interface }} src {{ calico_ipv6_address }}; echo changed; }
+          {% endfor %}
+        executable: /bin/bash
+      register: calico_v6_live
+      changed_when: "'changed' in calico_v6_live.stdout"
+      when: wifi is defined and calico_ipv6_link is defined and not ansible_check_mode
       tags: [base, wifi]
 
     # =======================================================================
@@ -627,11 +663,13 @@
       tags: hardening
 
     # The cluster is dual-stack, and calico-node will not start on a node with
-    # no IPv6 address inside nodeAddressAutodetectionV6 (stacks/calico, VLAN
-    # 20's /64). A node away from VLAN 20 carries calico_ipv6_address on a
-    # dummy interface: it satisfies the check, but no route leads to it, so
-    # IPv6 pod traffic to this node does not cross sites. Only Traefik's
-    # Services are dual-stack, and Traefik does not tolerate the taint.
+    # no IPv6 address inside nodeAddressAutodetectionV6 (stacks/calico). A
+    # node away from VLAN 20 carries calico_ipv6_address on a dummy interface,
+    # in its Site's own /64 of Sofia's HE /48 (London: 2001:470:5a7f:8::/64,
+    # routed over the site tunnel), never inside VLAN 20's on-link /64: there
+    # Sofia nodes would look for it on their own link and Felix would skip
+    # VXLAN. calico_ipv6_link routes Sofia's /48 via the site router (the Wi-Fi
+    # tasks above), so IPv6 pod traffic crosses sites in Calico's IPv6 VXLAN.
     # Calico runs without BGP (stacks/calico), so no BGP session needs to
     # reach the address.
     - name: Calico's IPv6 node address

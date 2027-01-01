@@ -126,6 +126,10 @@ NETWORKS = [
     # GL's IoT network on the London Flint (uci network.iot), set up but not brought up.
     Net("192.168.10.0/24", "London IoT (set up on the Flint, not in use)", "London", registry_kind="iot"),
     Net("2a01:4b00:ab23:1200::/56", "London native IPv6 (Hyperoptic delegation)", "London"),
+    # Carved from Sofia's HE /48 and routed to London over the WireGuard tunnel, so
+    # Sofia's Kubernetes nodes reach dell-worker's Calico IPv6 address. A London
+    # range: parent_of nests only within a Site, so it stays out of the Sofia /48.
+    Net("2001:470:5a7f:8::/64", "London IPv6 from the HE /48, over the tunnel (dell-worker)", "London"),
     Net("192.168.0.0/24", "Valchedrym LAN", "Valchedrym", publish="valchedrym", reverse_zone="0.168.192.in-addr.arpa",
         registry_kind="home"),
     Net("192.168.3.0/24", "Mladost 3 LAN", "Mladost 3", publish="mladost3", reverse_zone="3.168.192.in-addr.arpa",
@@ -147,6 +151,7 @@ STATIC_HOSTS = {
     "2001:470:5a7f:1::2": ("opnsense", "HE link, OPNsense WAN"),
     "2001:470:5a7f:20::1": ("opnsense", "VLAN 20 gateway"),
     "2001:470:6f:43d::1": ("opnsense", "VLAN 10 gateway"),
+    "2001:470:5a7f:8::1": ("opnsense", "WireGuard tunnel, London IPv6"),
     "fdfe:e989:d3ce:1::1": ("opnsense", "home LAN ULA, Matter RAs"),
     "2a01:4b00:ab23:1200::1": ("openwrt-london", "London router"),
 }

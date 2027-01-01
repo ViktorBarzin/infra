@@ -19,7 +19,7 @@ FW = {
     "wan_v6": "fdfe:e989:d3ce:1::1/64", "lan_v6": "2001:470:6f:43d::1/64",
     "opt1_v6": "2001:470:5a7f:20::1/64",
 }
-WG = {"interface": "opt2", "interface_address": "10.3.2.1/24"}
+WG = {"interface": "opt2", "interface_address": "10.3.2.1/24", "interface_address_v6": "2001:470:5a7f:8::1/64"}
 DNS = ["1.1.1.1", "1.0.0.1"]
 TS = {"key": "opt5", "device": "tailscale0", "description": "Tailscale"}
 
@@ -81,6 +81,8 @@ def test_wan_keeps_gateway_and_device():
 def test_wireguard_interface_assigned_with_pfsense_address():
     got = ifc(render(), "opt2")
     assert (got["if"], got["enable"], got["ipaddr"], got["subnet"]) == ("wg0", "1", "10.3.2.1", "24")
+    # London's IPv6 (wireguard.yml interface_address_v6), which the playbook also sets.
+    assert (got["ipaddrv6"], got["subnetv6"]) == ("2001:470:5a7f:8::1", "64")
 
 
 def test_no_tunnel_interface_is_assigned():

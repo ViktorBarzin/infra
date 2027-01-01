@@ -81,9 +81,11 @@ def render(src: bytes, fw: dict[str, str], wg: dict[str, str], dns: list[str], t
             _set(el, "subnetv6", prefix)
 
     wg_addr, wg_prefix = wg["interface_address"].split("/")
-    _assign(interfaces, wg["interface"], {
-        "enable": "1", "if": "wg0", "descr": "WireGuard", "ipaddr": wg_addr, "subnet": wg_prefix,
-    })
+    wg_fields = {"enable": "1", "if": "wg0", "descr": "WireGuard", "ipaddr": wg_addr, "subnet": wg_prefix}
+    if wg.get("interface_address_v6"):
+        # London's IPv6 (wireguard.yml); tasks/opnsense/wireguard.yml keeps it after cutover.
+        wg_fields["ipaddrv6"], wg_fields["subnetv6"] = wg["interface_address_v6"].split("/")
+    _assign(interfaces, wg["interface"], wg_fields)
     _assign(interfaces, ts["key"], {"enable": "1", "if": ts["device"], "descr": ts["description"]})
 
     settings = root.find("OPNsense/Interfaces/settings")

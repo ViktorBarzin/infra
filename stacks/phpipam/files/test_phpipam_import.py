@@ -92,7 +92,7 @@ class RangeTests(unittest.TestCase):
         "fd62:f088:7d06:100::/56": "Sofia", "fd62:f088:7d06:96::/112": "Sofia",
         "2001:470:5a7f::/48": "Sofia", "2001:470:5a7f:20::/64": "Sofia", "2001:470:5a7f:1::/64": "Sofia",
         "2001:470:6e:43d::/64": "Sofia", "2001:470:6f:43d::/64": "Sofia", "fdfe:e989:d3ce:1::/64": "Sofia",
-        "2a01:4b00:ab23:1200::/56": "London",
+        "2a01:4b00:ab23:1200::/56": "London", "2001:470:5a7f:8::/64": "London",
     }
 
     def test_each_range_is_in_its_sites_section(self):
@@ -101,6 +101,13 @@ class RangeTests(unittest.TestCase):
             with self.subTest(net=cidr):
                 self.assertIn(cidr, nets)
                 self.assertEqual(pi.section_of(nets[cidr]), site)
+
+    def test_dell_worker_ipv6_is_a_london_row(self):
+        # Carved from Sofia's HE /48 but routed to London over the tunnel: a
+        # London range, not nested under the Sofia /48 in Sofia's section.
+        n = pi.network_of("2001:470:5a7f:8::20")
+        self.assertEqual((n.cidr, pi.section_of(n)), ("2001:470:5a7f:8::/64", "London"))
+        self.assertIsNone(pi.parent_of(n))
 
     def test_kubernetes_ranges_hold_no_rows(self):
         for n in pi.NETWORKS:
@@ -160,11 +167,12 @@ class StaticHostTests(unittest.TestCase):
         # OPNsense's /128 alias on the link to the Flint (virtual_ips).
         opnsense_alias = (root / "playbooks/files/opnsense/misc.yml").read_text()
         london = (root / "scripts/london-flint/provision.sh").read_text()
+        wireguard = (root / "playbooks/files/opnsense/wireguard.yml").read_text()
         where = {
             "2001:470:6e:43d::1": flint, "2001:470:6e:43d::2": flint,
             "2001:470:5a7f:1::1": flint, "2001:470:5a7f:1::2": opnsense_alias,
             "2001:470:5a7f:20::1": opnsense, "2001:470:6f:43d::1": opnsense, "fdfe:e989:d3ce:1::1": opnsense,
-            "2a01:4b00:ab23:1200::1": london,
+            "2a01:4b00:ab23:1200::1": london, "2001:470:5a7f:8::1": wireguard,
         }
         v6 = [ip for ip in pi.STATIC_HOSTS if ":" in ip]
         self.assertEqual(sorted(v6), sorted(where))
