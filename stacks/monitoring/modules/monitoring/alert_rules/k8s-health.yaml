@@ -541,10 +541,16 @@ groups:
       # offline for days by design, so they are not capacity to count on).
       # node1 is in: since 2026-12-10 it has no taint and takes ordinary pods.
       #
-      # THRESHOLD 90%, measured 2026-12-10: pool 87.1% now, 88.1% 7-day max,
-      # 78.3% 7-day min. Over the ~165 GiB pool, 90% leaves ~16 GiB of request
-      # headroom, about three of the largest single pods spread over five
-      # nodes. Past it, rolls and reboots start leaving pods Pending.
+      # THRESHOLD 93%, Viktor's decision 2027-01-01 (alert-fixer escalation
+      # c8236772b83b). Steady requests reached ~88.4% of the 164 GiB pool, so
+      # at 90% the alert fired whenever on-demand pods ran on top: a CI apply
+      # pod (3 GiB, genuinely used) or the Android emulator (3.1 GiB, scales to
+      # zero after 1h idle). Neither is growth to act on. 93% leaves ~11 GiB of
+      # request headroom and fires on ~7 GiB of real growth over the steady
+      # level, or on stacked on-demand pods. The pool size itself is settled:
+      # 4 x 32 GiB workers plus node1 (Viktor, 2026-12-28); the host has no RAM
+      # to add and app request cuts were declined. It was 90% from 2026-12-10
+      # (pool 87.1% then, 7-day max 88.1%).
       #
       # WHY WARNING AND NOT CRITICAL. Under the alert-on-change routing at the
       # top of this file a warning notifies once and then stays quiet, which
@@ -571,7 +577,7 @@ groups:
           / sum(
             kube_node_status_allocatable{resource="memory",unit="byte",node!~"k8s-master.*"}
             unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
-          ) > 90
+          ) > 93
         for: 30m
         # Folds churn around the line into one episode, as the per-node rule
         # did (1h since 2026-09-23, Viktor wanted it to clear sooner).
@@ -583,8 +589,8 @@ groups:
           description: |
             Phase-filtered memory requests across the worker pool (every
             node but the control plane and Opportunistic workers) are
-            {{ $value | printf "%.1f" }}% of allocatable. Past 90% the pool
-            has under ~16 GiB of request headroom, so rolls and kured
+            {{ $value | printf "%.1f" }}% of allocatable. Past 93% the pool
+            has under ~11 GiB of request headroom, so rolls and kured
             reboots start leaving pods Pending.
             Single nodes near 90% are expected: the descheduler balances
             them between 85% and 90% (stacks/descheduler).
