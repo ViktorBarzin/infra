@@ -90,7 +90,7 @@ Added on 2026-12-28 from `docs/research/2026-12-27-devvm-disk/`. Each line is in
 
 | Setting | Tag | Effect |
 |---|---|---|
-| promtail `positions.sync_period: 60s` (`scripts/devvm-promtail.yaml`) | `promtail` | promtail's fsync of its positions file forced an ext4 journal commit every 10 s, so the root mount's `commit=60` never applied. Check: the "requested" share of transactions in `/proc/fs/jbd2/dm-0-8/info` |
+| Alloy positions in RAM (`--storage.path=/run/alloy`, `scripts/alloy-host.service`; promtail `positions.sync_period: 60s` before 2027-01-01) | `alloy` | The shipper's fsync of its positions file (Alloy: every 10 s, hard-coded) forced an ext4 journal commit every 10 s, so the root mount's `commit=60` never applied. Check: the "requested" share of transactions in `/proc/fs/jbd2/dm-0-8/info` |
 | zswap on: zstd, zsmalloc, pool up to 20% of RAM (`devvm-zswap.service`) | `zswap` | Swapped pages stay compressed in RAM; the swap file on the HDD gets only what the pool cannot hold. Check: `grep . /sys/module/zswap/parameters/*`, `sudo grep . /sys/kernel/debug/zswap/*` |
 | `MemorySwapMax=0` on `systemd-journald.service` (`journald-noswap.conf`) | `journald-noswap` | The RAM journal's pages are charged to journald's cgroup, so they stay in RAM (at most 512M) instead of going to the HDD swap file |
 | `/tmp` entries age out after 12 hours (`tmpfiles-tmp.conf`) | `tmp-age` | Frees RAM for the page cache. Listening sockets, flock()ed files and the tmux, X11 and PrivateTmp trees are kept |

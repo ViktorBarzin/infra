@@ -1,0 +1,30 @@
+# Grafana Alloy, the log shipper on the hosts outside Kubernetes: the devvm
+# (scripts/devvm-alloy.alloy, playbooks/devvm.yml) and the Proxmox host
+# (scripts/pve-alloy.alloy, playbooks/pve-host.yml). Each playbook installs
+# this file as /etc/systemd/system/alloy.service and its host's config as
+# /etc/alloy/config.alloy.
+#
+# The storage path, positions included, is /run/alloy in RAM: Alloy fsyncs
+# its positions every 10 s (hard-coded), which forced an ext4 journal commit
+# on both hosts' root disks each time. The directory survives a service
+# restart (RuntimeDirectoryPreserve) and goes at reboot; the configs say what
+# each host reads back then. The UI and API listen on loopback only, and no
+# usage report leaves the box.
+[Unit]
+Description=Grafana Alloy (ships this host's journal and logs to cluster Loki)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/alloy run --server.http.listen-addr=127.0.0.1:12345 --storage.path=/run/alloy --disable-reporting /etc/alloy/config.alloy
+RuntimeDirectory=alloy
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=5
+User=root
+Group=root
+
+[Install]
+WantedBy=multi-user.target

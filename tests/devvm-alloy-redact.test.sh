@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs the masking stages of scripts/devvm-promtail.yaml through the pinned
-# promtail binary (-stdin -dry-run) and checks what would reach Loki.
+# Runs scripts/devvm-alloy.alloy through the pinned Alloy binary, offline
+# (scripts/alloy_dry_run.py swaps loki.write for loki.echo and the journal for
+# a fixture file), and checks what would reach Loki.
 #
 # Why: the devvm's journal ships to Loki, which any client on the LAN can
 # read without logging in, and sudo logs every command line it runs. On
@@ -10,16 +11,17 @@
 # "Started run-<id>.scope - /bin/zsh -c ..." lines. The fix is masking in the
 # shipper, the same approach as the Proxmox host (infra 3b413944).
 #
-# Each scrape job is rebuilt as a stdin job with its own pipeline_stages, so
-# the test exercises the exact stages the box runs. Fake secrets are built at
-# runtime so no secret-shaped literal sits in this file.
+# Every stage runs as deployed. Fake secrets are built at runtime so no
+# secret-shaped literal sits in this file.
 #
-# Needs: /usr/local/bin/promtail (playbooks/devvm.yml pins it), python3 + pyyaml.
+# Needs: /usr/local/bin/alloy (playbooks/devvm.yml pins it; ALLOY overrides),
+# python3.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-CONFIG="$HERE/scripts/devvm-promtail.yaml"
+CONFIG="$HERE/scripts/devvm-alloy.alloy"
 PLAYBOOK="$HERE/playbooks/devvm.yml"
-PROMTAIL="${PROMTAIL:-/usr/local/bin/promtail}"
+export ALLOY="${ALLOY:-/usr/local/bin/alloy}"
+DRY="$HERE/scripts/alloy_dry_run.py"
 
 pass=0; fail=0
 bad() { fail=$((fail+1)); echo "FAIL: $*"; }
@@ -134,56 +136,38 @@ CASES=(
   "TLEVENT {\"event.name\":\"conn.opened\",\"attrs\":{\"tl.token_ms\":12,\"tl.key\":\"k\"}}"
 )
 
-# ---- rebuild each scrape job as a stdin job ----------------------------------
-python3 - "$CONFIG" "$TMP" <<'PY' || { echo "FAIL: could not parse $CONFIG"; exit 1; }
-import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1]))
-out = sys.argv[2]
-names = []
-for sc in cfg["scrape_configs"]:
-    name = sc["job_name"]
-    names.append(name)
-    stdin_cfg = {
-        "server": {"disable": True},
-        "positions": {"filename": out + "/positions-" + name + ".yaml"},
-        "clients": [{"url": "http://127.0.0.1:1/loki/api/v1/push"}],
-        "scrape_configs": [{
-            "job_name": name,
-            "static_configs": [{"targets": ["localhost"], "labels": {"job": name}}],
-            "pipeline_stages": sc.get("pipeline_stages", []),
-        }],
-    }
-    yaml.safe_dump(stdin_cfg, open(f"{out}/job-{name}.yaml", "w"))
-open(out + "/jobs", "w").write("\n".join(names) + "\n")
-PY
-
-# Every job's last stage is the shared masking stage, so a job added later
-# cannot ship unmasked lines without this test noticing.
+# ---- structure ---------------------------------------------------------------
+# Only loki.process "mask_secrets" may forward to loki.write, and every other
+# component forwards to a loki.process, so a job added later cannot ship
+# unmasked lines without this test noticing.
 python3 - "$CONFIG" <<'PY'
-import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1]))
-stages = [sc.get("pipeline_stages") or [] for sc in cfg["scrape_configs"]]
-first_last = stages[0][-1] if stages[0] else None
+import re, sys
+src = re.sub(r"//[^\n]*", "", open(sys.argv[1]).read())
 bad = 0
-if not first_last or "match" not in first_last:
-    print("FAIL: the first scrape job does not end with the masking match stage"); bad = 1
-for sc, st in zip(cfg["scrape_configs"], stages):
-    if not st or st[-1] != first_last:
-        print(f"FAIL: scrape job {sc['job_name']} does not end with the shared masking stage"); bad = 1
+comps = re.findall(r'^(loki\.[a-z.]+) "([^"]+)" \{(.*?)^\}', src, re.M | re.S)
+for kind, name, body in comps:
+    for fwd in re.findall(r"forward_to\s*=\s*\[([^\]]*)\]", body):
+        for tgt in [t.strip() for t in fwd.split(",") if t.strip()]:
+            if (kind, name) == ("loki.process", "mask_secrets"):
+                ok = tgt.startswith("loki.write.")
+            else:
+                ok = tgt.startswith("loki.process.")
+            if not ok:
+                print(f"FAIL: {kind} {name} forwards to {tgt}"); bad = 1
+if not any(k == "loki.process" and n == "mask_secrets" for k, n, _ in comps):
+    print("FAIL: no loki.process mask_secrets"); bad = 1
 sys.exit(bad)
 PY
 if [ $? -eq 0 ]; then good; else fail=$((fail+1)); fi
 
-# Dry-run prints "<timestamp><padding>{labels}<TAB><line>"; the line body is
-# what Loki would store. In -stdin mode promtail can exit before it has printed
-# the last entries (about 1 run in 3 lost a one-line input, measured with
-# 3.5.1), so 200 filler lines follow the input and are dropped from the output.
-FILLER='{"ts":"2026-11-11T00:00:00.000Z","trace_id":"zz-filler"}'
-run_job() {  # run_job <job> <input-file> -> line bodies on stdout, in order
-  { cat "$2"; for _ in $(seq 200); do printf '%s\n' "$FILLER"; done; } \
-    | timeout 60 "$PROMTAIL" -config.file "$TMP/job-$1.yaml" -stdin -dry-run -log.level=error 2>/dev/null \
-    | sed -n -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^{]*\{[^}]*\}\t//p' \
-    | grep -v -F 'zz-filler'
+# run_job <journal|trace> <input-file> -> shipped line bodies on stdout, in order
+run_job() {
+  local n; n=$(wc -l <"$2")
+  if [ "$1" = journal ]; then
+    python3 "$DRY" "$CONFIG" --journal "$2" --expect "$n"
+  else
+    python3 "$DRY" "$CONFIG" --path "/var/log/agent-api/trace.jsonl=$2" --expect "$n"
+  fi | python3 -c 'import json,sys; [print(json.loads(l)["line"]) for l in sys.stdin]'
 }
 
 # ---- journal job -------------------------------------------------------------
@@ -195,7 +179,7 @@ done
 run_job journal "$TMP/in" >"$TMP/got"
 n_want=$(wc -l <"$TMP/want"); n_got=$(wc -l <"$TMP/got")
 if [ "$n_want" != "$n_got" ]; then
-  bad "journal job: sent $n_want lines, promtail printed $n_got"
+  bad "journal job: sent $n_want lines, alloy shipped $n_got"
 else
   i=0
   while IFS= read -r want <&3 && IFS= read -r got <&4; do
@@ -213,13 +197,13 @@ done
 
 # ---- agent-api-trace job: the masking runs after the projection ---------------
 printf '%s\n' "{\"ts\":\"2026-11-11T10:00:00.000Z\",\"trace_id\":\"t1\",\"actor\":\"muse\",\"verb\":\"delegation.update\",\"event\":\"delegation.undelivered\",\"reason\":\"key $GH was pasted\",\"status\":200,\"request\":{\"text\":\"secret $VT\"}}" >"$TMP/trace-in"
-run_job agent-api-trace "$TMP/trace-in" >"$TMP/trace-got"
+run_job trace "$TMP/trace-in" >"$TMP/trace-got"
 if grep -qF '"reason":"key [REDACTED] was pasted"' "$TMP/trace-got"; then good; else bad "trace reason not masked: $(cat "$TMP/trace-got")"; fi
 if grep -qF '"actor":"muse"' "$TMP/trace-got"; then good; else bad "trace projection lost the actor field"; fi
 if grep -qF -e "$GH" -e "$VT" "$TMP/trace-got"; then bad "a fake secret reached the trace output"; else good; fi
 
-# ---- the real file passes promtail's own check, and the playbook checks it ----
-if "$PROMTAIL" -check-syntax -config.file "$CONFIG" >/dev/null 2>&1; then good; else bad "promtail -check-syntax rejects $CONFIG"; fi
+# ---- the real file passes Alloy's own check, and the playbook checks it ------
+if "$ALLOY" validate "$CONFIG" >/dev/null 2>&1; then good; else bad "alloy validate rejects $CONFIG"; fi
 python3 - "$PLAYBOOK" <<'PY'
 import sys, yaml
 def walk(n):
@@ -230,12 +214,12 @@ def walk(n):
         for k in ("tasks", "block", "rescue", "always", "handlers"):
             if k in n: yield from walk(n[k])
 for t in walk(yaml.safe_load(open(sys.argv[1]))):
-    if t.get("name") == "Deploy the promtail config":
+    if t.get("name") == "Deploy the alloy config":
         v = (t.get("ansible.builtin.copy") or {}).get("validate", "")
-        sys.exit(0 if "-check-syntax" in v else 1)
+        sys.exit(0 if "alloy validate" in v else 1)
 sys.exit(1)
 PY
-if [ $? -eq 0 ]; then good; else bad "playbook does not validate the promtail config before deploying it"; fi
+if [ $? -eq 0 ]; then good; else bad "playbook does not validate the alloy config before deploying it"; fi
 
-echo "devvm-promtail-redact: $pass passed, $fail failed"
+echo "devvm-alloy-redact: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

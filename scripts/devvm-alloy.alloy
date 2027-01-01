@@ -1,0 +1,430 @@
+// Grafana Alloy config for the devvm (10.0.10.10): ships the systemd journal
+// and two log files to cluster Loki.
+//
+// devvm is a standalone VM (NOT a k8s node), so its journal, the t3 stack
+// included (t3-dispatch, each user's T3), reaches Loki only through this
+// shipper. Added 2026-06-11 (as promtail) for t3 drop forensics: t3-dispatch
+// logs each /ws connection's open and close with its duration and which side
+// hung up, and joined with Traefik's per-/ws duration that attributes every
+// drop to a layer.
+//
+// Alloy replaced promtail on 2027-01-01. promtail is deprecated, and it pushed
+// to Loki about once a second; loki.write below batches for 10 s. Every job
+// name, label, allow-list and masking expression is the promtail config's,
+// converted with `alloy convert --source-format=promtail` and reviewed by hand.
+//
+// NOT Terraform-managed (devvm is outside k8s). This file is the source of
+// truth: playbooks/devvm.yml (tag alloy) installs the pinned binary, the unit
+// (scripts/devvm-alloy.service) and this file as /etc/alloy/config.alloy,
+// checking it with `alloy validate` first. Loki reach: loki.viktorbarzin.lan
+// (Technitium CNAME -> live Traefik LB; insecure cert).
+//
+// Every stream goes through loki.process.mask_secrets, the only component
+// that forwards to loki.write, so no job can ship an unmasked line. Test:
+//   tests/devvm-alloy-redact.test.sh
+//
+// Streams produced:
+//   {job="devvm-journal"}                     full devvm journal
+//   {job="devvm-journal", unit="t3-dispatch.service"}  dispatch (ws open/close lines)
+//   {job="devvm-t3", user="<user>"}           each user's T3 server and launcher (see below)
+//   {job="sshd-devvm"}                        sshd auth lines (parity with sshd-pve)
+//   {job="devvm-drill-journal", host="<name>"} all of a drill VM's journal (docs/runbooks/devvm-drill.md)
+//   {job="agent-api-trace"}                   agent-api's request trace (JSONL, see below)
+//
+// Positions (the journal cursor and the file offsets) live in Alloy's
+// storage path, /run/alloy, in RAM. Alloy saves them every 10 s with fsync,
+// hard-coded, and on the root disk each fsync forced an ext4 journal commit
+// (docs/research/2026-12-27-devvm-disk/writes.md, section 4; promtail ran at
+// 60 s for the same reason). The journal is in RAM too (Storage=volatile), so
+// the cursor has the same lifetime as what it points into. The file jobs
+// start at the end of a file they hold no position for, so a reboot does not
+// re-ship whole files; the cost is the lines written between shutdown and
+// Alloy's start at boot.
+
+logging {
+	level  = "warn"
+	format = "logfmt"
+}
+
+// ---- journal --------------------------------------------------------------
+
+loki.source.journal "journal" {
+	max_age = "12h"
+	// path deliberately UNSET (2026-07-09): empty follows BOTH
+	// /run/log/journal and /var/log/journal. A hardcoded /var/log/journal
+	// silently shipped NOTHING from 2026-06-30 12:28 (the code-oflt
+	// Storage=volatile drop-in moved the live journal to /run) until
+	// 2026-07-09. Dead-man alert: DevvmJournalSilent.
+	relabel_rules = loki.relabel.journal.rules
+	forward_to    = [loki.process.mask_secrets.receiver]
+}
+
+loki.relabel "journal" {
+	forward_to = []
+
+	// job and host are set here, not with the source's `labels` argument:
+	// Alloy labels journal streams job="loki.source.journal.<name>" and
+	// 1.19.2+ ignores `labels` (the node-journal note in
+	// stacks/monitoring/modules/monitoring/alloy.yaml).
+	rule {
+		target_label = "job"
+		replacement  = "devvm-journal"
+	}
+
+	rule {
+		target_label = "host"
+		replacement  = "devvm"
+	}
+
+	// host is the box's own hostname, which on the live devvm is "devvm".
+	// A drill VM built from stacks/devvm (docs/runbooks/devvm-drill.md) is
+	// named devvm-drill or similar, so its journal does not land in the live
+	// box's streams and alerts.
+	rule {
+		source_labels = ["__journal__hostname"]
+		regex         = "(.+)"
+		target_label  = "host"
+	}
+
+	rule {
+		source_labels = ["__journal__systemd_unit"]
+		target_label  = "unit"
+	}
+
+	// identifier ONLY for the allowlisted tags that Loki rules and forensics
+	// key on. An unconditional identifier and level made stream cardinality
+	// identifier x level x unit, which on a busy dev box blows past Loki's
+	// GLOBAL 5000-active-stream cap (one shared anonymous tenant); Loki then
+	// 429-rejects NEW streams for everyone ("maximum active stream limit
+	// exceeded", 2026-07-09). level is dropped entirely: nothing queries it.
+	// tl-session-watch (2026-09-01): the session-loss rules in loki.tf select
+	// on identifier="tl-session-watch". alloy is the shipper's own tag, as
+	// promtail's was before it.
+	rule {
+		source_labels = ["__journal_syslog_identifier"]
+		regex         = "(t3-.*|claude-auth-sync|sshd.*|sudo|kernel|earlyoom|alloy|tl-session-watch)"
+		target_label  = "identifier"
+	}
+
+	// sshd auth lines -> job=sshd-devvm (parity with the pve shipper's sshd-pve).
+	rule {
+		source_labels = ["__journal_syslog_identifier"]
+		regex         = "sshd.*"
+		target_label  = "job"
+		replacement   = "sshd-devvm"
+	}
+
+	// A drill's whole journal, sshd lines included, goes to
+	// job="devvm-drill-journal" (2026-11-11). Every devvm rule in
+	// stacks/monitoring (loki.tf), the TLEVENT dashboard and the crowdsec
+	// sshd source select on job alone, so a host label was not enough: a
+	// drill's claude-auth-sync FAIL lines fired WorkstationClaudeAuthInvalid
+	// while the live box logged OK, and a drill's stream would keep
+	// DevvmJournalSilent quiet if the live box stopped shipping. RE2 has no
+	// "not equal", so: mark every line, unmark the live hostname (an empty
+	// value deletes the label), then move what is still marked. __ labels are
+	// dropped after relabelling.
+	rule {
+		source_labels = ["host"]
+		regex         = ".+"
+		target_label  = "__drill_job"
+		replacement   = "devvm-drill-journal"
+	}
+
+	rule {
+		source_labels = ["host"]
+		regex         = "devvm"
+		target_label  = "__drill_job"
+		replacement   = ""
+	}
+
+	rule {
+		source_labels = ["__drill_job"]
+		regex         = "(.+)"
+		target_label  = "job"
+	}
+}
+
+// ---- agent-api's request trace --------------------------------------------
+// Every call a machine caller (Muse first) makes to Terminal Lobby's
+// machine-facing API is appended to that file as one JSON object per line;
+// the design is docs/plans/2026-09-14-muse-agent-broker-design.md. The local
+// file is bounded by /etc/logrotate.d/agent-api, declared in
+// playbooks/devvm.yml.
+//
+// WHAT REACHES LOKI IS A METADATA PROJECTION, NOT THE LINE (2026-09-16).
+// The trace carries `request.text` and `tool_calls[].input` verbatim:
+// whatever a caller typed, shell commands and their arguments included. Loki
+// here runs auth_enabled: false and its .lan ingress is gated only by source
+// IP (192.168.1.0/24 + 10.0.0.0/8), so shipping the line as written would
+// move the verbatim record from one 0640 file to a store any client on those
+// ranges can read.
+//
+// So the pipeline REBUILDS the line from an enumerated keep-set and ships
+// that. The projection is an allowlist, which fails in the safe direction: a
+// field added to the trace later is absent from Loki until someone adds it
+// here. It is deliberately NOT a regex hunt for secret-shaped substrings.
+// The cost: the verbatim content survives a devvm rebuild only in the last
+// 30 rotations of the local file. Reversing this is a deliberate decision
+// about where the verbatim audit record should live, not an edit to make in
+// passing.
+//
+// LABELS ARE job AND host, DELIBERATELY, plus the `filename` Alloy adds for
+// every file target: one path, so one stream. trace_id, task_id and
+// conversation_id are per-request ids, so promoting any of them to a label
+// mints a stream per request against the global stream cap. Read them at
+// query time:
+//   homelab logs query '{job="agent-api-trace"} | json | trace_id="01JB..."'
+//
+// File job, not journal: agent-api writes the trace itself, because the
+// trace is a replayable record and the journal is volatile on this box.
+loki.source.file "agent_api_trace" {
+	targets = [{
+		__path__ = "/var/log/agent-api/trace.jsonl",
+		host     = "devvm",
+		job      = "agent-api-trace",
+	}]
+	tail_from_end = true
+	forward_to    = [loki.process.agent_api_trace.receiver]
+}
+
+loki.process "agent_api_trace" {
+	forward_to = [loki.process.mask_secrets.receiver]
+
+	// Extract the keep-set. Anything not named here never reaches Loki,
+	// notably request.text and tool_calls[].input. Tool NAMES are kept (they
+	// say what was done), their inputs are not. response.status, not
+	// response: the body may echo the request.
+	stage.json {
+		expressions = {
+			ts              = "ts",
+			trace_id        = "trace_id",
+			task_id         = "task_id",
+			conversation_id = "conversation_id",
+			actor           = "actor",
+			verb            = "verb",
+			status          = "response.status",
+			duration_ms     = "duration_ms",
+			tools           = "tool_calls[].name",
+			// HTTP status of the route, the top-level `status`. Kept apart
+			// from `status` above, the response body's status.
+			http_status = "status",
+			// Delegations (2026-10-02). The AgentApiDelegationUndelivered
+			// rule in loki.tf posts the id and the reason to #alerts, keyed
+			// on `event`. agent-api writes `event` and the top-level
+			// `reason` only when it ACCEPTED the change, so `reason` reads
+			// only that field, never the request or the response (a refused
+			// request's chosen text once reached #alerts through a
+			// `request.reason` fallback).
+			event         = "event",
+			delegation_id = "delegation_id || response.delegation_id",
+			reason        = "reason",
+		}
+	}
+
+	// `skip`, NOT `fudge`. Both keep the line; `skip` keeps the read time,
+	// which is about right, while `fudge` pins a failing line to the LAST
+	// GOOD timestamp + 1ns, frozen in the past. That breaks replay-by-trace_id
+	// ordering, and once the frozen stamps age past Loki's
+	// reject_old_samples_max_age (1w) the distributor 400-rejects the stream.
+	// A failure here is NOT visible in Alloy's journal: stage failures log
+	// at level=debug and this shipper runs at warn. Look in Loki for an
+	// entry whose timestamp is far from its own `ts` field.
+	stage.timestamp {
+		source            = "ts"
+		format            = "RFC3339Nano"
+		action_on_failure = "skip"
+	}
+
+	// Rebuild the line from the keep-set. sprig's dict|toJson does the
+	// escaping, so a quote or newline in a kept value cannot break the JSON.
+	// A line that is not JSON at all projects to all-nulls rather than
+	// vanishing, so a malformed trace still shows up as traffic.
+	stage.template {
+		source   = "projected"
+		template = `{{ dict "ts" .ts "trace_id" .trace_id "task_id" .task_id "conversation_id" .conversation_id "actor" .actor "verb" .verb "status" .status "duration_ms" .duration_ms "tools" .tools "http_status" .http_status "event" .event "delegation_id" .delegation_id "reason" .reason | toJson }}`
+	}
+
+	stage.output {
+		source = "projected"
+	}
+	// The projection keeps chosen text (a delegation's reason), so the
+	// masking still runs on what is left: this forwards to mask_secrets.
+}
+
+// ---- each user's T3 on the T3 user service (2026-12-27) --------------------
+// Upstream's t3code.service sends the launcher's and the server's output to
+// ~/.t3/userdata/logs/boot-service.log, not the journal. The launcher's
+// update lines ("[service-launcher] Update failed (...)") feed the
+// T3LauncherRolledBack alert in loki.tf. Alloy runs as root, so the 0700
+// userdata directories are readable. The launcher rotates the file by copy
+// and truncate, which Alloy follows.
+loki.source.file "t3_user_service" {
+	targets = [{
+		__path__ = "/home/*/.t3/userdata/logs/boot-service.log",
+		host     = "devvm",
+		job      = "devvm-t3",
+	}]
+	tail_from_end = true
+	forward_to    = [loki.process.t3_user_service.receiver]
+
+	file_match {
+		enabled = true
+	}
+}
+
+loki.process "t3_user_service" {
+	forward_to = [loki.process.mask_secrets.receiver]
+
+	stage.regex {
+		source     = "filename"
+		expression = `^/home/(?P<user>[^/]+)/`
+	}
+
+	stage.labels {
+		values = {
+			user = "",
+		}
+	}
+}
+
+// ---- MASK SECRETS BEFORE A LINE LEAVES THE BOX (2026-11-11) ---------------
+// Loki keeps 26 weeks and anyone on the LAN can read it without logging in,
+// and this journal carries command lines: sudo logs each one it runs (with
+// ENV=NAME=value for `sudo NAME=value cmd`), and systemd logs every agent
+// shell command as "Started run-<id>.scope - /bin/zsh -c ...". Round 1 of the
+// disposable-devvm work put wizard's admin Vault token in Loki that way. The
+// Proxmox host has the same fix (scripts/pve-alloy.alloy).
+//
+// Each expression captures only the secret, which is the part `replace`
+// rewrites, so the rest of the line stays readable. They run in order; a
+// value already masked stays masked. The local journal (RAM only) keeps the
+// full line. The expressions are raw strings, byte for byte the promtail
+// config's. tests/devvm-alloy-redact.test.sh runs them through Alloy.
+//
+// What it does not catch: a secret with no recognisable shape or name (a
+// bare password typed as an argument), and a token that sudo splits across
+// two "(command continued)" lines. Reading secrets inside the command
+// (docs/agents/secrets.md) is still the rule; this is the net under it.
+loki.process "mask_secrets" {
+	forward_to = [loki.write.loki.receiver]
+
+	// Private key blocks, PEM or OpenSSH. A block without its END line (a
+	// truncated or split line) is masked to the end of the line.
+	stage.replace {
+		expression = `(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(.+?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`
+		replace    = "[REDACTED]"
+	}
+
+	// Vault service, batch and recovery tokens (hvs./hvb./hvr.).
+	stage.replace {
+		expression = `\b(hv[sbr]\.[A-Za-z0-9_-]{20,})`
+		replace    = "[REDACTED]"
+	}
+
+	// Vault tokens from before 1.10: s. or b. and 24 characters.
+	stage.replace {
+		expression = `(?:^|[^A-Za-z0-9._/-])([sb]\.[A-Za-z0-9]{24})(?:[^A-Za-z0-9._-]|$)`
+		replace    = "[REDACTED]"
+	}
+
+	// GitHub tokens, classic and fine-grained.
+	stage.replace {
+		expression = `\b(gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})`
+		replace    = "[REDACTED]"
+	}
+
+	// AWS access key ids. The secret key is caught by its name below.
+	stage.replace {
+		expression = `\b((?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA|APKA|ASCA)[A-Z0-9]{16})\b`
+		replace    = "[REDACTED]"
+	}
+
+	// JWTs (Home Assistant, Authentik, Kubernetes service accounts).
+	stage.replace {
+		expression = `(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`
+		replace    = "[REDACTED]"
+	}
+
+	// Authorization headers. Forgejo tokens are 40 hex characters with no
+	// prefix, the same shape as a git commit id, so they are caught by where
+	// they sit: this header, a URL, -u, or a token= name.
+	stage.replace {
+		expression = `(?i)authorization:\s*(?:bearer|basic|token|digest)?\s*([^\s"'\\]+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:x-vault-token|x-api-key|x-auth-token|private-token|x-gitea-token|x-forgejo-token)\s*:\s*([^\s"'\\]+)`
+		replace    = "[REDACTED]"
+	}
+
+	// A bearer token outside a header. 16 characters or more, so agent-api's
+	// "invalid bearer token", which the AgentApiAuthInvalid rule in loki.tf
+	// greps for, stays.
+	stage.replace {
+		expression = `(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})`
+		replace    = "[REDACTED]"
+	}
+
+	// The password in a URL: https://user:<token>@forgejo..., and
+	// postgres://user:<password>@host.
+	stage.replace {
+		expression = `\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@"'\\]+:([^/\s@"'\\]+)@`
+		replace    = "[REDACTED]"
+	}
+
+	// curl -u user:<password>.
+	stage.replace {
+		expression = `(?:\s|^)(?:-u|--user)\s+["']?[^\s:"']+:([^\s"'\\]+)`
+		replace    = "[REDACTED]"
+	}
+
+	// NAME=value where the upper-case name looks secret anywhere in it: sudo's
+	// ENV=VAULT_TOKEN=..., export GITHUB_TOKEN=..., MY_DB_PASSWORD=.
+	// Case-sensitive on purpose, so sudo's PWD= and OLDPWD= stay.
+	stage.replace {
+		expression = `\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASS|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|SESSION_?KEY|CREDENTIALS?)[A-Z0-9_]*=(?:\\*["'])*([^\s"'\;&|]+)`
+		replace    = "[REDACTED]"
+	}
+
+	// name=value in any case (query strings, config lines).
+	stage.replace {
+		expression = `(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key)=(?:\\*["'])*([^\s&"'\;]+)`
+		replace    = "[REDACTED]"
+	}
+
+	// "name": "value" in JSON or YAML-ish text.
+	stage.replace {
+		expression = `(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key)\\*["']\s*:\s*\\*["']([^"'\\]+)`
+		replace    = "[REDACTED]"
+	}
+
+	// --token=value, --password "value".
+	stage.replace {
+		expression = `(?i)--(?:password|passwd|pass|token|secret|api-key|access-key|client-secret|auth-token|vault-token)(?:=|\s+)(?:\\*["'])*([^\s"'\\]+)`
+		replace    = "[REDACTED]"
+	}
+
+	// mysql -p<password>.
+	stage.replace {
+		expression = `\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^|;&\n]*?\s-p(?:\\*["'])*([^\s"'\\]+)`
+		replace    = "[REDACTED]"
+	}
+}
+
+// ---- Loki -----------------------------------------------------------------
+
+loki.write "loki" {
+	endpoint {
+		url = "https://loki.viktorbarzin.lan/loki/api/v1/push"
+		// One push per 10 s at most, not promtail's one a second: each push
+		// is a request through Traefik (about 18,000 a day from this box
+		// under promtail).
+		batch_wait = "10s"
+
+		tls_config {
+			insecure_skip_verify = true
+		}
+	}
+}

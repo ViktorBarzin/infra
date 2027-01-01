@@ -1,0 +1,7 @@
+[Unit]
+Description=Restart systemd-journal-upload when it stops making progress
+After=systemd-journal-upload.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/journal-upload-watchdog.sh

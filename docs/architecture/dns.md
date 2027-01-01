@@ -184,7 +184,7 @@ while Technitium does not answer, `viktorbarzin.lan` and `viktorbarzin.me`
 lookups fail with SERVFAIL, which clients retry within seconds. With public
 fallbacks, the root servers answered NXDOMAIN for `viktorbarzin.lan` with a
 86400 s negative TTL; AGH and Home Assistant cached it, and Home Assistant
-Sofia's REST sensors and the Proxmox host's promtail stayed broken for up to
+Sofia's REST sensors and the Proxmox host's log shipper stayed broken for up to
 an hour after Technitium came back (every Cold start). The public names lose
 only the third resolver behind the two DoH upstreams.
 

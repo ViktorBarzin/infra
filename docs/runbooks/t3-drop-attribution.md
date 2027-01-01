@@ -129,7 +129,7 @@ Triage query (Grafana Explore → Loki) — every short t3 socket in a window:
 
 Line the timestamp up against `{job="traefik"}` (duration + edge IP) and
 `{job="cloudflared"}` (CF-side close) for the same second to localise the layer.
-devvm journald ships via `scripts/devvm-promtail.*`, and each user's T3
+devvm journald ships via `scripts/devvm-alloy.alloy`, and each user's T3
 server log (`~/.t3/userdata/logs/boot-service.log`) as `{job="devvm-t3"}`.
 
 ## 2. Server-side log recipe (per-event forensics)
