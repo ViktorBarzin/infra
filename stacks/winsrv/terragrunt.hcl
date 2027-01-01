@@ -24,6 +24,20 @@ terraform {
     commands  = ["apply", "plan", "destroy", "import"]
     arguments = ["-backup=-"]
   }
+
+  # A snapshot of VM 301 before and after every apply, so a change that breaks
+  # the shared Windows machine can be rolled back (scripts/pve-vm-snapshot).
+  # The plan gate in scripts/tg runs `apply` only when the plan has changes,
+  # so the hourly no-change runs take none. A failed snapshot stops the apply.
+  # The after snapshot is taken only when the apply succeeds.
+  before_hook "vm_snapshot" {
+    commands = ["apply", "destroy"]
+    execute  = ["bash", "-c", "${get_repo_root()}/scripts/pve-vm-snapshot 301 before \"terraform apply of stacks/winsrv at $(git -C ${get_repo_root()} rev-parse --short HEAD)\""]
+  }
+  after_hook "vm_snapshot" {
+    commands = ["apply", "destroy"]
+    execute  = ["bash", "-c", "${get_repo_root()}/scripts/pve-vm-snapshot 301 after \"terraform apply of stacks/winsrv at $(git -C ${get_repo_root()} rev-parse --short HEAD)\""]
+  }
 }
 
 # State encryption, as the root terragrunt.hcl generates for every Tier-1

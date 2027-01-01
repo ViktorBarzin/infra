@@ -7,6 +7,9 @@
 # together. Renamed from WINSRV-EVAL on 2026-12-29.
 vm300_hostname: WINSRV
 
+# Its Proxmox VM id: playbooks/vm300.yml snapshots it before and after a run.
+vm300_vmid: 301
+
 # Its KMS activation is stacks/winsrv/kms-activation.tf's.
 vm300_kms_on: false
 

@@ -185,6 +185,28 @@
       - {winuser: wizard, port: 8767, vault: secret/vm300-windows-mcp}
       - {winuser: Emo, port: 8768, vault: secret/emo/vm300-windows-mcp}
 
+  # A snapshot of the VM before and after every run that can change it
+  # (scripts/pve-vm-snapshot), so a run that breaks the machine can be rolled
+  # back. --check runs take none: command tasks skip in check mode. The after
+  # snapshot is taken only when the run succeeds. tags: always, so a run
+  # limited to some tags is covered too.
+  pre_tasks:
+    - name: Snapshot VM {{ vm300_vmid }} before the run
+      ansible.builtin.command:
+        argv:
+          - "{{ playbook_dir }}/../scripts/pve-vm-snapshot"
+          - "{{ vm300_vmid }}"
+          - before
+          - "ansible playbooks/vm300.yml at {{ lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --short HEAD') }}"
+      delegate_to: localhost
+      run_once: true
+      vars:
+        ansible_connection: local
+        ansible_shell_type: sh
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      changed_when: true
+      tags: always
+
   tasks:
     # --- Access: OpenSSH Server, key logins from the devvm only -------------
     - name: SSH | the capability's allow-all rule stays off
@@ -1423,6 +1445,23 @@
       when: item.changed | default(false)
       no_log: true
       tags: [windows-mcp, secrets]
+
+  post_tasks:
+    - name: Snapshot VM {{ vm300_vmid }} after the run
+      ansible.builtin.command:
+        argv:
+          - "{{ playbook_dir }}/../scripts/pve-vm-snapshot"
+          - "{{ vm300_vmid }}"
+          - after
+          - "ansible playbooks/vm300.yml at {{ lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --short HEAD') }}"
+      delegate_to: localhost
+      run_once: true
+      vars:
+        ansible_connection: local
+        ansible_shell_type: sh
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      changed_when: true
+      tags: always
 
   handlers:
     - name: restart SQL Server
