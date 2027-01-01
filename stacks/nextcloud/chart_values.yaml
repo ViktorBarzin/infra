@@ -156,8 +156,9 @@ nextcloud:
           - key: NewController.php
             path: lib/Controller/NewController.php
     # The eurooffice app, built with our patches (main.tf local.connector_image,
-    # images/eurooffice-nextcloud). It hides the app-store copy in the PVC's
-    # custom_apps/eurooffice, which stays on disk and returns when this goes.
+    # images/eurooffice-nextcloud). files/connector-sync.sh copies it over the
+    # PVC's custom_apps/eurooffice at every start. It is mounted outside
+    # /var/www: CRI-O would hide it below the PVC mounts.
     - name: eurooffice-app
       image:
         reference: ${connector_image}
@@ -174,7 +175,7 @@ nextcloud:
       mountPath: /var/www/html/custom_apps/office_hosts
       readOnly: true
     - name: eurooffice-app
-      mountPath: /var/www/html/custom_apps/eurooffice
+      mountPath: /opt/eurooffice-app
       readOnly: true
 
 internalDatabase:

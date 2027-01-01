@@ -16,9 +16,11 @@ variable "postgresql_host" { type = string }
 # has to finish a hop that stopped; after the last hop: maintenance off,
 # occ app:update --all, and compare the enabled apps with the dump (32 -> 35 on
 # 2026-10-12 took four minutes per hop, and the whiteboard app had to be
-# reinstalled). app:update cannot update eurooffice: it is the read-only image
-# volume below (local.connector_image), so its update fails and is logged,
-# and nothing is deleted; a new connector release comes in through
+# reinstalled). Leave eurooffice out of app:update (update the others one by
+# one with `occ app:update <app>`): files/connector-sync.sh copies our build
+# (local.connector_image) over custom_apps/eurooffice at every start, so an
+# app-store release would only hold until the next start and leave the
+# database ahead of the code. A new connector release comes in through
 # images/eurooffice-nextcloud instead. Maintenance mode answers 503 to every request, so after 10
 # minutes of it HighServiceErrorRate and IngressErrorRate5xxHigh fire for
 # nextcloud; during a supervised window that is expected.
@@ -32,8 +34,9 @@ variable "nextcloud_image_tag" {
 # The eurooffice app (the Euro-Office connector), built by
 # .github/workflows/build-eurooffice-nextcloud.yml from images/eurooffice-nextcloud:
 # the upstream release tag with our patches. chart_values.yaml mounts it
-# read-only at custom_apps/eurooffice as an image volume, over the app-store
-# copy on the PVC. Renovate moves the digest after each GitHub build; a new
+# read-only at /opt/eurooffice-app as an image volume, and
+# files/connector-sync.sh copies it over custom_apps/eurooffice on the PVC at
+# every start (why not a mount there: the header of that file). Renovate moves the digest after each GitHub build; a new
 # digest changes the pod spec, so Nextcloud restarts (Recreate, about 1-2 min).
 # A new connector version makes the next start run an app-only `occ upgrade`
 # (files/upgrade-hook.sh, before-starting).
@@ -234,15 +237,17 @@ resource "helm_release" "nextcloud" {
     # (probe kill, rollout, node drain, failed migration) is finished on the
     # next container start, and the maintenance flag goes back to what it was
     # before the upgrade. Why and how: the header of files/upgrade-hook.sh.
-    # The chart mounts one script per hook, so before-starting is the upgrade
-    # hook followed by office-hooks.sh (the office hosts' Nextcloud settings),
+    # The chart mounts one script per hook, so before-starting is
+    # files/connector-sync.sh (our connector build into custom_apps), then the
+    # upgrade hook, which runs the app-only upgrade a new build needs, then
+    # office-hooks.sh (the office hosts' Nextcloud settings),
     # which needs an upgrade that has finished. The entrypoint runs it as
     # www-data on every start, before Apache; a non-zero exit stops the
     # container. A change to either file restarts the pod (the chart's
     # hooks-hash annotation).
     yamlencode({ nextcloud = { hooks = merge(
       { for hook in ["pre-upgrade", "post-upgrade"] : hook => file("${path.module}/files/upgrade-hook.sh") },
-      { "before-starting" = "${file("${path.module}/files/upgrade-hook.sh")}\n${file("${path.module}/office-hooks.sh")}" },
+      { "before-starting" = "${file("${path.module}/files/connector-sync.sh")}\n${file("${path.module}/files/upgrade-hook.sh")}\n${file("${path.module}/office-hooks.sh")}" },
     ) } }),
     # ADR-0066: the chart's default class for every pod it makes, so a pod
     # created while Kyverno is down still carries the namespace's class.

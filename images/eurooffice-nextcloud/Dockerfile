@@ -26,9 +26,10 @@
 #   0005 prepare the desktop editor on configured Files hosts. Requires
 #        web-apps/0001 for reuse. An older API still opens normally. Remove
 #        both patches when upstream supports preparing the editor.
-# With no patches left, drop the image volume in stacks/nextcloud so the
-# app-store copy on the PVC (custom_apps/eurooffice) returns, and delete this
-# directory and .github/workflows/build-eurooffice-nextcloud.yml.
+# With no patches left, drop the image volume and files/connector-sync.sh in
+# stacks/nextcloud (the PVC keeps our last build in custom_apps/eurooffice
+# until `occ app:update eurooffice` takes the next app-store release), and
+# delete this directory and .github/workflows/build-eurooffice-nextcloud.yml.
 #
 # A release bump only moves CONNECTOR_VERSION; Renovate does it (the
 # customManagers:dockerfileVersions preset reads the comment above it). If a
