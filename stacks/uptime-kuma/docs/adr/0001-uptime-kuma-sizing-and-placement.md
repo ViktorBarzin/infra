@@ -48,7 +48,7 @@ same day: 77 at 300 s, then the three ha-sofia probes and PVE NFS at 30 s.
 (`files/interval_floor.py`): each run raises every active, non-push monitor
 below 600 s to 600 s. It skips paused monitors, the monitors the syncs own,
 and the names in `local.fast_monitor_names`. That allowlist holds the monitors
-kept faster on purpose: Mail SMTP at 60 s and eight mail, exporter and app
+kept faster on purpose: Mail SMTP at 60 s and seven mail, exporter and app
 checks at 120 s. To keep a new monitor fast, add its exact name there.
 Monitors above 600 s and push monitors keep their intervals.
 
@@ -61,7 +61,10 @@ notification, and they made about 50k requests a day. Viktor removed them with
 `external_monitor` variables and annotations. Per-service health now comes from
 readiness probes and Prometheus (`PodStuckNotReady`, the 5xx ratio per
 service), the shared Traefik layer from the `traefik-path` probe, and the
-internet path only from outside probes (gatus on mx2, HetrixTools).
+internet path only from outside probes (gatus on mx2, HetrixTools). The same
+rule applies to hand-made monitors: one that only repeats an app's readiness
+probe, or probes an app that is gone, is deleted rather than kept (14 such
+monitors went on 2027-01-01, ADR-0070).
 
 The Slack notifier, which lives in Kuma's database, moved from
 #downtime-alerts to #alerts, and stays linked only to monitors no Prometheus

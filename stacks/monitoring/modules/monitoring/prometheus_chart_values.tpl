@@ -1583,8 +1583,10 @@ extraScrapeConfigs: |
   # target here means that URL now 302s to Authentik — a carve-out regressed.
   # Target list + "how to add a target" docs: authentik_walloff_probe.tf.
   # Alert: AuthentikWallingOffPublicPath (alert_rules/authentik-walling-off.yaml, lane=security).
+  # Every 10m: a carve-out regresses on a deploy, so minutes do not matter,
+  # and each probe is a real request that reaches an app behind Traefik.
   - job_name: 'blackbox-authentik-walloff'
-    scrape_interval: 1m
+    scrape_interval: 10m
     scrape_timeout: 30s
     metrics_path: /probe
     params:

@@ -406,7 +406,6 @@ locals {
     "SNMP Exporter",                           # 120 s
     "Proxmox Exporter",                        # 120 s
     "Tuya-Bridge",                             # 120 s
-    "Novelapp (Gheorghe's App)",               # 120 s: Gheorghe's cold starts
     "Book Search Deep Health",                 # 120 s
   ]
 }
@@ -515,9 +514,8 @@ locals {
       max_retries                 = 2
     },
     {
-      # Direct port probe of the Traefik MetalLB LB IP. Complements the
-      # in-cluster `Traefik Dashboard` monitor: this one checks the dedicated
-      # LB IP + :443 bind directly, so a MetalLB L2 / Traefik-bind failure is
+      # Direct port probe of the Traefik MetalLB LB IP. It checks the
+      # dedicated LB IP + :443 bind directly, so a MetalLB L2 / Traefik-bind failure is
       # distinguishable from a Cloudflare/tunnel outage. The IP is .203 (the
       # DEDICATED Traefik LB, ETP=Local) — NOT the shared .200, which Traefik
       # moved off on 2026-05-30. Replaces a hand-created monitor that still
