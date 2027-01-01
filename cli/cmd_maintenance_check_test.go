@@ -400,3 +400,20 @@ func TestMaintenance_parentVerb_dispatchRoutesBareMaintenance(t *testing.T) {
 		t.Fatal("no read-tier parent command for `maintenance`")
 	}
 }
+
+// end.restore-checked: check runs start's database preflight, so a database
+// that would not survive the round trip blocks the window in check, not
+// only in start.
+func TestMaintenance_checkBlocksDatabaseRoundTrip(t *testing.T) {
+	env, kube, ha, _ := mtCheckFixture(t)
+	mtReady(t, &env, kube, ha)
+	kube.sofiaPsql["authentik"] = "database setting for role x: jit=off\n"
+	rep, _ := mtRunCheck(t, env)
+	want := "database round trip: authentik/goauthentik-server: database authentik: database setting for role x: jit=off"
+	for _, b := range rep.Blockers {
+		if b.Reason == want {
+			return
+		}
+	}
+	t.Fatalf("blockers %v lack %q", rep.Blockers, want)
+}

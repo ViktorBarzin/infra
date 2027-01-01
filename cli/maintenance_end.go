@@ -566,13 +566,22 @@ func (s *mtSession) restoreDB(ctx context.Context, app mtApp, db mtDatabase) err
 	if err != nil {
 		return err
 	}
+	frameOut, err := s.islandSQL(ctx, db.Name, mtDBFrameSQL(db.Owner))
+	if err != nil {
+		return err
+	}
+	frame, err := mtParseDBFrame(frameOut)
+	if err != nil {
+		return err
+	}
+	if err := s.applyFrame(ctx, s.sofiaSQL, frame, restore); err != nil {
+		return err
+	}
 	image, err := s.postgresImage(ctx)
 	if err != nil {
 		return err
 	}
-	script := fmt.Sprintf(`set -eo pipefail
-PGPASSWORD="$SRC_PASSWORD" pg_dump -Fc -h %s -U %s -d %s | PGPASSWORD="$DST_PASSWORD" pg_restore --single-transaction --exit-on-error -h %s -U %s -d %s`,
-		s.list.Precision.NodeIP, shellQuote(db.Owner), shellQuote(db.Name), mtSofiaPGHost, shellQuote(db.Owner), shellQuote(restore))
+	script := mtDumpRestoreScript(s.list.Precision.NodeIP, mtSofiaPGHost, db.Owner, db.Name, restore, "--single-transaction ")
 	if err := s.runDBJob(ctx, app, db, mtPodName("mt-job-restore-db", db.Name), image, script, src, dst); err != nil {
 		return err
 	}

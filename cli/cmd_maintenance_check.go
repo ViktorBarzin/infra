@@ -248,9 +248,44 @@ func mtCheck(ctx context.Context, env mtCheckEnv) (mtCheckReport, error) {
 		}
 		rep.Apps = append(rep.Apps, ca)
 	}
+	// The databases' round trip, as start's preflight runs it.
+	twins := map[string]mtTwin{}
+	for _, a := range rep.Apps {
+		twins[a.Twin.App.key()] = a.Twin
+	}
+	if err := mtCheckDatabases(ctx, env.kube, snap, w.Set.Moved, twins, block); err != nil {
+		block(fmt.Sprintf("database preflight: %v", err))
+	}
 	rep.Blockers = append(rep.Blockers, mtIslandBlockers(p, w.Set.Moved)...) // what start's island-proxy would refuse
 	rep.Blockers = append(rep.Blockers, mtGuardBlockers(w.Set.Moved)...)
 	return rep, ctx.Err()
+}
+
+// mtCheckDatabases runs start's database preflight (end.restore-checked) in
+// the Sofia primary, which the snapshot's Service dbaas/postgresql selects.
+// Each problem blocks the window.
+func mtCheckDatabases(ctx context.Context, kube mtKubeReader, snap mtSnapshot, moved []mtApp, twins map[string]mtTwin, block func(string)) error {
+	var svc *corev1.Service
+	for i, x := range snap.services["dbaas"] {
+		if x.Name == "postgresql" {
+			svc = &snap.services["dbaas"][i]
+		}
+	}
+	if svc == nil {
+		return fmt.Errorf("Service dbaas/postgresql does not exist")
+	}
+	primary, err := mtSofiaPrimaryOf(ctx, kube, *svc)
+	if err != nil {
+		return err
+	}
+	problems, err := mtDBPreflight(ctx, kube, primary, moved, twins)
+	if err != nil {
+		return err
+	}
+	for _, line := range problems {
+		block("database round trip: " + line)
+	}
+	return nil
 }
 
 // mtGuardBlockers are moved routes behind a Traefik guard island-proxy does

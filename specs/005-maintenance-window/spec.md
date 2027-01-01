@@ -121,7 +121,7 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - **start.order**: `start` MUST run design section 5's steps in order, check each and stop on failure.
 - **start.resumable**: `start`, `end` and `abort` MUST skip steps whose result is already in place.
 - **end.order**: `end` MUST run design section 7's steps in order.
-- **end.restore-checked**: `end` MUST restore into `<db>_restore` in one transaction, compare per-table row counts, and swap with connections blocked.
+- **end.restore-checked**: `end` MUST restore into `<db>_restore` in one transaction, compare per-table row counts, and swap with connections blocked. Each copy and restore MUST carry what the owner's dump leaves out: the database's settings, its roles' settings in it, its ACL, its extensions and the roles that only hold grants. `check` and `start` MUST refuse a database with anything else the round trip would lose.
 - **end.failure-keeps-twin**: On a failed check, `end` MUST drop the restore database, scale the **Twin** back up, keep the **Island** data and stop.
 - **end.volumes-mirrored**: `end` MUST mirror PVCs back with deletion and check SQLite files with `PRAGMA integrity_check` and checksums.
 - **abort.undo**: `abort` MUST undo an app's steps before its copy, and run `end` for it after.

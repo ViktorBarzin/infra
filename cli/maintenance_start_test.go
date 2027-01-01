@@ -659,7 +659,7 @@ func TestMaintenanceStart_EndRestoreChecked_DBPreflightRefuses(t *testing.T) {
 // non-superuser restore cannot make.
 func TestMaintenanceStart_EndRestoreChecked_DBPreflightSQL(t *testing.T) {
 	sql := mtDBPreflightSQL("tatkovagradina")
-	for _, want := range []string{mtDBPreflightTag, "pg_extension", "aclexplode", "pg_default_acl", "pg_db_role_setting", "acldefault('d'", "datdba", "shobj_description", "relowner", "proowner", "nspowner", "typowner", "'tatkovagradina'"} {
+	for _, want := range []string{mtDBPreflightTag, "pg_extension", "aclexplode", "pg_default_acl", "deptype = 'e'", "datdba", "shobj_description", "relowner", "proowner", "nspowner", "typowner", "'tatkovagradina'"} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("preflight SQL lacks %q:\n%s", want, sql)
 		}
@@ -702,5 +702,63 @@ func TestMaintenanceStart_StartResumable_RefusesAppPastTwin(t *testing.T) {
 	wfNone(t, w.log, "scale vaultwarden/vaultwarden 0")
 	if d, ok := wfGet[appsv1.Deployment](w, "vaultwarden", "deployments", "vaultwarden"); !ok || *d.Spec.Replicas != 1 {
 		t.Fatal("vaultwarden is not back at 1 replica")
+	}
+}
+
+// end.restore-checked: the frame carries what the owner's dump and
+// restore cannot. start reads it from the Sofia database and applies it
+// on the Island as postgres before the copy job; the job skips the
+// extension entries, which the frame made.
+func TestMaintenanceStart_EndRestoreChecked_FrameBeforeCopy(t *testing.T) {
+	w := newWfWorld(t)
+	w.dbFrame = map[string]string{"sofia/tatkovagradina": `["role", "shop_grafana"]
+["extension", "pg_trgm", "public", "1.6"]
+["setting", "", "jit", "off"]
+["setting", "tatkovagradina", "work_mem", "64MB"]
+["database-acl"]
+["database-grant", "", "CONNECT", "false"]
+["database-grant", "shop_grafana", "CONNECT", "false"]
+`}
+	if err := mtStart(context.Background(), w.env(&bytes.Buffer{})); err != nil {
+		t.Fatalf("start: %v\n%s", err, wfDump(w.log))
+	}
+	island := "exec island/island-postgres: psql -X -h /tmp -U postgres -d "
+	wfAssertOrder(t, w.log,
+		island+`postgres -v ON_ERROR_STOP=1 -tA <<< DO $$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'shop_grafana') THEN CREATE ROLE "shop_grafana" NOLOGIN; END IF; END$$;
+ALTER DATABASE "tatkovagradina" SET "jit" TO 'off';
+ALTER ROLE "tatkovagradina" IN DATABASE "tatkovagradina" SET "work_mem" TO '64MB';
+REVOKE ALL ON DATABASE "tatkovagradina" FROM PUBLIC;
+GRANT CONNECT ON DATABASE "tatkovagradina" TO PUBLIC;
+GRANT CONNECT ON DATABASE "tatkovagradina" TO "shop_grafana";`,
+		island+`tatkovagradina -v ON_ERROR_STOP=1 -tA <<< CREATE EXTENSION IF NOT EXISTS "pg_trgm" WITH SCHEMA "public" VERSION '1.6';`,
+		"apply Pod tatkovagradina/mt-job-copy-db-tatkovagradina")
+	job, ok := wfGetApplied(w, "tatkovagradina/mt-job-copy-db-tatkovagradina")
+	if !ok {
+		t.Fatal("no copy job")
+	}
+	for _, want := range []string{"pg_dump -Fc", "-f /work/db.dump", "sed -E '/ (EXTENSION - |COMMENT - EXTENSION )/d'", "pg_restore --exit-on-error -L /work/db.list", "emptyDir"} {
+		if !strings.Contains(job, want) {
+			t.Errorf("copy job lacks %q:\n%s", want, job)
+		}
+	}
+}
+
+// A list-valued setting keeps its stored quoting; any other value is one
+// literal.
+func TestMaintenanceDBFrame_SettingQuoting(t *testing.T) {
+	f, err := mtParseDBFrame(`["setting", "", "search_path", "\"$user\", public, app"]
+["setting", "", "TimeZone", "Europe/London"]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `ALTER DATABASE "d" SET "search_path" TO "$user", public, app;
+ALTER DATABASE "d" SET "TimeZone" TO 'Europe/London';
+`
+	if got := f.clusterSQL("d"); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	if _, err := mtParseDBFrame(`["grant", "x"]`); err == nil {
+		t.Fatal("an unknown row kind parsed")
 	}
 }

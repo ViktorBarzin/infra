@@ -606,11 +606,16 @@ func (s *mtSession) islandSQL(ctx context.Context, db, sql string) (string, erro
 
 // sofiaPrimary is the pod behind Service dbaas/postgresql, the one apps
 // use, as planDBExec finds it.
-func (s *mtSession) sofiaPrimary(ctx context.Context) (corev1.Pod, error) {
-	svc, err := mtGetInto[corev1.Service](ctx, s.env.Kube, "dbaas", "services", "postgresql")
+func mtSofiaPrimary(ctx context.Context, kube mtKubeReader) (corev1.Pod, error) {
+	svc, err := mtGetInto[corev1.Service](ctx, kube, "dbaas", "services", "postgresql")
 	if err != nil {
 		return corev1.Pod{}, fmt.Errorf("Service dbaas/postgresql: %w", err)
 	}
+	return mtSofiaPrimaryOf(ctx, kube, svc)
+}
+
+// mtSofiaPrimaryOf is the one pod Service svc selects.
+func mtSofiaPrimaryOf(ctx context.Context, kube mtKubeReader, svc corev1.Service) (corev1.Pod, error) {
 	raw, err := json.Marshal(svc.Spec.Selector)
 	if err != nil {
 		return corev1.Pod{}, err
@@ -619,7 +624,7 @@ func (s *mtSession) sofiaPrimary(ctx context.Context) (corev1.Pod, error) {
 	if err != nil {
 		return corev1.Pod{}, err
 	}
-	body, err := s.env.Kube.List(ctx, "dbaas", "pods", sel)
+	body, err := kube.List(ctx, "dbaas", "pods", sel)
 	if err != nil {
 		return corev1.Pod{}, err
 	}
@@ -633,14 +638,33 @@ func (s *mtSession) sofiaPrimary(ctx context.Context) (corev1.Pod, error) {
 	return pods.Items[0], nil
 }
 
-// sofiaSQL runs SQL on the Sofia primary as postgres.
-func (s *mtSession) sofiaSQL(ctx context.Context, db, sql string) (string, error) {
-	pod, err := s.sofiaPrimary(ctx)
+func (s *mtSession) sofiaPrimary(ctx context.Context) (corev1.Pod, error) {
+	return mtSofiaPrimary(ctx, s.env.Kube)
+}
+
+// mtSofiaSQL runs SQL on the Sofia primary as postgres. check uses it for
+// read-only queries; the window verbs through sofiaSQL.
+func mtSofiaSQL(ctx context.Context, kube mtKubeReader, db, sql string) (string, error) {
+	pod, err := mtSofiaPrimary(ctx, kube)
 	if err != nil {
 		return "", err
 	}
+	return mtPrimarySQL(ctx, kube, pod, db, sql)
+}
+
+// mtPrimarySQL runs SQL as postgres in pod, the Sofia primary.
+func mtPrimarySQL(ctx context.Context, kube mtKubeReader, pod corev1.Pod, db, sql string) (string, error) {
 	argv := []string{"psql", "-X", "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-tA"}
-	return s.exec(ctx, "dbaas", pod.Name, "postgres", sql, argv...)
+	var out strings.Builder
+	if err := kube.Exec(ctx, "dbaas", pod.Name, "postgres", argv, strings.NewReader(sql), &out); err != nil {
+		return out.String(), fmt.Errorf("exec dbaas/%s psql: %w", pod.Name, err)
+	}
+	return out.String(), nil
+}
+
+// sofiaSQL runs SQL on the Sofia primary as postgres.
+func (s *mtSession) sofiaSQL(ctx context.Context, db, sql string) (string, error) {
+	return mtSofiaSQL(ctx, s.env.Kube, db, sql)
 }
 
 // postgresImage is the image of the Sofia primary's postgres container, so

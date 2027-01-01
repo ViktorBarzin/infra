@@ -52,6 +52,7 @@ A Deployment that stays is not a blocker. Read `Staying:` to see what the window
 | `island-proxy: <ns>/<deploy>: ... uses ip-allow-list, which island-proxy does not reproduce` | the Island cannot guard that route. Add an `exclude` entry for the Deployment or namespace, with the reason |
 | `<ns>/<deploy>: host ... path ... is behind an IP allow list as well as <guard>, and island-proxy reproduces no allow list` | `island-proxy` would apply the other guard and drop the allow list. Exclude the Deployment or namespace, with the reason |
 | `<ns>/<deploy>: host ... path ... is behind Middlewares <names>, which island-proxy does not reproduce` | a forwardAuth guard that is neither Authentik nor a bot guard (AI bot block, Turnstile, Anubis, x402). The Island would serve the route without it. Exclude the Deployment or namespace, with the reason |
+| `database round trip: <ns>/<deploy>: database <db>: ...` | the database has something the copy and restore would lose: an object owned by another role, a privilege another role granted, a database comment, or an extension outside schema `public`. Fix it in Sofia, or exclude the app |
 | `island-proxy: ...: uses basic auth, and its Secret ...` or `uses two basic-auth Secrets` | fix the app's basicAuth Middleware, or exclude the app |
 | `island-proxy: ...: Service <svc> port <p>: island-proxy cannot listen on that port of the node IP` | the Precision already uses that port. Exclude the app, or change its Service port |
 | `island-proxy: ...: host ... is not a plain DNS name` or `path ... has characters island-proxy does not route` | fix the Ingress, or exclude the app |
@@ -65,7 +66,7 @@ The R730 must be up. Run:
 homelab maintenance start
 ```
 
-It prints `Opening a maintenance window at <time>.` It refuses at once while `precision.plug_entity` is empty. Then it runs the same checks as `check` and refuses on any blocker. It also checks each database it would copy, and refuses with `these databases would not survive the copy to the island and back` when one has an extension, an object of another role, or a privilege, setting or comment that the round trip would lose. All this happens before it changes anything. The moved set it computes here is saved in the window record and used until `end`.
+It prints `Opening a maintenance window at <time>.` It refuses at once while `precision.plug_entity` is empty. Then it runs the same checks as `check` and refuses on any blocker. It also checks each database it would copy, and refuses with `these databases would not survive the copy to the island and back` when one has something the round trip would lose: an object owned by another role, a privilege another role granted, a database comment, or an extension outside schema `public`. `check` runs the same test and lists each as a `database round trip:` blocker. All this happens before it changes anything. The moved set it computes here is saved in the window record and used until `end`.
 
 Then it prints one line per step: the step name, the app or `window`, and `running` or `already done`. The apps run with Authentik first, then by restart group, group 1 first. The steps run in this order:
 
@@ -80,7 +81,7 @@ Then it prints one line per step: the step name, the app or `window`, and `runni
 | `suspend-cronjobs` | each app | suspends the CronJobs that mount the app's PVCs |
 | `sablier-off` | each app | sets `sablier.enable=false` on the Sofia Deployment, so Sablier does not wake it |
 | `scale-down` | each app | records the replicas, then scales the Sofia Deployment to 0. The app is down from here. For Authentik, it first records and stops `goauthentik-worker`, so the worker writes nothing the copy misses; sign-in is down from here |
-| `copy-db` | each app | creates the owner role, then copies each database to `island-postgres` |
+| `copy-db` | each app | creates the owner role and the database. As postgres it then applies what the owner's dump cannot carry: the roles that only hold grants (as `NOLOGIN`), the database's settings and its roles' settings in it, the database ACL, and the extensions at their Sofia versions. Then it copies the database to `island-postgres` as the owner, without the extension entries |
 | `copy-pvc` | each app | copies each PVC to a `local-path` volume on the Precision and compares the sha256 lists of both sides |
 | `copy-buckets` | each app | mirrors the app's Garage buckets to `island-garage` |
 | `twin` | each app | creates the Twin and its NetworkPolicy and waits until it is Available or Pending. The app is up again, served from the Island through Sofia Traefik |
@@ -171,7 +172,7 @@ It prints `Closing the maintenance window opened at <time>.` and uses the moved 
 |---|---|---|
 | `connectors-back` | window | scales the Sofia cloudflared Deployments back to their recorded replicas and waits, then deletes the island connectors. Sofia Traefik reaches the Twins through the app Services |
 | `twin-down` | each app | scales the Twin to 0. The app is down from here |
-| `restore-db` | each app | creates `<db>_restore` and restores the Island copy into it in one transaction. Compares the row count of every table. Blocks connections to both databases, ends their sessions, swaps the names and allows connections again. The old database stays as `<db>_prewindow_<YYYYMMDD>t<HHMMSS>` |
+| `restore-db` | each app | creates `<db>_restore`, applies the Island database's settings, ACL and extensions to it as `copy-db` does, and restores the Island copy into it in one transaction. Compares the row count of every table. Blocks connections to both databases, ends their sessions, swaps the names and allows connections again. The old database stays as `<db>_prewindow_<YYYYMMDD>t<HHMMSS>` |
 | `restore-pvc` | each app | mirrors each volume back to its Sofia PVC with deletion, so no stale SQLite `-wal` or `-shm` file stays. Compares checksums and runs `PRAGMA integrity_check` on each SQLite file |
 | `restore-buckets` | each app | mirrors the buckets back |
 | `cleanup-app` | each app | deletes the Twin, its Secret copies and volume copies. Scales the Sofia Deployment back, then the Authentik worker for Authentik, turns Sablier back on where `start` turned it off, and resumes its CronJobs |

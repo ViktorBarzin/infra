@@ -530,3 +530,22 @@ func TestMaintenanceEnd_StartResumable_VaultClosingNote(t *testing.T) {
 		t.Fatalf("a second clear wrote (err %v)", err)
 	}
 }
+
+// end.restore-checked: end reads the frame from the Island database and
+// applies it to <db>_restore on Sofia before the restore job.
+func TestMaintenanceEnd_EndRestoreChecked_FrameBeforeRestore(t *testing.T) {
+	w, env, _ := wfStarted(t)
+	w.dbFrame = map[string]string{"island/tatkovagradina": `["role", "authentik"]
+["extension", "pg_trgm", "public", "1.6"]
+["setting", "authentik", "jit", "off"]
+`}
+	if err := mtEnd(context.Background(), env); err != nil {
+		t.Fatal(err)
+	}
+	sofia := "exec dbaas/" + wfPrimary + ": psql -X -U postgres -d "
+	wfAssertOrder(t, w.all,
+		sofia+`postgres -v ON_ERROR_STOP=1 -tA <<< DO $$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authentik') THEN CREATE ROLE "authentik" NOLOGIN; END IF; END$$;
+ALTER ROLE "authentik" IN DATABASE "tatkovagradina_restore" SET "jit" TO 'off';`,
+		sofia+`tatkovagradina_restore -v ON_ERROR_STOP=1 -tA <<< CREATE EXTENSION IF NOT EXISTS "pg_trgm" WITH SCHEMA "public" VERSION '1.6';`,
+		"apply Pod tatkovagradina/mt-job-restore-db-tatkovagradina")
+}

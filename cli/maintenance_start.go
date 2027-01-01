@@ -133,82 +133,17 @@ func (s *mtSession) appsPastTwin() []string {
 	return past
 }
 
-// mtDBPreflightTag marks the preflight query, so a reader of the Postgres
-// log (and the test fake) can tell it apart.
-const mtDBPreflightTag = "-- homelab-maintenance db preflight"
-
-// mtDBPreflightSQL lists, one per line, what the round trip of database db
-// would fail on or lose. The island restore runs as the owner, a
-// non-superuser, so it cannot make an extension, an object of another role,
-// or a privilege another role granted. end swaps in a database made with a
-// plain CREATE DATABASE from a dump without --create, so the database's own
-// ACL, settings and comment would not come back. A privilege for PUBLIC and
-// the PostgreSQL 15+ public schema (owned by pg_database_owner) pass.
-func mtDBPreflightSQL(owner string) string {
-	return mtDBPreflightTag + `
-WITH o AS (SELECT ` + mtLit(owner) + `::name AS owner),
-us AS (SELECT oid, nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'),
-x AS (
-  SELECT 'schema ' || us.nspname AS what, n.nspacl AS acl FROM pg_namespace n JOIN us ON us.oid = n.oid
-  UNION ALL SELECT 'relation ' || us.nspname || '.' || c.relname, c.relacl FROM pg_class c JOIN us ON us.oid = c.relnamespace
-  UNION ALL SELECT 'function ' || us.nspname || '.' || p.proname, p.proacl FROM pg_proc p JOIN us ON us.oid = p.pronamespace
-  UNION ALL SELECT 'type ' || us.nspname || '.' || t.typname, t.typacl FROM pg_type t JOIN us ON us.oid = t.typnamespace
-  UNION ALL SELECT 'default privileges of ' || pg_get_userbyid(d.defaclrole), d.defaclacl FROM pg_default_acl d
-)
-SELECT 'extension ' || extname FROM pg_extension WHERE extname <> 'plpgsql'
-UNION ALL
-SELECT 'database owned by ' || pg_get_userbyid(datdba) FROM pg_database, o
-  WHERE datname = current_database() AND pg_get_userbyid(datdba) <> o.owner
-UNION ALL
-SELECT 'database ACL ' || datacl::text FROM pg_database
-  WHERE datname = current_database() AND datacl IS NOT NULL
-  AND (SELECT array_agg(a::text ORDER BY a::text) FROM unnest(datacl) a)
-    IS DISTINCT FROM (SELECT array_agg(a::text ORDER BY a::text) FROM unnest(acldefault('d', datdba)) a)
-UNION ALL
-SELECT 'database setting ' || array_to_string(s.setconfig, ',') FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase
-  WHERE d.datname = current_database()
-UNION ALL
-SELECT 'database comment ' || quote_literal(c) FROM (
-  SELECT shobj_description(oid, 'pg_database') AS c FROM pg_database WHERE datname = current_database()) dc
-  WHERE c IS NOT NULL AND c NOT LIKE 'homelab-maintenance %'
-UNION ALL
-SELECT 'schema ' || us.nspname || ' owned by ' || pg_get_userbyid(n.nspowner) FROM pg_namespace n JOIN us ON us.oid = n.oid, o
-  WHERE pg_get_userbyid(n.nspowner) NOT IN (o.owner, 'pg_database_owner')
-UNION ALL
-SELECT 'relation ' || us.nspname || '.' || c.relname || ' owned by ' || pg_get_userbyid(c.relowner) FROM pg_class c JOIN us ON us.oid = c.relnamespace, o
-  WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND pg_get_userbyid(c.relowner) <> o.owner
-UNION ALL
-SELECT 'function ' || us.nspname || '.' || p.proname || ' owned by ' || pg_get_userbyid(p.proowner) FROM pg_proc p JOIN us ON us.oid = p.pronamespace, o
-  WHERE pg_get_userbyid(p.proowner) <> o.owner
-UNION ALL
-SELECT 'type ' || us.nspname || '.' || t.typname || ' owned by ' || pg_get_userbyid(t.typowner) FROM pg_type t JOIN us ON us.oid = t.typnamespace, o
-  WHERE t.typrelid = 0 AND pg_get_userbyid(t.typowner) <> o.owner
-UNION ALL
-SELECT DISTINCT 'privilege from ' || pg_get_userbyid(a.grantor) || ' for '
-    || CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END || ' on ' || x.what
-  FROM x CROSS JOIN LATERAL aclexplode(x.acl) a, o
-  WHERE x.acl IS NOT NULL
-  AND ((a.grantee <> 0 AND pg_get_userbyid(a.grantee) NOT IN (o.owner, 'pg_database_owner'))
-    OR pg_get_userbyid(a.grantor) NOT IN (o.owner, 'pg_database_owner'));
-`
-}
-
-// dbPreflight runs mtDBPreflightSQL on Sofia for every database of every
-// app, before any change. Each line it prints refuses start.
+// dbPreflight runs the database preflight on Sofia for every database of
+// every app, before any change. check runs it too; start runs it again on
+// the moved set it saves, right before the first write.
 func (s *mtSession) dbPreflight(ctx context.Context) error {
-	var problems []string
-	for _, app := range s.moved {
-		for _, db := range s.twins[app.key()].Databases {
-			out, err := s.sofiaSQL(ctx, db.Name, mtDBPreflightSQL(db.Owner))
-			if err != nil {
-				return fmt.Errorf("%s: database %s preflight: %w", app.key(), db.Name, err)
-			}
-			for _, line := range strings.Split(out, "\n") {
-				if line = strings.TrimSpace(line); line != "" {
-					problems = append(problems, fmt.Sprintf("%s: database %s: %s", app.key(), db.Name, line))
-				}
-			}
-		}
+	primary, err := s.sofiaPrimary(ctx)
+	if err != nil {
+		return err
+	}
+	problems, err := mtDBPreflight(ctx, s.env.Kube, primary, s.moved, s.twins)
+	if err != nil {
+		return err
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("these databases would not survive the copy to the island and back:\n  %s", strings.Join(problems, "\n  "))
@@ -735,13 +670,22 @@ CREATE DATABASE %s OWNER %s;
 	if _, err := s.islandSQL(ctx, "postgres", setup); err != nil {
 		return err
 	}
+	out, err := s.sofiaSQL(ctx, db.Name, mtDBFrameSQL(db.Owner))
+	if err != nil {
+		return err
+	}
+	frame, err := mtParseDBFrame(out)
+	if err != nil {
+		return err
+	}
+	if err := s.applyFrame(ctx, s.islandSQL, frame, db.Name); err != nil {
+		return err
+	}
 	image, err := s.postgresImage(ctx)
 	if err != nil {
 		return err
 	}
-	script := fmt.Sprintf(`set -eo pipefail
-PGPASSWORD="$SRC_PASSWORD" pg_dump -Fc -h %s -U %s -d %s | PGPASSWORD="$DST_PASSWORD" pg_restore --exit-on-error -h %s -U %s -d %s`,
-		mtSofiaPGHost, shellQuote(db.Owner), shellQuote(db.Name), s.list.Precision.NodeIP, shellQuote(db.Owner), shellQuote(db.Name))
+	script := mtDumpRestoreScript(mtSofiaPGHost, s.list.Precision.NodeIP, db.Owner, db.Name, db.Name, "")
 	if err := s.runDBJob(ctx, app, db, mtPodName("mt-job-copy-db", db.Name), image, script, src, dst); err != nil {
 		return err
 	}
@@ -760,8 +704,26 @@ PGPASSWORD="$SRC_PASSWORD" pg_dump -Fc -h %s -U %s -d %s | PGPASSWORD="$DST_PASS
 	return err
 }
 
-// runDBJob runs a pg_dump | pg_restore job pod with the two passwords in a
-// transient Secret, and deletes the Secret afterwards, whatever the job did.
+// applyFrame runs a database frame on the target server as postgres: the
+// roles, settings and ACL from the postgres database, then the extensions
+// in database target.
+func (s *mtSession) applyFrame(ctx context.Context, run func(context.Context, string, string) (string, error), f mtDBFrame, target string) error {
+	if sql := f.clusterSQL(target); sql != "" {
+		if _, err := run(ctx, "postgres", sql); err != nil {
+			return err
+		}
+	}
+	if sql := f.databaseSQL(); sql != "" {
+		if _, err := run(ctx, target, sql); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runDBJob runs a dump and restore job pod with the two passwords in a
+// transient Secret and a scratch volume for the dump, and deletes the
+// Secret afterwards, whatever the job did.
 func (s *mtSession) runDBJob(ctx context.Context, app mtApp, db mtDatabase, name, image, script string, src, dst []byte) error {
 	if err := s.dbSecret(ctx, app, db, src, dst); err != nil {
 		return err
@@ -769,7 +731,9 @@ func (s *mtSession) runDBJob(ctx context.Context, app mtApp, db mtDatabase, name
 	secret := mtDBSecretName(db)
 	env := []corev1.EnvVar{mtSecretEnv("SRC_PASSWORD", secret, "SRC_PASSWORD"), mtSecretEnv("DST_PASSWORD", secret, "DST_PASSWORD")}
 	uid := int64(26)
-	pod := s.helperPod(app, name, image, []string{"bash", "-c", script}, env, nil, nil, true, &uid)
+	vols := []corev1.Volume{{Name: "work", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	mounts := []corev1.VolumeMount{{Name: "work", MountPath: mtDBJobDir}}
+	pod := s.helperPod(app, name, image, []string{"bash", "-c", script}, env, vols, mounts, true, &uid)
 	jobErr := s.runJob(ctx, pod)
 	if err := s.deleteAll(ctx, app.Namespace, "secrets", secret); err != nil && jobErr == nil {
 		return err

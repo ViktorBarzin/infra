@@ -93,7 +93,9 @@ type wfWorld struct {
 	closing *mtWindow
 	// dbProblems is what the Sofia database preflight query prints.
 	dbProblems string
-	now        time.Time
+	// dbFrame is what the frame query prints, by "<server>/<db>".
+	dbFrame map[string]string
+	now     time.Time
 
 	// codes are the HTTP answers by host, for the public edge and for curl
 	// on the Precision; a host not in it answers 200.
@@ -346,6 +348,8 @@ func (k wfKube) Exec(_ context.Context, ns, pod, container string, argv []string
 		switch {
 		case strings.Contains(in, mtDBPreflightTag):
 			fmt.Fprint(stdout, w.dbProblems)
+		case strings.Contains(in, mtDBFrameTag):
+			fmt.Fprint(stdout, w.dbFrame[server+"/"+db])
 		case strings.Contains(in, "IS NULL', datname)"):
 			m := wfSQLUncomment.FindStringSubmatch(in)
 			if w.comments[server+"/"+m[1]] == m[2] {

@@ -27,9 +27,12 @@ type fakeMtKube struct {
 	objects map[string][]byte
 	lists   map[string][]byte
 	execs   map[string]string // "ns/pod/argv joined by space" -> stdout
-	calls   []string
-	writes  []string
-	applied [][]byte
+	// sofiaPsql answers psql in the Sofia primary, by database; a database
+	// with no entry prints nothing.
+	sofiaPsql map[string]string
+	calls     []string
+	writes    []string
+	applied   [][]byte
 }
 
 func newFakeMtKube() *fakeMtKube {
@@ -69,6 +72,10 @@ func (f *fakeMtKube) List(_ context.Context, ns, resource, selector string) ([]b
 func (f *fakeMtKube) Exec(_ context.Context, ns, pod, container string, argv []string, _ io.Reader, stdout io.Writer) error {
 	key := ns + "/" + pod + "/" + strings.Join(argv, " ")
 	f.record("exec "+key, false)
+	if ns == "dbaas" && pod == mtFixturePrimary && len(argv) > 0 && argv[0] == "psql" {
+		_, err := io.WriteString(stdout, f.sofiaPsql[argv[mtArgAfter(argv, "-d")]])
+		return err
+	}
 	out, ok := f.execs[key]
 	if !ok {
 		return fmt.Errorf("fake exec: no answer for %q", key)
@@ -142,9 +149,14 @@ var mtFixtureKinds = map[string]string{
 // object, the old per-namespace lists of the two captures, and one
 // cluster-wide list per kind, as mtReadSnapshot asks. Garage answers for
 // the shop's key. The Precision node is absent, as it is today.
+// mtFixturePrimary is the Sofia primary of the check fixture.
+const mtFixturePrimary = "pg-cluster-v18-1"
+
 func mtFixtureKube(t *testing.T) *fakeMtKube {
 	t.Helper()
 	f := newFakeMtKube()
+	f.sofiaPsql = map[string]string{}
+	f.lists["dbaas/pods?cnpg.io/cluster=pg-cluster-v18"] = []byte(`{"items":[{"metadata":{"name":"` + mtFixturePrimary + `","namespace":"dbaas"}}]}`)
 	all := map[string][]json.RawMessage{}
 	add := func(resource string, raw json.RawMessage) {
 		var m struct {
