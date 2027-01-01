@@ -191,7 +191,7 @@ its own system, because in a hung boot the devvm is down too:
 | Piece | Set up | Ends by itself | Lifted early by |
 |---|---|---|---|
 | Alertmanager | a silence `alertname=~".+"`; it lives on Alertmanager's PVC through the restart | its endsAt | expire |
-| HetrixTools | one scheduled maintenance window without notifications per uptime monitor (10), from the next minute | the window's end, rounded up to the minute | delete the window, then take the monitor out of maintenance |
+| HetrixTools | one scheduled maintenance window without notifications per uptime monitor (3: the SMTP check and 2 pings), from the next minute | the window's end, rounded up to the minute | delete the window, then take the monitor out of maintenance |
 | rpi-sofia uplink watcher | `homelab-quiet-resume.timer` on the Pi set to start `home-uplink-watch.timer` at the end time, then the watcher stopped | the resume timer fires | stop the resume timer, start the watcher |
 
 - `quiet on` prints each piece. A piece that fails is named, and the

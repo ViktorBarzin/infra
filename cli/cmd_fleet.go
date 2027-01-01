@@ -294,23 +294,34 @@ FLEET_SSH_PROXY when set; host keys are learnt into
 }
 
 // fleetRealEnv wires the verbs to Vault, the two APIs and this binary.
+//
+// In a pod (the fleet manager worker polls `fleet status` every 10 minutes)
+// Forgejo and Headscale are reached through their in-cluster Services, not
+// through Traefik's public hosts. The Vault headscale_url is still what
+// Boxes are given; only this process's API calls move.
 func fleetRealEnv(infraRoot string) fleetEnv {
 	ensureVaultAddr() // the caller's own token, as `vault kv` uses
+	forgejo, headscaleAPI := "https://forgejo.viktorbarzin.me", ""
+	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
+		forgejo = "http://forgejo.forgejo.svc.cluster.local"
+		headscaleAPI = "http://headscale.headscale.svc.cluster.local:8080/api/v1"
+	}
 	return fleetEnv{
-		kv:         vaultCLIKV{run: realRunner, runStdin: realRunnerStdin},
-		client:     &http.Client{Timeout: 60 * time.Second},
-		bootURL:    "https://fleet-boot.viktorbarzin.me",
-		profileURL: "https://forgejo.viktorbarzin.me/ha-fleet/fleet/raw/branch/main/profiles/",
-		cfURL:      fleetCloudflareAPI,
-		forgejoURL: "https://forgejo.viktorbarzin.me",
-		githubURL:  "https://api.github.com",
-		homelab:    selfHomelab(infraRoot, os.Stderr),
-		ssh:        realFleetSSH,
-		public:     realFleetPublic,
-		now:        time.Now,
-		sleep:      time.Sleep,
-		stdout:     os.Stdout,
-		stderr:     os.Stderr,
+		kv:           vaultCLIKV{run: realRunner, runStdin: realRunnerStdin},
+		client:       &http.Client{Timeout: 60 * time.Second},
+		bootURL:      "https://fleet-boot.viktorbarzin.me",
+		profileURL:   forgejo + "/ha-fleet/fleet/raw/branch/main/profiles/",
+		cfURL:        fleetCloudflareAPI,
+		forgejoURL:   forgejo,
+		headscaleAPI: headscaleAPI,
+		githubURL:    "https://api.github.com",
+		homelab:      selfHomelab(infraRoot, os.Stderr),
+		ssh:          realFleetSSH,
+		public:       realFleetPublic,
+		now:          time.Now,
+		sleep:        time.Sleep,
+		stdout:       os.Stdout,
+		stderr:       os.Stderr,
 	}
 }
 

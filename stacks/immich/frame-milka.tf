@@ -93,7 +93,9 @@ resource "kubernetes_manifest" "frame_config_milka_secret" {
         # on-disk DownloadImages file cache. It does not affect exclusions.
         RefreshAlbumPeopleInterval: 1
     Accounts:
-        - ImmichServerUrl: https://immich.viktorbarzin.me
+        # In-cluster Service, not the public host: the frame proxies every
+        # image itself, so only this pod talks to Immich.
+        - ImmichServerUrl: http://immich-server.immich.svc.cluster.local:2283
           ApiKey: {{ .frame_api_key }}
           # 1825 days covers essentially the whole library; it spans 2012-2026
           # but is overwhelmingly 2024-2026.
@@ -220,7 +222,7 @@ resource "kubernetes_deployment" "immich-frame-milka" {
           env {
             # What the frame itself talks to; must match the first account.
             name  = "FRAME_SERVER_URL"
-            value = "https://immich.viktorbarzin.me"
+            value = "http://immich-server.immich.svc.cluster.local:2283"
           }
           env {
             name = "IMMICH_API_KEY"

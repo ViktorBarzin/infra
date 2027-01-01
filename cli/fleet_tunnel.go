@@ -79,7 +79,7 @@ func fleetTunnelRotate(e fleetEnv, slug string) error {
 	if err := validateFleetSlug(slug); err != nil {
 		return err
 	}
-	creds, err := readFleetCreds(e.kv)
+	creds, err := e.creds()
 	if err != nil {
 		return err
 	}
@@ -228,7 +228,7 @@ func (e fleetEnv) moveFleetSites(token string, sites map[string]fleetSite, ver i
 	var creds fleetCreds
 	if len(pending) > 0 {
 		var err error
-		if creds, err = readFleetCreds(e.kv); err != nil {
+		if creds, err = e.creds(); err != nil {
 			return err
 		}
 		entries, err := e.bootEntries(creds)

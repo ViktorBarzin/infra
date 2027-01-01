@@ -349,11 +349,10 @@ resource "helm_release" "traefik" {
         # patch, so the missing entry was restored by hand with an additive JSON
         # patch (`kubectl patch --type=json`), which bypasses merge keys.
         #
-        # THIS IS NOW ALERTED. IngressAllTargetsUnreachable (critical, for 2m,
-        # group "Traefik Ingress" in the monitoring stack) fires when every
-        # blackbox probe target fails at once, which is what a lost 443 mapping
-        # looks like from outside. It exists because the drift is silent from
-        # every other angle: Traefik's pods stay Ready so TraefikDown cannot
+        # THIS IS NOW ALERTED. TraefikPathDown (critical, for 2m, group
+        # "Traefik Ingress" in the monitoring stack) probes the LB IP on 443,
+        # which is what a lost 443 mapping breaks. It exists because the
+        # drift is silent from every other angle: Traefik's pods stay Ready so TraefikDown cannot
         # fire, and the websecure entrypoint's request rate does not drop
         # either, since in-cluster clients reach the ClusterIP directly. A
         # backtest over the 7 days to 2026-09-03 found THREE occurrences, each

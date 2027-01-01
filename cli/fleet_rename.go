@@ -178,7 +178,7 @@ func (r *fleetRenamer) check() error {
 	if old == next {
 		return fleetRenameRefused(old, next, "the new slug is the current one")
 	}
-	creds, err := readFleetCreds(r.e.kv)
+	creds, err := r.e.creds()
 	if err != nil {
 		return fleetRenameRefused(old, next, "%v", err)
 	}

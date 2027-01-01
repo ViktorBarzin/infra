@@ -72,7 +72,14 @@ const WEEKLY = ['* 0-5 * * 1']; // Monday 00:00-05:59 UTC; the CronJob runs 3 ti
 
 module.exports = {
   platform: 'forgejo',
-  endpoint: 'https://forgejo.viktorbarzin.me/api/v1/',
+  endpoint: 'http://forgejo.forgejo.svc.cluster.local/api/v1/',
+  // API calls and git go to Forgejo's in-cluster Service, not through Traefik
+  // (cuts needless public-path requests). gitUrl 'endpoint' builds the clone
+  // URL from the endpoint; 'default' would take clone_url from the API, which
+  // Forgejo builds from its public ROOT_URL. Links Renovate writes into pull
+  // requests and the dashboard are relative or point at the dependency's own
+  // source, so no Service address reaches a person.
+  gitUrl: 'endpoint',
   autodiscover: true,
   autodiscoverTopics: ['cloud-app'],
   autodiscoverFilter: ['!/^viktor\\//'],
@@ -104,7 +111,12 @@ module.exports = {
   // Lock files (bun.lock, package-lock.json, ...) are updated with the
   // tool version the repo pins, installed by containerbase into cacheDir.
   binarySource: 'install',
-  hostRules: [{ matchHost: 'forgejo.viktorbarzin.me', allowInternal: true }],
+  // Both Forgejo names resolve to private addresses; the Service one is the
+  // endpoint, the public one stays for image and package references to it.
+  hostRules: [
+    { matchHost: 'forgejo.viktorbarzin.me', allowInternal: true },
+    { matchHost: 'forgejo.forgejo.svc.cluster.local', allowInternal: true },
+  ],
 
   timezone: 'UTC',
   schedule: WEEKLY,
@@ -140,7 +152,7 @@ module.exports = {
         "@viktorbarzin/* packages come from Forgejo's npm registry, where the template installs them from (app-stack ADR-0003)",
       matchDatasources: ['npm'],
       matchPackageNames: ['@viktorbarzin/**'],
-      registryUrls: ['https://forgejo.viktorbarzin.me/api/packages/viktor/npm/'],
+      registryUrls: ['http://forgejo.forgejo.svc.cluster.local/api/packages/viktor/npm/'],
     },
     {
       description:

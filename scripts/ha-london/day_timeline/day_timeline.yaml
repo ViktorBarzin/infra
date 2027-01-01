@@ -366,7 +366,7 @@ rest:
     username: ha-london
     password: !secret frigate_ha_london_password
     verify_ssl: false
-    scan_interval: 30
+    scan_interval: 300
     timeout: 15
     sensor:
       - name: Day kitchen first sighting

@@ -120,6 +120,16 @@ func readFleetCreds(kv fleetKV) (fleetCreds, error) {
 	return c, nil
 }
 
+// creds reads the fleet credentials, with the API base URL of e.headscaleAPI
+// when it is set.
+func (e fleetEnv) creds() (fleetCreds, error) {
+	c, err := readFleetCreds(e.kv)
+	if err == nil && e.headscaleAPI != "" {
+		c.headscaleAPI = e.headscaleAPI
+	}
+	return c, err
+}
+
 // ---- the boot server ----------------------------------------------------------
 
 // fleetEntry is one boot server entry as the admin list returns it. The

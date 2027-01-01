@@ -87,21 +87,45 @@ func TestGPUPreflightRefusesWhenNoNodeHasTheSeatFree(t *testing.T) {
 
 func TestImageReadStopsAtOnceWhenTheDeploymentIsGone(t *testing.T) {
 	notFound := &exec.ExitError{Stderr: []byte(`Error from server (NotFound): deployments.apps "tv-transcoder" not found`)}
-	if _, err := judgeImageRead("", notFound, "abcd1234"); err == nil {
+	if _, err := judgeImageRead("", notFound, "abcd1234", nil); err == nil {
 		t.Errorf("a NotFound read kept waiting")
 	}
 	other := &exec.ExitError{Stderr: []byte("Unable to connect to the server: dial tcp: i/o timeout")}
-	if matched, err := judgeImageRead("", other, "abcd1234"); matched || err != nil {
+	if matched, err := judgeImageRead("", other, "abcd1234", nil); matched || err != nil {
 		t.Errorf("a passing API error = %v, %v; want keep waiting", matched, err)
 	}
-	if matched, err := judgeImageRead("ghcr.io/viktorbarzin/tv-server:abcd1234", nil, "abcd1234"); !matched || err != nil {
+	if matched, err := judgeImageRead("ghcr.io/viktorbarzin/tv-server:abcd1234", nil, "abcd1234", nil); !matched || err != nil {
 		t.Errorf("the new image = %v, %v; want matched", matched, err)
 	}
-	if matched, err := judgeImageRead("ghcr.io/viktorbarzin/tv-server:0000ffff", nil, "abcd1234"); matched || err != nil {
+	if matched, err := judgeImageRead("ghcr.io/viktorbarzin/tv-server:0000ffff", nil, "abcd1234", nil); matched || err != nil {
 		t.Errorf("the old image = %v, %v; want keep waiting", matched, err)
 	}
-	if _, err := judgeImageRead("", errors.New("exec: kubectl not found"), "abcd1234"); err != nil {
+	if _, err := judgeImageRead("", errors.New("exec: kubectl not found"), "abcd1234", nil); err != nil {
 		t.Errorf("an error that is not kubectl's NotFound stopped the wait: %v", err)
+	}
+}
+
+// Builds deploy their semver version (X.Y.Z), tagged vX.Y.Z on the commit,
+// so waiting for a commit must accept the version released from it.
+func TestImageReadAcceptsTheVersionReleasedFromTheCommit(t *testing.T) {
+	tags := map[string]string{"v1.4.2": "abcd1234ffff0000", "v1.4.1": "0000ffff11112222"}
+	tagCommit := func(tag string) string { return tags[tag] }
+	cases := []struct {
+		image string
+		want  bool
+	}{
+		{"ghcr.io/viktorbarzin/tasks:1.4.2", true},
+		{"ghcr.io/viktorbarzin/tasks:1.4.1", false},
+		{"ghcr.io/viktorbarzin/tasks:1.4.3", false},
+		{"ghcr.io/viktorbarzin/tasks:1.4.2@sha256:00ff", true},
+		{"ghcr.io/viktorbarzin/tasks:1.4.1 ghcr.io/viktorbarzin/tasks:1.4.2", true},
+		{"ghcr.io/viktorbarzin/tasks:abcd1234", true},
+		{"registry:5000/tasks:latest", false},
+	}
+	for _, c := range cases {
+		if got, err := judgeImageRead(c.image, nil, "abcd1234", tagCommit); got != c.want || err != nil {
+			t.Errorf("%s: matched = %v, %v; want %v", c.image, got, err, c.want)
+		}
 	}
 }
 
