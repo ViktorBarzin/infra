@@ -2638,9 +2638,10 @@
 
     # --- Emo's guests -----------------------------------------------------------
     # Emo administers his own guests in the Proxmox UI (console, power, guest
-    # agent): Home Assistant Sofia (103), the shared Windows machine (301) and
-    # its stopped fallback (300). A VM destroy deletes the ACLs on its
-    # /vms/<id>, so rerun this after a rebuild.
+    # agent): Home Assistant Sofia (103) and the stopped fallback Windows VM
+    # (300). A VM destroy deletes the ACLs on its /vms/<id>, so rerun this after
+    # a rebuild of either. The shared Windows machine (301) is a Terraform VM
+    # and its grant lives with it in stacks/winsrv/emo-acl.tf.
     - name: Read the ACLs for Emo's guests
       ansible.builtin.command: pvesh get /access/acl --output-format json
       register: pve_acl_emo
@@ -2650,7 +2651,7 @@
 
     - name: Emo is Administrator on his guests
       ansible.builtin.command: "pveum acl modify /vms/{{ item }} --roles Administrator --users emo@pam"
-      loop: [103, 300, 301]
+      loop: [103, 300]
       when: >-
         (pve_acl_emo.stdout | from_json
          | selectattr('path', 'equalto', '/vms/' ~ item)

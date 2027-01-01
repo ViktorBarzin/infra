@@ -185,6 +185,28 @@
       - {winuser: wizard, port: 8767, vault: secret/vm300-windows-mcp}
       - {winuser: Emo, port: 8768, vault: secret/emo/vm300-windows-mcp}
 
+  # A snapshot of the VM before and after every run that can change it
+  # (scripts/pve-vm-snapshot), so a run that breaks the machine can be rolled
+  # back. --check runs take none: command tasks skip in check mode. The after
+  # snapshot is taken only when the run succeeds. tags: always, so a run
+  # limited to some tags is covered too.
+  pre_tasks:
+    - name: Snapshot VM {{ vm300_vmid }} before the run
+      ansible.builtin.command:
+        argv:
+          - "{{ playbook_dir }}/../scripts/pve-vm-snapshot"
+          - "{{ vm300_vmid }}"
+          - before
+          - "ansible playbooks/vm300.yml at {{ lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --short HEAD') }}"
+      delegate_to: localhost
+      run_once: true
+      vars:
+        ansible_connection: local
+        ansible_shell_type: sh
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      changed_when: true
+      tags: always
+
   tasks:
     # --- Access: OpenSSH Server, key logins from the devvm only -------------
     - name: SSH | the capability's allow-all rule stays off
@@ -618,6 +640,17 @@
         name: 10.77.1.0,255.255.255.0,192.168.1.10,1
         data: ""
         type: string
+      tags: settings
+
+    # Excel and Word started by a scheduled task with a stored password (a
+    # batch logon, no desktop) need this folder. Without it Excel answers
+    # "cannot access the file" and Word stays busy. Emo's file check
+    # (office_check.py) runs Office this way; VM 301 lacked the folder
+    # after its rebuild on 2026-12-29.
+    - name: Settings | Desktop folder for Office in batch logons
+      ansible.windows.win_file:
+        path: C:\Windows\System32\config\systemprofile\Desktop
+        state: directory
       tags: settings
 
     # Windows and Office 2024 + Project 2024 activate against the homelab KMS.
@@ -1256,14 +1289,17 @@
       when: vm300_relays_on | default(true)
       tags: [relays, secrets]
 
-    # The relay runs for the whole logon of its own user: no run limit.
+    # The relay runs for the whole logon of its own user: no run limit. It is a
+    # console program, so it runs hidden (conhost --headless) like T3: started
+    # bare, its console window sat on the user's desktop, and closing it ended
+    # the relay (exit 0xC000013A).
     - name: Relays | logon tasks
       community.windows.win_scheduled_task:
         name: "{{ item.task }}"
         path: \
         actions:
-          - path: "{{ item.dir }}\\viber-relay.exe"
-            arguments: serve
+          - path: conhost.exe
+            arguments: '--headless "{{ item.dir }}\viber-relay.exe" serve'
         triggers:
           - type: logon
             user_id: "{{ vm300_hostname }}\\{{ item.winuser }}"
@@ -1271,6 +1307,8 @@
         logon_type: interactive_token
         run_level: highest
         execution_time_limit: PT0S
+        restart_count: 999
+        restart_interval: PT1M
         multiple_instances: 2
         disallow_start_if_on_batteries: false
         stop_if_going_on_batteries: false
@@ -1407,6 +1445,23 @@
       when: item.changed | default(false)
       no_log: true
       tags: [windows-mcp, secrets]
+
+  post_tasks:
+    - name: Snapshot VM {{ vm300_vmid }} after the run
+      ansible.builtin.command:
+        argv:
+          - "{{ playbook_dir }}/../scripts/pve-vm-snapshot"
+          - "{{ vm300_vmid }}"
+          - after
+          - "ansible playbooks/vm300.yml at {{ lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --short HEAD') }}"
+      delegate_to: localhost
+      run_once: true
+      vars:
+        ansible_connection: local
+        ansible_shell_type: sh
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      changed_when: true
+      tags: always
 
   handlers:
     - name: restart SQL Server

@@ -32,12 +32,6 @@
 # The Single Redirect rules live with the zone owner,
 # stacks/cloudflared/modules/cloudflared/redirect_rules.tf, because that
 # ruleset owns the zone's whole http_request_dynamic_redirect phase.
-removed {
-  from = cloudflare_ruleset.f1_redirect
-  lifecycle {
-    destroy = false
-  }
-}
 
 # The internal-DNS half (see the top of this file). Traefik's redirectRegex
 # matches the whole request URL, query included. `permanent = true` answers 301

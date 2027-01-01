@@ -102,29 +102,31 @@ LLM-side (CDIO only captures the changed text).
 
 ### Deploying (build triggers the rollout)
 
-Deploys are **automatic on push to master** — we build the image, so CI also
-drives the rollout (`.woodpecker.yml`: `build-and-push` tags `latest` +
-`${CI_COMMIT_SHA:0:8}`, then a `deploy` step runs
-`kubectl set image deployment/job-hunter ...:${SHA}` + `rollout status`). The
+Deploys are **automatic on push to master**: we build the image, so CI also
+drives the rollout. The GitHub Actions build (`.github/workflows/build.yml`)
+releases the next `vX.Y.Z` with `ViktorBarzin/actions/release`, pushes
+`ghcr.io/viktorbarzin/job-hunter:X.Y.Z`, and starts `.woodpecker/deploy.yml`,
+which runs `kubectl set image deployment/job-hunter ...:X.Y.Z` (app and
+`alembic-migrate` containers) + `rollout status`. The
 step runs as `ci-deploy-job-hunter` (`stacks/woodpecker/repo-accounts.tf`), so
 no kubeconfig is wired into it. (Keel was a redundant net here until it was retired on 2026-10-11.) So
 to ship code:
 
 ```bash
 # in the job-hunter source repo (forgejo viktor/job-hunter)
-git push origin master      # → lint+test → build (latest + :<sha>) → set image → rollout
+git push origin master      # → lint+test → release vX.Y.Z → build (:X.Y.Z) → set image → rollout
 ```
 
-The **Deployment** rolls to the just-built `:<sha>`. `image_tag = "latest"` in
+The **Deployment** rolls to the just-built `:X.Y.Z`. `image_tag = "latest"` in
 `terragrunt.hcl` is just the TF baseline; the running Deployment digest is
 whatever CI last set (`kubectl -n job-hunter get deploy job-hunter -o jsonpath='{..image}'`).
 
-**Versioning** is still semver — bump `pyproject.toml` and cut a `git tag
-vX.Y.Z` to mark a release; that's the human version record, independent of the
-`:<sha>` deploy tag (map a running SHA back to a version with `git describe`).
+**Versioning** is semver, cut by CI: every master build releases at least a
+patch, and `feat:` / `fix:` / `!` commits pick minor, patch or major. The image
+tag is that version, and the git tag `vX.Y.Z` names its commit.
 
 **Rollback**: `kubectl -n job-hunter rollout undo deployment/job-hunter` (last
-ReplicaSet), or push a revert commit (CI redeploys the reverted SHA).
+ReplicaSet), or push a revert commit (CI releases and deploys it as the next version).
 
 ### Applying the Terraform stack
 

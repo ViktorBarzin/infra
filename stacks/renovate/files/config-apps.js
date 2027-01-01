@@ -29,7 +29,8 @@ module.exports = {
   // requests and the dashboard are relative or point at the dependency's own
   // source, so no Service address reaches a person.
   gitUrl: 'endpoint',
-  // Every Forgejo repo whose image runs in the cluster (40 on 2026-12-08).
+  // Every Forgejo repo whose app we run (46 on 2027-01-01; the rest of
+  // stacks/ci-route/repos.txt is in not-renovated.txt with the reason).
   // Renovate works through them in this order, and prCommitsPerRunLimit is
   // shared, so the repos at the top land first. Each needs renovate-bot as a
   // write collaborator and pull requests enabled (see the header).
@@ -79,6 +80,20 @@ module.exports = {
     // (2026-12-29). Pinned, the step gets IfNotPresent and each node pulls a
     // build once; on :latest with pull: true it pulled at every run.
     { repository: 'viktor/gha-runner', baseBranchPatterns: ['master'] },
+    // Running apps that were built without being added here, added
+    // 2027-01-01 with Python, Go and npm upgrades (Viktor: our apps are
+    // upgraded by Renovate). scripts/check-renovate-coverage.sh now fails a
+    // repo that builds and is in neither this list nor not-renovated.txt.
+    { repository: 'viktor/basket', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/bite-to-watch', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/chess-coach', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/freedify', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/ha-fleet-manager', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/jobs', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/recruiter-responder', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/tatkovagradina', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/agentmd', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/terminal-lobby', baseBranchPatterns: ['master'] },
     // Last: repos with long-running work in progress on 2026-12-08, so their
     // first Renovate commit comes after the rest.
     { repository: 'viktor/chesscom-streak', baseBranchPatterns: ['master'] },
@@ -103,7 +118,14 @@ module.exports = {
 
   baseDir: '/tmp/renovate',
   cacheDir: '/tmp/renovate/cache',
-  persistRepoData: true,
+  // Each repo is cloned fresh and its directory deleted when Renovate moves
+  // on. Kept clones held every Bun app's node_modules from its lock file
+  // updates (tv 1.6 GB, bite-to-watch 1.1 GB, 7.8 GB over 8 apps on
+  // 2027-01-01), so 46 apps outgrew the volume's 20 GiB cap and a run
+  // stopped with ENOSPC. All the app repos' git data is about 0.5 GB, cloned
+  // from the in-cluster Forgejo; the repository cache below still spares
+  // Renovate from re-reading unchanged branches.
+  persistRepoData: false,
   repositoryCache: 'enabled',
 
   // Bun for bun.lock updates. `install` makes containerbase download the exact
@@ -128,12 +150,18 @@ module.exports = {
   // bump). They also bypass prCommitsPerRunLimit.
   osvVulnerabilityAlerts: true,
 
-  // The Bun manager: package.json files with a sibling bun.lock. A legacy npm
-  // or Python build in the same repo is left alone, since each master push
-  // deploys it. dockerfile: every FROM line (since 2026-12-08, Viktor).
-  // github-actions: only the Bun runtime pin (a packageRule below disables the
-  // rest).
-  enabledManagers: ['bun', 'dockerfile', 'github-actions'],
+  // Every library an app depends on (Viktor, 2027-01-01: our apps are
+  // upgraded by Renovate, in whatever language): bun (package.json with a
+  // sibling bun.lock), npm (package-lock.json; Renovate leaves a package.json
+  // the bun manager took to bun), pep621 (pyproject.toml [project], uv.lock),
+  // poetry (pyproject.toml [tool.poetry], poetry.lock), pip_requirements
+  // (requirements*.txt pins) and gomod (go.mod, go.sum). Until 2027-01-01 only
+  // bun was on, so the Python, Go and npm apps got their Dockerfile base
+  // bumps and nothing else. dockerfile: every FROM line (since 2026-12-08,
+  // Viktor). github-actions: only the Bun runtime pin (a packageRule below
+  // disables the rest). Gradle (portal-immich-frame, tv's Android app) stays
+  // off.
+  enabledManagers: ['bun', 'npm', 'pep621', 'poetry', 'pip_requirements', 'gomod', 'dockerfile', 'github-actions'],
 
   // Landing: straight to master, no PR and no review, like viktor/infra
   // (Viktor's call, ADR-0001; no exceptions from 2026-10-18 until 2026-12-08,
@@ -150,7 +178,7 @@ module.exports = {
   dependencyDashboardTitle: 'Renovate dashboard',
   separateMajorMinor: true,
   commitBody:
-    'Why: upstream released {{depName}} {{newValue}} ({{updateType}}). The renovate-apps job lands app dependency updates per ADR-0001 (Delivery), after a 3-day wait for npm releases; the app build runs afterwards.',
+    'Why: upstream released {{depName}} {{newValue}} ({{updateType}}). The renovate-apps job lands app dependency updates per ADR-0001 (Delivery), after a 3-day wait for npm, PyPI and Go module releases; the app build runs afterwards.',
 
   packageRules: [
     {
@@ -162,20 +190,26 @@ module.exports = {
     },
     {
       description:
-        'Wait 3 days before taking a new npm release (ADR-0001). Our own @viktorbarzin/* packages are excluded. Matches the app\'s bunfig.toml install.minimumReleaseAge',
-      matchDatasources: ['npm'],
+        'Wait 3 days before taking a new npm, PyPI or Go module release (ADR-0001): most hijacked releases are found and pulled within that time. Our own @viktorbarzin/* packages are excluded. Matches the app\'s bunfig.toml install.minimumReleaseAge',
+      matchDatasources: ['npm', 'pypi', 'go'],
       matchPackageNames: ['!@viktorbarzin/**'], // only a negation: every npm package except ours
       minimumReleaseAge: '3 days',
     },
     {
       description:
-        "Minor and patch updates of an app's npm dependencies land once a week, on Monday (UTC), all in one commit per repo, so the app builds once a week for them instead of once per package. Each landed commit starts a GitHub build, and in December 2026 these bumps started 104 builds, about 250 of the account's 2,000 free minutes (GitHub minutes, 2026-12-27). Security fixes keep landing at once: Renovate's vulnerabilityAlerts ignore groupName and schedule. Majors stay one commit each. Monorepo groups that a repo's own renovate.json brings through config:recommended (aws-sdk-js-v3, better-auth, tanstack-router) and TanStack Start and Router (below) keep their own commits, on the same day (dry run on viktor/cloud and viktor/wealth, 2026-12-27). The Bun runtime is out: its group spans the Dockerfile and the workflow",
-      matchManagers: ['bun'],
+        "Minor and patch updates of an app's dependencies (npm, PyPI, Go modules) land once a week, on Monday (UTC), all in one commit per repo, so the app builds once a week for them instead of once per package. Each landed commit starts a GitHub build, and in December 2026 these bumps started 104 builds, about 250 of the account's 2,000 free minutes (GitHub minutes, 2026-12-27). Security fixes keep landing at once: Renovate's vulnerabilityAlerts ignore groupName and schedule. Majors stay one commit each. Monorepo groups that a repo's own renovate.json brings through config:recommended (aws-sdk-js-v3, better-auth, tanstack-router) and TanStack Start and Router (below) keep their own commits, on the same day (dry run on viktor/cloud and viktor/wealth, 2026-12-27). The Bun runtime is out: its group spans the Dockerfile and the workflow",
+      matchManagers: ['bun', 'npm', 'pep621', 'poetry', 'pip_requirements', 'gomod'],
       matchPackageNames: ['!bun'],
       matchUpdateTypes: ['minor', 'patch'],
-      groupName: 'npm dependencies (minor and patch)',
-      groupSlug: 'npm-minor-patch',
+      groupName: 'dependencies (minor and patch)',
+      groupSlug: 'deps-minor-patch',
       schedule: ['* * * * 1'],
+    },
+    {
+      description:
+        'Go modules: go mod tidy after each update, so go.sum holds exactly what the new versions need and the build\'s `go mod download` or -mod=readonly passes. The go directive stays where it is (Renovate\'s default); the toolchain directive moves like any other dependency',
+      matchManagers: ['gomod'],
+      postUpdateOptions: ['gomodTidy'],
     },
     {
       description:

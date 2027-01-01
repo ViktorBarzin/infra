@@ -1,0 +1,8 @@
+# Repos that ci-route builds (stacks/ci-route/repos.txt) and that the
+# renovate-apps job does not upgrade, one per line: owner/name, then why.
+# scripts/check-renovate-coverage.sh fails a push that leaves a building repo
+# out of config-apps.js without a line here.
+viktor/app-stack           the library the apps are built on: its releases reach every app as @viktorbarzin/* updates, and a dependency bump here would publish new packages on its own
+viktor/app-template        the template new apps start from (left out of the 2027-01-01 rollout by Viktor); an app made from it is added on its own
+viktor/portal-immich-frame an Android app built with Gradle, a manager renovate-apps does not run
+viktor/telemetry           client libraries (Python, Go, Android) with no app of their own; the apps that use them pin their versions

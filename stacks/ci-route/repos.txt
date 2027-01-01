@@ -27,12 +27,10 @@ viktor/freedify
 viktor/goldmane-edge-aggregator
 viktor/ha-fleet-manager
 viktor/health
-viktor/hermes-agent
 viktor/immich-memories
 viktor/immich-rate
 viktor/infra-map
 viktor/insta2spotify
-viktor/instagram-poster
 viktor/job-hunter
 viktor/jobs
 viktor/kms-website

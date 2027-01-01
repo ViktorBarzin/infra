@@ -81,3 +81,19 @@ groups:
         annotations:
           summary: 'The ci-route GitHub token for {{ $labels.owner }} expires in {{ $value | humanizeDuration }}'
           description: 'When it expires, every build of a {{ $labels.owner }} repo stops starting. Make a new fine-grained token with the same repositories and permissions (docs/runbooks/ci-route.md, "Tokens"), then: vault kv patch secret/ci-route github_token_{{ $labels.owner }}=<token>. Reloader restarts the pod within the hour (the ExternalSecret refreshes hourly); kubectl -n ci-route annotate externalsecret ci-route force-sync=$(date +%s) --overwrite to go faster.'
+      - alert: AppBuildRedOnMaster
+        # A listed repo's master build has failed for over a day. Nothing
+        # deploys from a red master, so the app keeps running its last good
+        # release while every update behind it (Renovate's included) waits.
+        # The build's own Slack post comes only for the first failure of a
+        # streak; five apps sat red for days after the @viktorbarzin/auth v2
+        # update of 2026-12-29. The backstop pass (every 20 min) exports when
+        # the current streak of failed runs began.
+        expr: |
+          (time() - max by (repo, github, workflow) (ci_route_default_branch_failing_since_seconds > 0)) > 86400
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.repo }} {{ $labels.workflow }} has failed on master for {{ $value | humanizeDuration }}: the app is not deploying'
+          description: 'Read the failed step: gh run list -R {{ $labels.github }} -w {{ $labels.workflow }} -b master -L 3, then gh run view <id> -R {{ $labels.github }} --log-failed. Fix it in the app repo; a dependency update that broke the build (Renovate lands them without review) is fixed forward or reverted there. The alert clears at the next backstop pass after a green run. Runbook: docs/runbooks/ci-route.md'

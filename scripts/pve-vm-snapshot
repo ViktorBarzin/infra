@@ -1,0 +1,72 @@
+#!/bin/bash
+# Snapshot a Proxmox VM before or after a change to it, and keep the newest
+# KEEP automatic snapshots (default 6: three before/after pairs).
+#
+#   pve-vm-snapshot <vmid> <before|after> <what changes it>
+#
+# Callers, so no change to the shared Windows machine (VM 301) goes without
+# one: the apply hooks in stacks/winsrv/terragrunt.hcl and the first and last
+# tasks of playbooks/vm300.yml. It runs from the devvm or CI, reads root's key
+# for the Proxmox host from Vault (secret/infra, ssh_private_key) and runs this
+# same file on the host with --local. A failed snapshot fails the caller, so
+# the change does not start without it.
+#
+# Snapshots live on the VM's own disk: they undo a change that broke the VM in
+# place (a bad update, a config that stops it booting), not a destroy, which
+# deletes them with the VM. stacks/winsrv's `destroy = false` guards that.
+# Automatic snapshots are named auto-<phase>-<UTC time>; others, taken by hand,
+# are never pruned. Revert: qm rollback <vmid> <name> on the Proxmox host.
+#
+# Test: tests/pve-vm-snapshot.test.sh.
+set -euo pipefail
+
+PVE_HOST=${PVE_HOST:-192.168.1.127}
+KEEP=${KEEP:-6}
+
+usage() {
+  echo "usage: pve-vm-snapshot <vmid> <before|after> <what changes it>" >&2
+  exit 2
+}
+
+# On the Proxmox host, as root.
+local_run() {
+  local vmid=$1 phase=$2 what=$3 name node
+  node=$(hostname)
+  if ! qm status "$vmid" >/dev/null 2>&1; then
+    # Nothing to protect yet: the change is creating the VM.
+    echo "pve-vm-snapshot: VM $vmid does not exist, no snapshot" >&2
+    return 0
+  fi
+  name="auto-$phase-$(date -u +%Y%m%d-%H%M%S)"
+  qm snapshot "$vmid" "$name" --description "$phase: $what"
+  echo "pve-vm-snapshot: VM $vmid snapshot $name ($phase: $what). Revert: qm rollback $vmid $name" >&2
+
+  pvesh get "/nodes/$node/qemu/$vmid/snapshot" --output-format json |
+    jq -r --argjson keep "$KEEP" \
+      '[.[] | select(.name | startswith("auto-"))] | sort_by(.snaptime) | reverse | .[$keep:][] | .name' |
+    while read -r old; do
+      qm delsnapshot "$vmid" "$old"
+      echo "pve-vm-snapshot: VM $vmid removed old snapshot $old" >&2
+    done
+}
+
+if [ "${1:-}" = --local ]; then
+  shift
+  [ $# = 3 ] || usage
+  local_run "$@"
+  exit
+fi
+
+[ $# = 3 ] || usage
+case $1 in *[!0-9]* | "") usage ;; esac
+case $2 in before | after) ;; *) usage ;; esac
+
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+(umask 077 && vault kv get -field=ssh_private_key secret/infra >"$dir/key") || {
+  echo "pve-vm-snapshot: cannot read secret/infra ssh_private_key from Vault; no snapshot, so the change stops here" >&2
+  exit 1
+}
+ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+  -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$dir/known_hosts" \
+  "root@$PVE_HOST" KEEP="$KEEP" bash -s -- --local "$(printf %q "$1")" "$(printf %q "$2")" "$(printf %q "$3")" <"$0"

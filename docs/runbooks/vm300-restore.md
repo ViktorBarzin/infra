@@ -2,6 +2,22 @@
 
 The shared Windows machine at 192.168.1.230 backs up its app data every night with restic (ADR-0056, `playbooks/vm300.yml`). The machine is VM 301 (Windows Server 2025, `WINSRV`, called `WINSRV-EVAL` until the evening of 2026-12-29) since 2026-12-29; before that it was VM 300 (Windows 10, `WIN10Pro-DS32`), whose snapshots stay in the same repository under that host name. This runbook restores files from that backup, onto the machine or onto a rebuilt Windows. Its last sections copy the user profiles and Viber to a new Windows machine, as done at the switch from VM 300 to VM 301.
 
+## Roll back a change with a snapshot
+
+Every change made by code to VM 301 takes a Proxmox snapshot before and after it (`scripts/pve-vm-snapshot`): a `stacks/winsrv` apply that changes something (hooks in its `terragrunt.hcl`) and every run of `playbooks/vm300.yml` that is not `--check`. They are named `auto-before-<UTC time>` and `auto-after-<UTC time>`, the description says which change and commit, and the newest 6 are kept. Snapshots taken by hand are never pruned. A failed snapshot stops the change.
+
+A snapshot is on the VM's own disk. It undoes a change that broke the machine in place, such as an update that stops it booting. It does not survive a destroy of the VM, which `destroy = false` in `stacks/winsrv/main.tf` guards against, and it is not a backup: for lost files use the restic backup below.
+
+On the Proxmox host, as root:
+
+```sh
+qm listsnapshot 301                   # pick the auto-before-* of the change to undo
+qm rollback 301 auto-before-<time>    # the VM goes back to that moment, RAM state excluded
+qm start 301                          # a rollback leaves the VM stopped
+```
+
+A rollback discards everything written since the snapshot, including people's files and Viber messages on the machine, so tell its users first.
+
 ## What is in the backup
 
 | Path on the machine | What |

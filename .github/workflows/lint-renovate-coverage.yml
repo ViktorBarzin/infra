@@ -1,0 +1,39 @@
+name: Lint Renovate coverage
+
+# Every repo that ci-route builds (stacks/ci-route/repos.txt) is upgraded by
+# the renovate-apps job (stacks/renovate/files/config-apps.js) or says why not
+# in stacks/renovate/files/not-renovated.txt (Viktor, 2027-01-01: our apps are
+# upgraded by Renovate). Eight running apps had been built for weeks without
+# being added. ADR-0002: lint runs on GitHub Actions, not in the cluster.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'stacks/ci-route/repos.txt'
+      - 'stacks/renovate/files/config-apps.js'
+      - 'stacks/renovate/files/not-renovated.txt'
+      - 'scripts/check-renovate-coverage.sh'
+      - 'scripts/check-renovate-coverage.test.sh'
+      - '.github/workflows/lint-renovate-coverage.yml'
+  pull_request:
+    paths:
+      - 'stacks/ci-route/repos.txt'
+      - 'stacks/renovate/files/config-apps.js'
+      - 'stacks/renovate/files/not-renovated.txt'
+      - 'scripts/check-renovate-coverage.sh'
+      - 'scripts/check-renovate-coverage.test.sh'
+      - '.github/workflows/lint-renovate-coverage.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the check
+        run: bash scripts/check-renovate-coverage.test.sh
+      - name: Check the repo
+        run: bash scripts/check-renovate-coverage.sh
