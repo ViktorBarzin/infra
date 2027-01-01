@@ -47,6 +47,11 @@ class ParseEvent(unittest.TestCase):
         self.assertIsNone(fill.parse_event(event("Started", "Started container x")))
         self.assertIsNone(fill.parse_event(event("Pulling", 'Pulling image "a:1"', kind="Node")))
 
+    def test_combined_events_still_count(self):
+        self.assertEqual(fill.parse_event(event(
+            "Pulling", '(combined from similar events): Pulling image "a:1"')),
+            ("pulling", "k8s-node2", "docker.io/library/a:1"))
+
     def test_the_node_comes_from_reporting_instance_when_source_is_empty(self):
         ev = event("Pulling", 'Pulling image "a:1"')
         ev["source"] = {}
@@ -119,6 +124,17 @@ class Images(unittest.TestCase):
             "quay.io/calico/node:v3", "docker.io/library/nginx:latest", fill.PAUSE])
         self.assertEqual(fill.hot_images(pods, workers, {"vault"}), [
             fill.PAUSE, "quay.io/calico/node:v3", "docker.io/library/busybox:1", "docker.io/hashicorp/vault:1.2"])
+
+    def test_images_of_containers_not_yet_pulled(self):
+        started = self.pod("a", "n2", ["a:1"])
+        started["status"] = {"containerStatuses": [{"imageID": "sha256:x"}]}
+        pulling = self.pod("b", "n3", ["b:1"], init=["c:1"])
+        pulling["status"] = {"initContainerStatuses": [{"imageID": "sha256:y"}],
+                             "containerStatuses": [{"imageID": ""}]}
+        new = self.pod("d", "n4", ["d:1"])
+        master = self.pod("e", "k8s-master", ["e:1"])
+        self.assertEqual(fill.pulling_images([started, pulling, new, master], {"n2", "n3", "n4"}),
+                         {"docker.io/library/b:1", "docker.io/library/c:1", "docker.io/library/d:1"})
 
     def test_store_names_include_the_digest_forms(self):
         images = [{"names": ["ghcr.io/a/b:1"], "digests": ["sha256:x"]}]

@@ -2247,16 +2247,18 @@
 
           [Install]
           WantedBy=multi-user.target
+      register: image_store_fill_unit
       notify: restart image-store-fill
       tags: image-store
 
+    # In check mode the unit does not exist yet on a first run.
     - name: Image store | writer service enabled and running
       ansible.builtin.systemd_service:
         name: image-store-fill
         enabled: true
         state: started
         daemon_reload: true
-      when: not ansible_check_mode or image_store_ssd_lv is not changed
+      when: not (ansible_check_mode and image_store_fill_unit is changed)
       tags: image-store
 
     # The first transport was a virtiofsd per VM; its units go. An instance
@@ -2532,6 +2534,8 @@
         name: image-store-fill
         state: restarted
         daemon_reload: true
+      # In check mode the unit may not exist yet.
+      when: not ansible_check_mode
 
     - name: postmap sasl_passwd
       ansible.builtin.command: postmap /etc/postfix/sasl_passwd

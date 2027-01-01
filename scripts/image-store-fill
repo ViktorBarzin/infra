@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -75,12 +76,15 @@ def normalize(ref):
     return name if ":" in last else name + ":latest"
 
 
+# After 10 different events for one pod in 10 minutes the kubelet's event
+# aggregation prefixes the rest.
+_COMBINED = r"^(?:\(combined from similar events\): )?"
 _EVENT = {
-    "Pulling": (re.compile(r'^Pulling image "([^"]+)"'), "pulling"),
-    "Pulled": (re.compile(r'^Successfully pulled image "([^"]+)"'), "pulled"),
-    "Failed": (re.compile(r'^Failed to pull image "([^"]+)"'), "failed"),
+    "Pulling": (re.compile(_COMBINED + r'Pulling image "([^"]+)"'), "pulling"),
+    "Pulled": (re.compile(_COMBINED + r'Successfully pulled image "([^"]+)"'), "pulled"),
+    "Failed": (re.compile(_COMBINED + r'Failed to pull image "([^"]+)"'), "failed"),
 }
-_PRESENT = re.compile(r'^Container image "([^"]+)" already present on machine')
+_PRESENT = re.compile(_COMBINED + r'Container image "([^"]+)" already present on machine')
 
 
 def parse_event(ev):
@@ -152,6 +156,20 @@ def worker_images(pods, workers):
     """Every image a pod on a worker uses, plus the pause image."""
     refs = [normalize(i) for p in pods if p["spec"].get("nodeName") in workers for i in _images(p)]
     return _unique(refs + [PAUSE])
+
+
+def pulling_images(pods, workers):
+    """Images of pods on a worker with a container whose image is not in
+    place yet: the worker may be downloading them."""
+    out = set()
+    for p in pods:
+        if p["spec"].get("nodeName") not in workers:
+            continue
+        st = p.get("status") or {}
+        statuses = (st.get("initContainerStatuses") or []) + (st.get("containerStatuses") or [])
+        if len(statuses) < len(_images(p)) or any(not c.get("imageID") for c in statuses):
+            out.update(normalize(i) for i in _images(p))
+    return out
 
 
 def hot_images(pods, workers, critical):
@@ -247,43 +265,57 @@ class Kube:
         """Put every kubelet image event into `out`, forever. Events from
         before the watch started are skipped: they were counted before."""
         sel = {"fieldSelector": "involvedObject.kind=Pod"}
+        rv = None
         while True:
             try:
-                rv = self.get("/api/v1/events", limit=1, **sel)["metadata"]["resourceVersion"]
+                if rv is None:
+                    rv = self.get("/api/v1/events", limit=1, **sel)["metadata"]["resourceVersion"]
                 with self.open("/api/v1/events", timeout=400, watch=1, resourceVersion=rv,
                                allowWatchBookmarks="true", timeoutSeconds=300, **sel) as r:
                     for line in r:
                         ev = json.loads(line)
-                        if ev["type"] == "ERROR":
+                        if ev["type"] == "ERROR":  # 410 Gone: rv is too old
+                            log(f"event watch: {ev['object'].get('message')}")
+                            rv = None
                             break
+                        rv = ev["object"]["metadata"].get("resourceVersion") or rv
                         if ev["type"] in ("ADDED", "MODIFIED"):
                             parsed = parse_event(ev["object"])
                             if parsed:
                                 out.put(parsed)
-            except Exception as e:  # the watch reconnects; the daily sync covers a gap
+            except Exception as e:  # reconnect from rv; the daily sync covers a gap
+                if isinstance(e, urllib.error.HTTPError) and e.code == 410:
+                    rv = None
                 log(f"event watch: {e}")
                 time.sleep(5)
 
 
-def sync(kube, tracker=None, drain=lambda: None):
+def sync(kube, busy=lambda ref: False, stop=lambda: False):
     """Copy every image a pod on a worker uses and is missing, then refresh
-    the SSD copies. With a tracker, an image some worker is downloading is
-    left for `follow`. Returns the number of failed copies."""
+    the SSD copies. An image a worker may be downloading is left out: a pod
+    still waiting for it, or busy(ref). stop() is asked before each copy.
+    Returns the number of failed copies, or None when stopped."""
     workers = kube.workers()
     pods = kube.get("/api/v1/pods")["items"]
     critical = {n["metadata"]["name"] for n in kube.get(
         "/api/v1/namespaces", labelSelector="restart-group=1-critical")["items"]}
     have = in_store()
+    pulling = pulling_images(pods, workers)
     todo = [r for r in worker_images(pods, workers) if r not in have]
     log(f"sync: {len(todo)} images to copy")
     failed = 0
     for ref in todo:
-        drain()
-        if tracker and tracker.busy(ref, time.time()):
-            log(f"skipped {ref}: a worker is downloading it")
+        if stop():
+            log("sync stopped: a cold start began")
+            return None
+        if ref in pulling or busy(ref):
+            log(f"skipped {ref}: a worker may be downloading it")
             continue
         if not copy(ref):
             failed += 1
+    if stop():
+        log("sync stopped before the SSD copies: a cold start began")
+        return None
     ssd_sync(hot_images(pods, workers, critical))
     return failed
 
@@ -326,7 +358,9 @@ def follow():
     events = queue.Queue()
     threading.Thread(target=kube.watch_events, args=(events,), daemon=True).start()
     tracker, metrics = Tracker(), Metrics()
-    workers, workers_at, retry_sync_at = set(), 0, 0
+    workers, workers_at = set(), 0
+    # The first sync waits until the watch has had QUIET seconds of events.
+    retry_sync_at = time.time() + QUIET + 60
     try:
         with open(LAST_SYNC) as f:
             metrics.last_sync = float(f.read())
@@ -342,27 +376,39 @@ def follow():
             if node in workers:
                 tracker.see(kind, node, image, time.time())
 
+    def busy(image):
+        return tracker.busy(image, time.time())
+
+    def stop():
+        """Asked before every copy: take in new events, keep the heartbeat
+        fresh through a long sync, and stop while a cold start runs."""
+        drain()
+        metrics.write(tracker)
+        return not kube.cold_start_idle()
+
     log("following kubelet image events")
     while True:
         try:
             now = time.time()
             if now - workers_at > 600:
                 workers, workers_at = kube.workers(), now
-            drain()
-            if kube.cold_start_idle():
-                due = tracker.due(time.time())
-                have = in_store() if due else set()
-                for image in due:
-                    if image not in have:
-                        metrics.copies["copied" if copy(image) else "failed"] += 1
-                    tracker.done(image)
-                if time.time() >= max(metrics.last_sync + SYNC_EVERY, retry_sync_at):
-                    retry_sync_at = time.time() + 1800  # a sync that throws waits 30 min
-                    metrics.last_sync_failed = sync(kube, tracker, drain)
-                    metrics.last_sync = time.time()
+            for image in tracker.due(time.time()):
+                if stop():
+                    break
+                if busy(image):  # a worker started downloading it meanwhile
+                    continue
+                if image not in in_store():
+                    metrics.copies["copied" if copy(image) else "failed"] += 1
+                tracker.done(image)
+            if time.time() >= max(metrics.last_sync + SYNC_EVERY, retry_sync_at) and not stop():
+                retry_sync_at = time.time() + 1800  # a sync that throws or stops waits 30 min
+                failed = sync(kube, busy, stop)
+                if failed is not None:
+                    metrics.last_sync_failed, metrics.last_sync = failed, time.time()
                     os.makedirs(os.path.dirname(LAST_SYNC), exist_ok=True)
                     with open(LAST_SYNC, "w") as f:
                         f.write(f"{metrics.last_sync:.0f}\n")
+            drain()
             metrics.write(tracker)
         except Exception as e:  # an API or disk error: try again next tick
             log(f"tick: {e}")
