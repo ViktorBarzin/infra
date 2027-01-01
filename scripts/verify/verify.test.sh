@@ -389,5 +389,25 @@ grep -q "s3cretPw0rd" <<<"$out" && bad "redis_session printed the AUTH password:
 grep -qx "AUTH verify \*\*\* => OK" <<<"$out" && ok "redis_session shows the AUTH user and reply" || bad "redis_session AUTH line: $out"
 grep -qx "SELECT 15 => OK" <<<"$out" && grep -qx "AUTH \*\*\* => OK" <<<"$out" && grep -qx "rc=0" <<<"$out" && ok "redis_session after AUTH" || bad "redis_session after AUTH: $out"
 
+# run_cronjob with NAME=value pairs: the Job gets them in every container and
+# no owner reference, so a partial backup run (the dbaas check dumps only
+# verify_probe) never sets the CronJob's lastSuccessfulTime.
+out=$(
+  . "$HERE/lib.sh"
+  k() {
+    case "$*" in
+      "create job -n dbaas --from=cronjob/postgresql-backup "*"--dry-run=client -o json") echo '{"metadata":{"ownerReferences":[{"kind":"CronJob"}]},"spec":{"template":{"spec":{"containers":[{"name":"a"},{"name":"b","env":[{"name":"X","value":"1"}]}]}}}}' ;;
+      "create -f -") cat >"$WORK/job.json" ;;
+      "create job "*) echo plain >"$WORK/job.json" ;;
+      "get job "*) echo "Complete " ;;
+      *) : ;;
+    esac
+  }
+  run_cronjob dbaas postgresql-backup 60 DUMP_DBS=verify_probe >/dev/null && echo rc=0
+  jq -c '[(.metadata.ownerReferences // "none"), [.spec.template.spec.containers[] | [.env[] | "\(.name)=\(.value)"] | join(",")]]' "$WORK/job.json"
+  run_cronjob dbaas postgresql-backup 60 >/dev/null && cat "$WORK/job.json"
+)
+eq "run_cronjob: env pairs reach every container, owner reference dropped; none -> plain create" 'rc=0 ["none",["DUMP_DBS=verify_probe","X=1,DUMP_DBS=verify_probe"]] plain' "$(echo $out)"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

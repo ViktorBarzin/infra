@@ -439,15 +439,28 @@ run_pod() {
   [ "${code:-1}" -eq 0 ]
 }
 
-# run_cronjob <ns> <cronjob> [timeout-seconds]
+# run_cronjob <ns> <cronjob> [timeout-seconds] [NAME=value ...]
 # Starts a one-off Job from a CronJob (the backup run the design asks for),
 # waits for it, prints its log tail, and deletes it on success. A failed run is
-# left in place for inspection (BackupCronJobFailed will name it).
+# left in place for inspection (BackupCronJobFailed will name it). NAME=value
+# pairs are added to every container's environment, and such a Job has no
+# owner reference: a partial run must not set the CronJob's lastSuccessfulTime,
+# which the *BackupStale alerts read.
 run_cronjob() {
-  local ns=$1 cj=$2 timeout=${3:-1800} job
+  local ns=$1 cj=$2 timeout=${3:-1800} job env='[]' kv
+  shift; shift; [ $# -gt 0 ] && shift
+  for kv in "$@"; do
+    env=$(jq -c --arg n "${kv%%=*}" --arg v "${kv#*=}" '. + [{name: $n, value: $v}]' <<<"$env")
+  done
   job="$cj-verify-$(date +%s)"
   job=${job:0:63}
-  k create job -n "$ns" --from="cronjob/$cj" "$job" >/dev/null || { echo "cannot create job from cronjob/$cj"; return 1; }
+  if [ "$env" = '[]' ]; then
+    k create job -n "$ns" --from="cronjob/$cj" "$job" >/dev/null
+  else
+    k create job -n "$ns" --from="cronjob/$cj" "$job" --dry-run=client -o json |
+      jq --argjson e "$env" 'del(.metadata.ownerReferences) | .spec.template.spec.containers |= map(.env = ((.env // []) + $e))' |
+      k create -f - >/dev/null
+  fi || { echo "cannot create job from cronjob/$cj"; return 1; }
   local deadline st
   deadline=$(($(date +%s) + timeout))
   while :; do

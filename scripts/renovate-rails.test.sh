@@ -148,14 +148,67 @@ eq "namespaces: no verify.sh -> namespaces read from the source, like the verify
 # pre-apply snapshot must keep running them; other suspended ones are retired.
 got=$(
   kc() { echo '{"items":[
-    {"metadata":{"namespace":"dbaas","name":"postgresql-backup","annotations":{"backup.viktorbarzin.me/nightly-chain":"daily"}},"spec":{"suspend":true}},
+    {"metadata":{"namespace":"dbaas","name":"mysql-backup","annotations":{"backup.viktorbarzin.me/nightly-chain":"daily"}},"spec":{"suspend":true}},
     {"metadata":{"namespace":"dbaas","name":"retired-backup"},"spec":{"suspend":true}},
     {"metadata":{"namespace":"dbaas","name":"live-backup"},"spec":{"suspend":false}},
     {"metadata":{"namespace":"dbaas","name":"cleanup"},"spec":{}}]}'; }
   stack_namespaces() { echo dbaas; }
   snapshot_targets 0 dbaas | tr '\n' ' '
 )
-eq "snapshots: nightly-chain backups count though suspended, retired ones do not" "dbaas/live-backup dbaas/postgresql-backup " "$got"
+eq "snapshots: nightly-chain backups count though suspended, retired ones do not" "dbaas/live-backup dbaas/mysql-backup " "$got"
+# A dump of every Postgres database (5.5 GB) before each dbaas, cnpg or
+# wardrobe bump was most of the next night's copy on 2027-01-01. dbaas and
+# cnpg get a WAL archive restore point instead, wardrobe its own database.
+got=$(
+  kc() { case "$*" in "get cronjob -n dbaas "*) echo '{"items":[
+    {"metadata":{"namespace":"dbaas","name":"postgresql-backup","annotations":{"backup.viktorbarzin.me/nightly-chain":"sunday"}},"spec":{"suspend":true}},
+    {"metadata":{"namespace":"dbaas","name":"mysql-backup","annotations":{"backup.viktorbarzin.me/nightly-chain":"daily"}},"spec":{"suspend":true}}]}' ;;
+    *) echo '{"items":[]}' ;; esac; }
+  stack_namespaces() { echo "$1"; }
+  for s in dbaas cnpg wardrobe; do echo "$s: $(snapshot_targets 0 "$s" | paste -sd' ' -)"; done | paste -sd'|' -
+)
+eq "snapshots: no full Postgres dump for dbaas, cnpg or wardrobe" \
+  "dbaas: dbaas/mysql-backup dbaas/postgresql-restore-point|cnpg: dbaas/postgresql-restore-point|wardrobe: dbaas/postgresql-backup:wardrobe" "$got"
+# A <cronjob>:<databases> target runs the CronJob with DUMP_DBS and without
+# the owner reference, so it does not reset PostgreSQLBackupStale.
+SHA=0e592ce59aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+got=$(
+  kc() {
+    case "$*" in
+      "get job -n dbaas -l "*) echo '{"items":[]}' ;;
+      "create job -n dbaas "*"--from=cronjob/postgresql-backup --dry-run=client -o json") echo '{"metadata":{"name":"x","ownerReferences":[{"kind":"CronJob","name":"postgresql-backup"}]},
+        "spec":{"template":{"spec":{"initContainers":[{"name":"age"}],"containers":[{"name":"postgresql-backup","env":[{"name":"A","value":"1"}]}]}}}}' ;;
+      "create -f -") cat >"$T/job.json" ;;
+      "get job -n dbaas rails-postgresql-backup-0e592ce-"*) echo "Complete " ;;
+      *) : ;;
+    esac
+  }
+  cj_location() { echo nfs:/pg; }
+  log() { :; }
+  cd "$T" && rm -f job.json && run_snapshots "$SHA" dbaas/postgresql-backup:wardrobe >/dev/null
+  echo "rc=$?"
+  jq -c '[(.metadata.ownerReferences // "none"), [.spec.template.spec.containers[0].env[] | "\(.name)=\(.value)"], (.spec.template.spec.initContainers[0].env // "none")]' job.json
+  sed 's/-0e592ce-[0-9]*/-SHA-N/' .rails_snapshots
+)
+eq "snapshots: one database's dump: DUMP_DBS set, owner reference gone, recorded with its databases" \
+  'rc=0 ["none",["A=1","DUMP_DBS=wardrobe"],"none"] dbaas/rails-postgresql-backup-SHA-N (CronJob postgresql-backup, databases wardrobe) -> nfs:/pg' "$(echo $got)"
+got=$(
+  kc() {
+    case "$*" in
+      "get job -n dbaas -l "*) echo '{"items":[]}' ;;
+      "create job "*) echo '{"metadata":{"name":"x"},"spec":{"template":{"spec":{"containers":[{"name":"restore-point"}]}}}}' ;;
+      "create -f -") cat >"$T/job.json" ;;
+      "get job -n dbaas rails-postgresql-restore-point-0e592ce-"*) echo "Complete " ;;
+      *) : ;;
+    esac
+  }
+  log() { :; }
+  cd "$T" && run_snapshots "$SHA" dbaas/postgresql-restore-point >/dev/null
+  echo "rc=$? $(jq -c '.spec.template.spec.containers[0].env // "none"' job.json)"
+  sed 's/-0e592ce-[0-9]*/-SHA-N/g' .rails_snapshots
+)
+eq "snapshots: a restore point is recorded by its name" \
+  'rc=0 "none" dbaas/rails-postgresql-restore-point-SHA-N (CronJob postgresql-restore-point) -> restore point rails-postgresql-restore-point-SHA-N in the pg-cluster-v18 WAL archive' "$(echo $got)"
 # Several push pipelines see the same pending Renovate commit; the second
 # must wait on the first one's snapshot Job, not start another copy.
 SHA=0e592ce59aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

@@ -74,8 +74,15 @@ IGNORE_FILE=renovate/ignored-versions.json
 ONE_WAY_FILE=renovate/one-way.json
 CI_NAME='Woodpecker CI'
 CI_EMAIL=ci@viktorbarzin.me
-# Stacks whose data lives in another namespace's backup CronJob.
-EXTRA_SNAPSHOTS="cnpg=dbaas/postgresql-backup wardrobe=dbaas/postgresql-backup"
+# Stacks whose data lives in another namespace's backup CronJob. A target
+# <ns>/<cronjob>:<databases> runs the CronJob with DUMP_DBS=<databases>
+# (comma-separated), so a wardrobe bump dumps the wardrobe database alone.
+EXTRA_SNAPSHOTS="cnpg=dbaas/postgresql-restore-point wardrobe=dbaas/postgresql-backup:wardrobe"
+# Backup CronJobs whose snapshot is another Job. A dbaas bump records a restore
+# point in pg-cluster-v18's WAL archive instead of dumping every database:
+# the dump was 5.5 GB, taken up to three times a day, and nfs-mirror and the
+# Synology copied each one (2026-12-31: 12.4 GB of the next night's 23.4 GB).
+SNAPSHOT_INSTEAD="dbaas/postgresql-backup=dbaas/postgresql-restore-point"
 # How long to watch the previous version's new pods after a rollback apply.
 ROLLBACK_WATCH=${RAILS_ROLLBACK_WATCH:-120}
 # Hand-off to the verify pipeline. The Woodpecker read API needs no token (the
@@ -546,9 +553,10 @@ run_baselines() {
 # when a chart (and so possibly a CRD) changes. Live means unsuspended, or
 # suspended because the Proxmox host's nightly-chain runs it (annotation
 # backup.viktorbarzin.me/nightly-chain, since 2026-11-10); any other
-# suspended backup is retired.
+# suspended backup is retired. SNAPSHOT_INSTEAD then swaps a CronJob for the
+# one that snapshots it.
 snapshot_targets() { # helm(0|1) stacks...
-  local helm=$1 s n e
+  local helm=$1 s n e t
   shift
   {
     for s in "$@"; do
@@ -559,7 +567,10 @@ snapshot_targets() { # helm(0|1) stacks...
       for e in $EXTRA_SNAPSHOTS; do [ "${e%%=*}" = "$s" ] && echo "${e#*=}"; done
     done
     [ "$helm" = 1 ] && echo default/backup-etcd
-  } | sort -u
+  } | while read -r t; do
+    for e in $SNAPSHOT_INSTEAD; do [ "${e%%=*}" = "$t" ] && t=${e#*=}; done
+    echo "$t"
+  done | sort -u
 }
 
 # Where a backup CronJob writes: its PVCs resolved to NFS server:path.
@@ -591,28 +602,42 @@ existing_snapshot() { # ns job-name-prefix sha
       | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty'
 }
 
+# What a complete snapshot Job left, for .rails_snapshots.
+snapshot_record() { # ns job cj dbs
+  case "$3" in
+    postgresql-restore-point) echo "$1/$2 (CronJob $3) -> restore point $2 in the pg-cluster-v18 WAL archive" ;;
+    *) echo "$1/$2 (CronJob $3${4:+, databases ${4//,/ }}) -> $(cj_location "$1" "$3")" ;;
+  esac
+}
+
 # Run each backup CronJob once as a Job and wait. Writes .rails_snapshots.
 # A Job another pipeline started for the same commit is waited on, not
-# duplicated (existing_snapshot).
+# duplicated (existing_snapshot). A target <ns>/<cj>:<db,db> passes the
+# databases as DUMP_DBS and drops the Job's owner reference, so the CronJob's
+# lastSuccessfulTime, which PostgreSQLBackupStale reads, counts full runs only.
 run_snapshots() { # sha targets...
-  local sha=$1 t ns cj job prefix jobs=() rc=0 deadline st
+  local sha=$1 t ns cj dbs job prefix jobs=() rc=0 deadline st rest
   shift
   : >.rails_snapshots
   for t in "$@"; do
+    dbs=""
+    case "$t" in *:*) dbs=${t#*:} t=${t%%:*} ;; esac
     ns=${t%/*} cj=${t#*/}
     prefix=$(printf 'rails-%s' "$cj" | cut -c1-48)-${sha:0:7}-
     job=$(existing_snapshot "$ns" "$prefix" "$sha")
     if [ -n "$job" ]; then
       log "snapshot: $ns/$job from CronJob $cj was started by another pipeline for this commit; waiting on it"
-      jobs+=("$ns/$job/$cj")
+      jobs+=("$ns/$job/$cj/$dbs")
       continue
     fi
     job=$prefix$(date +%s | tail -c 5)
     if kc create job -n "$ns" "$job" --from="cronjob/$cj" --dry-run=client -o json |
-      jq --arg c "$sha" '.spec.ttlSecondsAfterFinished = 86400 | .metadata.labels["renovate-rails/commit"] = $c[0:40]' |
+      jq --arg c "$sha" --arg d "${dbs//,/ }" '.spec.ttlSecondsAfterFinished = 86400 | .metadata.labels["renovate-rails/commit"] = $c[0:40]
+        | if $d == "" then . else del(.metadata.ownerReferences)
+            | .spec.template.spec.containers |= map(.env = ((.env // []) + [{name: "DUMP_DBS", value: $d}])) end' |
       kc create -f - >/dev/null; then
-      log "snapshot: started $ns/$job from CronJob $cj"
-      jobs+=("$ns/$job/$cj")
+      log "snapshot: started $ns/$job from CronJob $cj${dbs:+ (databases ${dbs//,/ })}"
+      jobs+=("$ns/$job/$cj/$dbs")
     else
       log "snapshot: could not start a Job from $ns/$cj"
       rc=1
@@ -620,11 +645,13 @@ run_snapshots() { # sha targets...
   done
   deadline=$(($(date +%s) + SNAPSHOT_TIMEOUT))
   for t in "${jobs[@]}"; do
-    ns=${t%%/*} job=${t#*/} cj=${job#*/} job=${job%/*}
+    ns=${t%%/*} rest=${t#*/}
+    job=${rest%%/*} rest=${rest#*/}
+    cj=${rest%%/*} dbs=${rest#*/}
     while :; do
       st=$(kc get job -n "$ns" "$job" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}' 2>/dev/null)
       case "$st" in
-        *Complete*) echo "$ns/$job (CronJob $cj) -> $(cj_location "$ns" "$cj")" >>.rails_snapshots; log "snapshot: $ns/$job complete"; break ;;
+        *Complete*) snapshot_record "$ns" "$job" "$cj" "$dbs" >>.rails_snapshots; log "snapshot: $ns/$job complete"; break ;;
         *Failed*) log "snapshot: $ns/$job FAILED"; kc logs -n "$ns" "job/$job" --tail=20 2>&1 | sed 's/^/  /'; rc=1; break ;;
       esac
       if [ "$(date +%s)" -ge "$deadline" ]; then log "snapshot: $ns/$job did not finish in ${SNAPSHOT_TIMEOUT}s"; rc=1; break; fi

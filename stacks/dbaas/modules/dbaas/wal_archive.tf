@@ -142,6 +142,96 @@ resource "kubernetes_manifest" "wal_archive_weekly_base" {
   depends_on = [kubernetes_manifest.wal_archive_store]
 }
 
+# The Renovate rails' snapshot before a dbaas or cnpg bump (scripts/
+# renovate-rails, SNAPSHOT_INSTEAD): a named restore point in the WAL archive,
+# not a dump of every database. It costs a few KB where the dump was 5.5 GB,
+# which nfs-mirror and the Synology then copied. A point-in-time restore with
+# recoveryTarget.targetName set to the Job's name returns the whole cluster to
+# the moment before the bump (docs/runbooks/restore-postgresql.md). The Job
+# switches to a new WAL file and waits until the archive holds the one with the
+# restore point, so a complete Job means the point is off the primary's disk.
+# Nothing schedules it; the rails start it with kubectl create job --from.
+resource "kubernetes_cron_job_v1" "postgresql_restore_point" {
+  metadata {
+    name      = "postgresql-restore-point"
+    namespace = kubernetes_namespace.dbaas.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "0 0 1 1 *"
+    suspend                       = true
+    failed_jobs_history_limit     = 3
+    successful_jobs_history_limit = 3
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit              = 2
+        ttl_seconds_after_finished = 86400
+        template {
+          metadata {}
+          spec {
+            priority_class_name = var.restart_group.class
+            restart_policy      = "Never"
+            container {
+              name  = "restore-point"
+              image = "docker.io/library/postgres:18.7-trixie"
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "pg-superuser"
+                    key  = "password"
+                  }
+                }
+              }
+              # The restore point is named after the Job, which the rails
+              # record in their Slack message and revert commit.
+              env {
+                name = "JOB_NAME"
+                value_from {
+                  field_ref {
+                    field_path = "metadata.labels['job-name']"
+                  }
+                }
+              }
+              command = ["/bin/bash", "-c", <<-EOT
+                set -euo pipefail
+                q() { psql -X -h postgresql.dbaas -U postgres -d postgres -At -c "$1"; }
+                lsn=$(q "SELECT pg_create_restore_point('$JOB_NAME')")
+                seg=$(q "SELECT pg_walfile_name(pg_switch_wal())")
+                echo "restore point $JOB_NAME at $lsn; waiting for WAL file $seg in the archive"
+                for _ in $(seq 120); do
+                  if [ "$(q "SELECT coalesce(last_archived_wal >= '$seg', false) FROM pg_stat_archiver")" = t ]; then
+                    echo "restore point $JOB_NAME is in the WAL archive (WAL file $seg)"
+                    exit 0
+                  fi
+                  sleep 5
+                done
+                echo "WAL file $seg was not archived within 600 s"
+                exit 1
+              EOT
+              ]
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "32Mi"
+                }
+                limits = {
+                  memory = "64Mi"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
 # No base backup after a failover or switchover. A restore crosses timelines
 # from the weekly base: the archive holds each new timeline's .history file
 # and the WAL on both sides of the switch. Tested on 2026-12-29 with a scratch

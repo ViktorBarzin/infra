@@ -6,8 +6,9 @@
 # prunes nothing. Healthy runs still expire dumps past retention_days (28
 # days for every database, wrongmove too, since the dumps went weekly),
 # dropped databases' dumps, and Cloud's manual dumps. Also that
-# technitium's dump leaves out the rows of dns_logs, and no other dump leaves
-# out any table's rows.
+# technitium's dump leaves out the rows of dns_logs, wrongmove's those of its card
+# caches, no other dump leaves out any table's rows, and a DUMP_DBS run dumps
+# and prunes only its databases and pushes no metrics.
 #
 # Runs the CronJob's own script, cut out of main.tf, against a temporary
 # /backup with stub pg_dumpall, pg_dump, psql, age, install and perl.
@@ -56,7 +57,7 @@ EOF
 printf '#!/bin/bash\necho AGE-HEADER\ncat\n' >"$TMP/bin/age"
 # install -o 999 needs root; the directory is all the script relies on.
 printf '#!/bin/bash\nmkdir -p "${!#}"\n' >"$TMP/bin/install"
-printf '#!/bin/bash\ncat >/dev/null\n' >"$TMP/bin/perl"
+printf '#!/bin/bash\ncat >/dev/null\necho pushed >>"%s/pushed"\n' "$TMP" >"$TMP/bin/perl"
 chmod +x "$TMP/bin/"*
 
 OLD="35 days ago"
@@ -141,7 +142,10 @@ status "$(run DB_LIST="$ALL technitium")" 0
 f=$(ls "$TMP/run/backup/per-db/technitium/"dump_*.dump 2>/dev/null | head -1)
 grep -q -- "--exclude-table-data=public.dns_logs" "${f:-/dev/null}" ||
   { echo "FAIL [$CASE]: technitium's dump keeps dns_logs rows"; FAILS=$((FAILS + 1)); }
-! grep -rq -- "--exclude-table-data" "$TMP/run/backup/per-db/app" "$TMP/run/backup/per-db/wrongmove" ||
+f=$(ls "$TMP/run/backup/per-db/wrongmove/"dump_*.dump 2>/dev/null | tail -1)
+grep -qF -- "--exclude-table-data=public.property_prepared*" "${f:-/dev/null}" ||
+  { echo "FAIL [$CASE]: wrongmove's dump keeps the card caches' rows"; FAILS=$((FAILS + 1)); }
+! grep -rq -- "--exclude-table-data" "$TMP/run/backup/per-db/app" ||
   { echo "FAIL [$CASE]: another database's dump leaves out table data"; FAILS=$((FAILS + 1)); }
 # Every per-database dump uses zstd: on 2026-12-28 dawarich dumped in 81 s
 # with zstd:1 against 119 s with the default gzip, and 312 MB against 413.
@@ -159,5 +163,28 @@ for mode in fail empty; do
   n=$(newer "globals_*")
   [ "$n" = 0 ] || { echo "FAIL [$CASE]: a bad globals file was kept"; FAILS=$((FAILS + 1)); }
 done
+
+# A DUMP_DBS run (the Renovate rails before a wardrobe bump, the dbaas check)
+# dumps only those databases, prunes no other database's dumps, and pushes no
+# metrics, so it never stands in for the weekly backup.
+CASE="DUMP_DBS run"; seed; rm -f "$TMP/pushed"
+status "$(run DB_LIST="$ALL" DUMP_DBS="app")" 0
+[ "$(fresh per-db/app)" = 1 ] || { echo "FAIL [$CASE]: no new dump in per-db/app"; FAILS=$((FAILS + 1)); }
+[ "$(fresh per-db/wrongmove)$(fresh per-db/terraform_state)$(fresh cloud-per-db/p_proj)" = 000 ] ||
+  { echo "FAIL [$CASE]: a database outside DUMP_DBS was dumped"; FAILS=$((FAILS + 1)); }
+absent per-db/app/dump_2026_12_01_00_00.dump
+present per-db/dropped/dump_2026_12_01_00_00.dump
+present per-db/terraform_state/dump_2026_12_01_00_00.dump.age
+present cloud-per-db/p_proj/dump_2026_12_01_00_00.dump
+[ ! -e "$TMP/pushed" ] || { echo "FAIL [$CASE]: metrics were pushed"; FAILS=$((FAILS + 1)); }
+
+CASE="DUMP_DBS names no database"; seed
+status "$(run DB_LIST="$ALL" DUMP_DBS="gone")" 1
+present per-db/app/dump_2026_12_01_00_00.dump
+present per-db/dropped/dump_2026_12_01_00_00.dump
+
+CASE="full run pushes metrics"; seed; rm -f "$TMP/pushed"
+status "$(run DB_LIST="$ALL")" 0
+[ -e "$TMP/pushed" ] || { echo "FAIL [$CASE]: no metrics pushed"; FAILS=$((FAILS + 1)); }
 
 [ "$FAILS" -eq 0 ] && echo "PASS: postgresql-backup rotation" || { echo "$FAILS failure(s)"; exit 1; }

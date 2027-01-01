@@ -135,6 +135,21 @@ The Job deletes the restored Cluster at the end. For a real recovery apply the
 same manifests by hand and keep the Cluster. From the Synology, copy
 `cloud-buckets/current/pg-cluster-v18-wal` back to NFS first.
 
+### Roll back to before a Renovate bump
+
+Before it applies a `dbaas` or `cnpg` bump, the Renovate rails record a
+restore point named after their Job, for example
+`rails-postgresql-restore-point-e5b5eff-6845`; the Slack message and the
+revert commit name it. To get data from that moment, restore as above with
+
+```yaml
+      recoveryTarget:
+        targetName: "rails-postgresql-restore-point-e5b5eff-6845"
+```
+
+in place of `targetTime`. The name must lie after the base backup the restore
+starts from, which holds for 14 days after the bump.
+
 ### Roll the whole server back
 
 Restore into a new Cluster in `dbaas` as above (name it, for example,

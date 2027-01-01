@@ -84,11 +84,14 @@ _pg_apps() {
 }
 
 _backups() {
-  # The backup job runs successfully on the running version: one PostgreSQL
-  # and one MySQL dump, started together (about 14 and 16 minutes).
+  # The backup jobs run successfully on the running version, started
+  # together. The PostgreSQL one dumps only the verify_probe database: the
+  # globals, pg_dump against the new server and the job's rotation still run,
+  # without a 5.5 GB copy of every database that nfs-mirror and the Synology
+  # would then copy (it dumped everything until 2027-01-01).
   local pg_out my_out pg_rc my_rc
   pg_out=$(mktemp); my_out=$(mktemp)
-  run_cronjob dbaas postgresql-backup 2400 >"$pg_out" 2>&1 & local p1=$!
+  run_cronjob dbaas postgresql-backup 600 DUMP_DBS=verify_probe >"$pg_out" 2>&1 & local p1=$!
   run_cronjob dbaas mysql-backup 2400 >"$my_out" 2>&1 & local p2=$!
   wait "$p1"; pg_rc=$?
   wait "$p2"; my_rc=$?

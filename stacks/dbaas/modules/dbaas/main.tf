@@ -2707,8 +2707,15 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 # their old paths (/backup/per-db/<db>/dump_<ts>.dump), so a single-
                 # database restore is unchanged; a full restore is globals first,
                 # then pg_restore --create of each database (restore-postgresql.md).
-                # A manual or pre-upgrade run (scripts/renovate-rails) of this
-                # CronJob is therefore still a complete backup of the cluster.
+                # A manual run of this CronJob is therefore still a complete
+                # backup of the cluster. A run with DUMP_DBS set (names separated
+                # by spaces) dumps only those databases: the Renovate rails'
+                # snapshot before a wardrobe bump, and stacks/dbaas/verify.sh's
+                # check. Such a run prunes only its own databases' dumps and
+                # pushes no metrics, so it never counts as the weekly backup.
+                # Until 2027-01-01 every pre-upgrade run and every check dumped
+                # all 5.5 GB, up to three times a day, and nfs-mirror and the
+                # Synology copied each one.
                 #
                 # Cloud Project databases (p_*, Cloud's ADR-0003) are written to
                 # /backup/cloud-per-db/<db>/ instead, apart from the homelab's.
@@ -2732,6 +2739,14 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 install -d -o 999 -g 999 -m 0750 /backup/cloud-manual
                 dbs=$(psql -h postgresql.dbaas -U postgres -t -A -c \
                   "SELECT datname FROM pg_database WHERE datistemplate = false AND datname != 'postgres' ORDER BY datname;")
+                if [ -n "$${DUMP_DBS:-}" ]; then
+                  wanted=""
+                  for db in $dbs; do
+                    case " $DUMP_DBS " in *" $db "*) wanted="$wanted $db" ;; esac
+                  done
+                  dbs=$wanted
+                  echo "DUMP_DBS: dumping only:$${dbs:- nothing, none of $DUMP_DBS exists}"
+                fi
                 total=0; ok=0; failed=0; ok_dirs=" "; listed=" "
                 for db in $dbs; do
                   total=$((total + 1)); listed="$listed$db "
@@ -2761,6 +2776,12 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     # table, and ClickHouse netsec.technitium holds every row
                     # (ADR-0062). Reading it was most of technitium's dump.
                     dump() { pg_dump -Fc --compress=zstd:1 --exclude-table-data=public.dns_logs -h postgresql.dbaas -U postgres "$db"; }
+                  elif [ "$db" = wrongmove ]; then
+                    # property_prepared and property_prepared_state keep their
+                    # definitions but not their rows. They are UNLOGGED card
+                    # caches (since 2026-12-31) that wrongmove rebuilds from
+                    # listings after any failover; their rows were 611 MB.
+                    dump() { pg_dump -Fc --compress=zstd:1 '--exclude-table-data=public.property_prepared*' -h postgresql.dbaas -U postgres "$db"; }
                   else
                     dump() { pg_dump -Fc --compress=zstd:1 -h postgresql.dbaas -U postgres "$db"; }
                   fi
@@ -2786,6 +2807,9 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 for dir in /backup/per-db/* /backup/cloud-per-db/*; do
                   [ -d "$dir" ] || continue
                   db=$${dir##*/}
+                  if [ -n "$${DUMP_DBS:-}" ]; then
+                    case " $DUMP_DBS " in *" $db "*) ;; *) continue ;; esac
+                  fi
                   case "$ok_dirs" in
                     *" $dir "*) ;;
                     *) if [ "$total" -eq 0 ] || case "$listed" in *" $db "*) true ;; *) false ;; esac; then
@@ -2806,12 +2830,15 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 echo "databases: $total (ok: $ok, failed: $failed)"
                 echo "duration: $${_dur}s"
                 echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
-                _out_bytes=$(du -cb /backup/globals_$now.sql.gz /backup/per-db/*/dump_$now.dump /backup/per-db/*/dump_$now.dump.age /backup/cloud-per-db/*/dump_$now.dump 2>/dev/null | tail -1 | cut -f1)
                 # A failed database fails the job, and the success timestamp below
                 # is pushed only when every database dumped.
                 if [ "$failed" -gt 0 ] || [ "$total" -eq 0 ]; then
                   echo "per-database dump failures: $failed of $total"; exit 1
                 fi
+                if [ -n "$${DUMP_DBS:-}" ]; then
+                  echo "DUMP_DBS run: no metrics pushed"; exit 0
+                fi
+                _out_bytes=$(du -cb /backup/globals_$now.sql.gz /backup/per-db/*/dump_$now.dump /backup/per-db/*/dump_$now.dump.age /backup/cloud-per-db/*/dump_$now.dump 2>/dev/null | tail -1 | cut -f1)
                 push_metrics "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/postgresql-backup" <<PGEOF || true
                 backup_duration_seconds $${_dur}
                 backup_read_bytes $(( _rb1 - _rb0 ))
