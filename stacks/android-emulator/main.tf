@@ -269,7 +269,7 @@ resource "kubernetes_deployment" "android-emulator" {
         # from the SDK on the PVC (read-only here).
         container {
           name    = module.loop.container_name
-          image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
+          image   = "bitnami/kubectl:latest@sha256:c6149e8b08dd684f5f65ddf3049c70ab6395d0c67c04943ad78ecc786c5ba8b3"
           command = module.loop.command
           port {
             name           = module.loop.port.name
