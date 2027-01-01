@@ -14,12 +14,19 @@
 # only when it differs, and restarted only when its certificate or options
 # changed. It ends by checking that 192.168.8.103:443 serves FULLCHAIN.
 # Env: PI (default hassio@192.168.8.103), SSH_OPTS.
+#
+# Every ssh call has a connect timeout and keepalives: the Pi reboots on its
+# own (Wi-Fi watchdog, hardware watchdog after a freeze), and an ssh session
+# open across a reboot otherwise waits forever. On 2027-01-01 the first
+# deploy hung for over 20 minutes that way, with the add-on never installed,
+# and HaLondonLocalHttpsDown fired. Now a reboot fails the step within about
+# a minute and the pipeline reports it.
 set -eu
 
 fullchain=$1
 privkey=$2
 PI=${PI:-hassio@192.168.8.103}
-SSH_OPTS=${SSH_OPTS:-}
+SSH_OPTS="-o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 ${SSH_OPTS:-}"
 
 openssl x509 -noout -checkend 604800 -in "$fullchain" >/dev/null || {
 	echo "ERROR: $fullchain expires within 7 days; not deploying it"
@@ -36,7 +43,7 @@ ssh -o BatchMode=yes $SSH_OPTS "$PI" 'sudo -n sh -s' <<'EOF'
 set -eu
 T=$(cat /run/s6/container_environment/SUPERVISOR_TOKEN)
 api() { # METHOD PATH [JSON]
-	curl -sf -X "$1" -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+	curl -sf --connect-timeout 10 -m 900 -X "$1" -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
 		${3:+--data "$3"} "http://supervisor$2"
 }
 slug=core_nginx_proxy
@@ -90,7 +97,7 @@ EOF
 # The Pi must now serve exactly this certificate for the name.
 want=$(openssl x509 -noout -fingerprint -sha256 -in "$fullchain")
 i=0
-until have=$(openssl s_client -connect 192.168.8.103:443 -servername ha-london.viktorbarzin.me </dev/null 2>/dev/null |
+until have=$(timeout 15 openssl s_client -connect 192.168.8.103:443 -servername ha-london.viktorbarzin.me </dev/null 2>/dev/null |
 	openssl x509 -noout -fingerprint -sha256 2>/dev/null) && [ "$have" = "$want" ]; do
 	i=$((i + 1))
 	if [ "$i" -ge 30 ]; then
@@ -99,7 +106,7 @@ until have=$(openssl s_client -connect 192.168.8.103:443 -servername ha-london.v
 	fi
 	sleep 5
 done
-code=$(curl -s -o /dev/null -w '%{http_code}' --resolve ha-london.viktorbarzin.me:443:192.168.8.103 https://ha-london.viktorbarzin.me/manifest.json)
+code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' --resolve ha-london.viktorbarzin.me:443:192.168.8.103 https://ha-london.viktorbarzin.me/manifest.json)
 [ "$code" = 200 ] || {
 	echo "ERROR: https://ha-london.viktorbarzin.me/manifest.json on 192.168.8.103 answered $code"
 	exit 1
