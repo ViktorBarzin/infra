@@ -22,7 +22,7 @@ clone:
 
 steps:
   - name: parse-and-implement
-    image: python:3.12-alpine
+    image: python:3.15-alpine
     commands:
       - apk add --no-cache jq curl git
       - sh scripts/postmortem-pipeline.sh
