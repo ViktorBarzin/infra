@@ -130,6 +130,16 @@ sofia_perimeter() {
 	$IP6T -t mangle -A sofia_he6_mss -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 	hook "$IP6T" mangle FORWARD -o "$TUN" -j sofia_he6_mss
 
+	# Hardware NAT binds IPv6 UDP into the tunnel as an IPv6_6RD entry, and that
+	# entry loses most of the flow: HTTP/3 from ::203 to London stalled after
+	# about 50 KB while TCP and IPv4 were fine (2027-01-01). The mtkhnat driver
+	# never binds a packet whose mark is exactly 0x99 (HNAT_EXCEPTION_TAG in
+	# mtk_hnat/hnat.h), so these flows stay on the CPU. Nothing else on the
+	# Flint sets a mark on this path.
+	chain "$IP6T" mangle sofia_he6_udp_cpu
+	$IP6T -t mangle -A sofia_he6_udp_cpu -p udp -j MARK --set-mark 0x99
+	hook "$IP6T" mangle FORWARD -o "$TUN" -j sofia_he6_udp_cpu
+
 	# Block lists. The sets exist from the first run, so these rules load before
 	# sofia-bans fills them.
 	for s in sofia_ban4:inet sofia_feodo:inet sofia_c2:inet sofia_ban6:inet6 sofia_c2_6:inet6; do

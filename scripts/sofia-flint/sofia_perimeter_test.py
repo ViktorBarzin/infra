@@ -86,8 +86,8 @@ def run(tmp_path: Path, wan: str) -> list[str]:
     return [line for line in run_all(tmp_path, wan) if line.startswith("-t nat ")]
 
 
-def run_all(tmp_path: Path, wan: str) -> list[str]:
-    """Every IPv4 iptables call, without the leading "iptables -w "."""
+def run_all(tmp_path: Path, wan: str, binary: str = "iptables") -> list[str]:
+    """Every call of BINARY (iptables or ip6tables), without the leading "BINARY -w "."""
     assert DASH is not None
     bin_dir, state = tmp_path / "bin", tmp_path / "state"
     bin_dir.mkdir()
@@ -102,8 +102,8 @@ def run_all(tmp_path: Path, wan: str) -> list[str]:
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "LOG": str(log), "STATE": str(state),
            "SOFIA_PERIMETER_LOCK": str(tmp_path / "lock")}
     subprocess.run([DASH, str(SCRIPT)], env=env, check=True, capture_output=True, text=True, timeout=20)
-    return [line.removeprefix("iptables -w ") for line in log.read_text().splitlines()
-            if line.startswith("iptables -w ")]
+    prefix = f"{binary} -w "
+    return [line.removeprefix(prefix) for line in log.read_text().splitlines() if line.startswith(prefix)]
 
 
 @pytest.mark.skipif(DASH is None, reason="needs dash")
@@ -168,3 +168,13 @@ def test_he_tunnel_never_leaves_by_the_backup_wan(tmp_path: Path) -> None:
     rules = run_all(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
     assert "-t raw -A sofia_tunnel_out -p 41 -j DROP" in rules
     assert "-t raw -I OUTPUT 1 -o eth1.40 -j sofia_tunnel_out" in rules
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_ipv6_udp_into_the_tunnel_stays_off_hardware_nat(tmp_path: Path) -> None:
+    # mtkhnat binds IPv6 UDP into he6 as an IPv6_6RD entry that drops most of
+    # the flow (HTTP/3 to ha-london stalled at 50 KB, 2027-01-01). The driver
+    # never binds a packet whose mark is exactly 0x99 (HNAT_EXCEPTION_TAG).
+    rules = run_all(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n", "ip6tables")
+    assert "-t mangle -A sofia_he6_udp_cpu -p udp -j MARK --set-mark 0x99" in rules
+    assert "-t mangle -I FORWARD 1 -o he6 -j sofia_he6_udp_cpu" in rules
