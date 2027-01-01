@@ -166,6 +166,8 @@ def pulling_images(pods, workers):
         if p["spec"].get("nodeName") not in workers:
             continue
         st = p.get("status") or {}
+        if st.get("phase") in ("Succeeded", "Failed"):  # e.g. rejected at admission
+            continue
         statuses = (st.get("initContainerStatuses") or []) + (st.get("containerStatuses") or [])
         if len(statuses) < len(_images(p)) or any(not c.get("imageID") for c in statuses):
             out.update(normalize(i) for i in _images(p))

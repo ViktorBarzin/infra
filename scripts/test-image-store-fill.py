@@ -133,7 +133,9 @@ class Images(unittest.TestCase):
                              "containerStatuses": [{"imageID": ""}]}
         new = self.pod("d", "n4", ["d:1"])
         master = self.pod("e", "k8s-master", ["e:1"])
-        self.assertEqual(fill.pulling_images([started, pulling, new, master], {"n2", "n3", "n4"}),
+        rejected = self.pod("f", "n2", ["f:1"])
+        rejected["status"] = {"phase": "Failed", "reason": "OutOfcpu"}
+        self.assertEqual(fill.pulling_images([started, pulling, new, master, rejected], {"n2", "n3", "n4"}),
                          {"docker.io/library/b:1", "docker.io/library/c:1", "docker.io/library/d:1"})
 
     def test_store_names_include_the_digest_forms(self):
