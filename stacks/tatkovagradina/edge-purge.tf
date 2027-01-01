@@ -7,7 +7,7 @@
 
 locals {
   # viktorbarzin.me, where the demo host lives until launch (as in
-  # stacks/tv/cloudflare-cache.tf), and Ivan's tatkovagradina.com.
+  # stacks/cloudflared/modules/cloudflared/cache_rules.tf), and Ivan's tatkovagradina.com.
   purge_zone_ids = ["fd2c5dd4efe8fe38958944e74d0ced6d", local.com_zone_id]
   # "Cache Purge", zone scope.
   cloudflare_cache_purge = "e17beae8b8cb423a99b1730f21238bed"

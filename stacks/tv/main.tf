@@ -674,14 +674,14 @@ module "ingress" {
   # runs in the 30 days to 2026-09-19 (min 107, max 152). This comment used to
   # say 15.06 Mbit/s and three viewers; that came from one client pulling one
   # object at a time, which measures a single TCP stream and not the line.
-  # cloudflare-cache.tf has the concurrent re-measurement and the reasoning,
+  # stacks/cloudflared/modules/cloudflared/cache_rules.tf has the concurrent re-measurement and the reasoning,
   # along with the Cache Rules and the accepted terms risk. Rate limiting is
   # per client behind the tunnel: tv uses its own looser limiter, keyed on
   # X-Client-Prefix (see below).
   #
   # tv is a proxied name on that `*` CNAME, so it has no record of its own.
   # f1 still resolves through the same wildcard after its cutover to a
-  # redirect (f1-redirect.tf), which is what lets the Cloudflare redirect rule
+  # redirect (stacks/cloudflared/modules/cloudflared/redirect_rules.tf), which is what lets the Cloudflare redirect rule
   # see its requests.
   dns_type  = "proxied"
   namespace = kubernetes_namespace.tv.metadata[0].name

@@ -642,7 +642,7 @@ resource "kubernetes_role_binding_v1" "tv_control_media_jobs" {
 # x402 as on the main ingress. A Connect error is a JSON body on a 4xx or 5xx;
 # the error-page plugin leaves it alone because a Connect call is not a page
 # load. tv.internal.v1 is not routed: those calls stay in the cluster.
-# Cloudflare caches none of it (cloudflare-cache.tf, rule 1c).
+# Cloudflare caches none of it (stacks/cloudflared/modules/cloudflared/cache_rules.tf, tv_bypass).
 module "ingress_tv_contract" {
   for_each = local.app_hosts
   source   = "../../modules/kubernetes/ingress_factory"
@@ -683,7 +683,7 @@ module "ingress_tv_contract" {
 # tv-app-paths): real-ip for X-Real-Ip and X-Client-Prefix, retry, CSP, x402
 # and the video rate limiter keyed on X-Client-Prefix. crowdsec,
 # strip-client-identity, compress and error-page are entrypoint middlewares.
-# Cloudflare's cache rules (cloudflare-cache.tf) match the same paths as before.
+# Cloudflare's cache rules (stacks/cloudflared/modules/cloudflared/cache_rules.tf) match the same paths as before.
 #
 # The extracted sites' Feed paths (aceztrims, ppv, /feed/<sig>/f1/...) moved
 # to the Relay with its F1Feeds renewal, and /watch/channel/ with its Watch

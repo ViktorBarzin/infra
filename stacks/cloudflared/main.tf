@@ -45,3 +45,15 @@ module "cloudflared" {
   cloud_zone_ingress           = module.cloud_domains.tunnel_ingress
   kube_config_path             = var.kube_config_path
 }
+
+# Cache and redirect rulesets adopted from stacks/tv (which now carries the
+# matching removed blocks). Delete these blocks once applied.
+import {
+  to = module.cloudflared.cloudflare_ruleset.cache_rules
+  id = "zones/fd2c5dd4efe8fe38958944e74d0ced6d/71a8f64d3dee4b6591ea6e077acc7e18"
+}
+
+import {
+  to = module.cloudflared.cloudflare_ruleset.redirect_rules
+  id = "zones/fd2c5dd4efe8fe38958944e74d0ced6d/c0cbd8386e864c658be642950599f4a0"
+}

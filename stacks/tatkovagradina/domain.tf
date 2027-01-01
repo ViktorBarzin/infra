@@ -31,7 +31,7 @@ locals {
   com_hosts = ["tatkovagradina.com", "www.tatkovagradina.com"]
 
   # Cloudflare's cache rule for the shop: the same rule as on the demo host
-  # (stacks/tv/cloudflare-cache.tf, rule 6, and its notes), for these names.
+  # (stacks/cloudflared/modules/cloudflared/cache_rules.tf, tatkovagradina_cache_by_origin, and its notes), for these names.
   com_cache_expression = join(" ", [
     "(http.host in {${join(" ", [for h in local.com_hosts : "\"${h}\""])}}",
     "and not starts_with(http.request.uri.path, \"/_t/\")",
