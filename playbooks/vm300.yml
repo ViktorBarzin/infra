@@ -1256,14 +1256,17 @@
       when: vm300_relays_on | default(true)
       tags: [relays, secrets]
 
-    # The relay runs for the whole logon of its own user: no run limit.
+    # The relay runs for the whole logon of its own user: no run limit. It is a
+    # console program, so it runs hidden (conhost --headless) like T3: started
+    # bare, its console window sat on the user's desktop, and closing it ended
+    # the relay (exit 0xC000013A).
     - name: Relays | logon tasks
       community.windows.win_scheduled_task:
         name: "{{ item.task }}"
         path: \
         actions:
-          - path: "{{ item.dir }}\\viber-relay.exe"
-            arguments: serve
+          - path: conhost.exe
+            arguments: '--headless "{{ item.dir }}\viber-relay.exe" serve'
         triggers:
           - type: logon
             user_id: "{{ vm300_hostname }}\\{{ item.winuser }}"
@@ -1271,6 +1274,8 @@
         logon_type: interactive_token
         run_level: highest
         execution_time_limit: PT0S
+        restart_count: 999
+        restart_interval: PT1M
         multiple_instances: 2
         disallow_start_if_on_batteries: false
         stop_if_going_on_batteries: false
