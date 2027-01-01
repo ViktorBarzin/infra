@@ -342,7 +342,11 @@ outcome lets it through.
   `appsec_crs_exclude_hosts`, which lists the hosts whose normal content looks
   like attack payloads (Forgejo, Vault, and the free-text apps), each with its
   reason. 35 hosts on 2026-10-03. A new public host without Authentik joins on
-  the next traefik apply. IngressRoute hosts stay on `:7422`.
+  the next traefik apply. IngressRoute hosts stay on `:7422`. On a CRS host,
+  plain static-asset fetches (GET or HEAD, no body or query, a plain path
+  ending in a script, style, image or font extension) also go to `:7422`, so
+  a page that loads hundreds of modules at once cannot time out the CRS
+  listener and open its breaker.
 - **CRS tuning** lives in the crowdsec values as `viktor/crs-setup`, loaded
   before the CRS: the allowed methods include PUT, PATCH, DELETE and WebDAV
   (rule 911100), the allowed versions include HTTP/3 (920430; without it every

@@ -198,3 +198,54 @@ func TestFailingCrsListenerDoesNotOpenTheDefaultBreaker(t *testing.T) {
 }
 
 func TestHttptestImportUsed(t *testing.T) { _ = httptest.NewRecorder() }
+
+// A browser loading a page of unbundled modules sends hundreds of plain asset
+// GETs at once; on a CRS host they go to the default listener so the burst
+// cannot time out the CRS listener (dawarich, 2026-12-31).
+func TestPlainStaticAssetOnCrsHostGoesToTheDefaultListener(t *testing.T) {
+	def := newFakeAppsec(t, http.StatusOK)
+	crs := newFakeAppsec(t, http.StatusOK)
+	cfg := appsecConfig(def.srv.URL)
+	cfg.AppsecCrsURL = crs.srv.URL
+	cfg.AppsecCrsHosts = []string{"dawarich.viktorbarzin.me"}
+	b := appsecBouncer(t, cfg, okNext(new(bool)))
+
+	for _, p := range []string{"/assets/controllers/map_controller-3f2a.js", "/assets/app.CSS", "/fonts/inter.woff2", "/icons/logo.svg"} {
+		doPath(b, "203.0.113.9:4444", "dawarich.viktorbarzin.me", p)
+	}
+	head := httptest.NewRequest(http.MethodHead, "http://dawarich.viktorbarzin.me/assets/app.js", nil)
+	head.RemoteAddr = "203.0.113.9:4444"
+	b.ServeHTTP(httptest.NewRecorder(), head)
+	if crs.callCount() != 0 || def.callCount() != 5 {
+		t.Fatalf("static assets: crs=%d default=%d, want 0 and 5", crs.callCount(), def.callCount())
+	}
+}
+
+func TestUnusualAssetRequestsStayOnTheCrsListener(t *testing.T) {
+	def := newFakeAppsec(t, http.StatusOK)
+	crs := newFakeAppsec(t, http.StatusOK)
+	cfg := appsecConfig(def.srv.URL)
+	cfg.AppsecCrsURL = crs.srv.URL
+	cfg.AppsecCrsHosts = []string{"dawarich.viktorbarzin.me"}
+	b := appsecBouncer(t, cfg, okNext(new(bool)))
+
+	paths := []string{
+		"/assets/app.js?v=1",           // query string
+		"/assets/%3Cscript%3E.js",      // escaped characters
+		"/assets/a'b.js",               // character outside the plain set
+		"/assets/../../etc/passwd.css", // traversal segment
+		"/api/v1/points",               // not an asset
+		"/assets/app.js.php",           // asset name, other extension
+		"/upload.svgz",                 // extension not on the list
+	}
+	for _, p := range paths {
+		doPath(b, "203.0.113.9:4444", "dawarich.viktorbarzin.me", p)
+	}
+	post := httptest.NewRequest(http.MethodPost, "http://dawarich.viktorbarzin.me/assets/app.js", strings.NewReader(`{"a":1}`))
+	post.Header.Set("Content-Type", "application/json")
+	post.RemoteAddr = "203.0.113.9:4444"
+	b.ServeHTTP(httptest.NewRecorder(), post)
+	if crs.callCount() != len(paths)+1 || def.callCount() != 0 {
+		t.Fatalf("unusual requests: crs=%d default=%d, want %d and 0", crs.callCount(), def.callCount(), len(paths)+1)
+	}
+}

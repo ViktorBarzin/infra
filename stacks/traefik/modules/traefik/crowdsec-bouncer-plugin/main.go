@@ -904,7 +904,7 @@ func (b *Bouncer) appsecCheck(rw http.ResponseWriter, req *http.Request, ip net.
 	// set; every other inspected host gets virtual patching and generic rules.
 	target, ruleset := b.appsecURL, "default"
 	if b.appsecCrsURL != "" {
-		if _, crs := b.appsecCrsHosts[host]; crs {
+		if _, crs := b.appsecCrsHosts[host]; crs && !plainStaticAsset(req) {
 			target, ruleset = b.appsecCrsURL, "crs"
 		}
 	}
@@ -945,6 +945,47 @@ func (b *Bouncer) appsecCheck(rw http.ResponseWriter, req *http.Request, ip net.
 		ip, host, req.Method, req.URL.Path, b.statusCode, ruleset))
 	b.deny(rw, req, ip, host, pageRequestBlocked)
 	return true
+}
+
+// staticAssetExts are the file types a page loads as static assets.
+var staticAssetExts = map[string]struct{}{
+	".js": {}, ".mjs": {}, ".css": {}, ".map": {},
+	".svg": {}, ".png": {}, ".jpg": {}, ".jpeg": {}, ".gif": {}, ".webp": {}, ".avif": {}, ".ico": {},
+	".woff": {}, ".woff2": {}, ".ttf": {},
+}
+
+// plainStaticAsset reports whether a request is a plain static-asset fetch: a
+// GET or HEAD with no body and no query string, whose path uses only letters,
+// digits and "/._-", has no ".." and ends in a static-asset extension. On a
+// CRS host these go to the default listener (virtual patching and generic
+// rules) instead of the core rule set. A page of unbundled modules loads
+// hundreds of them in a second, and checking each against the core rule set
+// timed the CRS listener out and opened its breaker for every CRS host
+// (dawarich importmap, 2026-12-31). Anything unusual in the request line keeps
+// the core rule set.
+func plainStaticAsset(req *http.Request) bool {
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return false
+	}
+	if req.ContentLength != 0 || req.URL.RawQuery != "" || req.URL.ForceQuery || req.URL.RawPath != "" {
+		return false
+	}
+	p := req.URL.Path
+	if p == "" || strings.Contains(p, "..") {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '/' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	dot := strings.LastIndexByte(p, '.')
+	if dot < strings.LastIndexByte(p, '/') {
+		return false
+	}
+	_, ok := staticAssetExts[strings.ToLower(p[dot:])]
+	return ok
 }
 
 // inspectBody is the body policy, and the reason an upload is never held at

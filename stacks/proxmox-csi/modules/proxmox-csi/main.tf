@@ -226,43 +226,6 @@ resource "helm_release" "proxmox_csi" {
         }
         mountOptions = ["discard"]
       },
-      # The scratch class capped at 150 IOPS (the plugin sets iops_rd and
-      # iops_wr each, so at most ~300 combined) and 20 MB/s, for dbaas
-      # pg-restore-test's throwaway CNPG Cluster, which shares sdd with the
-      # live CNPG volumes. Uncapped, the manual restore on 2026-12-30 had its
-      # volume doing ~950 writes/s + 260 reads/s, all of sdd (99% busy), and
-      # the primary pg-cluster-v18-2 stalled on IO 41-59% of the time. The
-      # first cap, 300 IOPS / 40 MB/s (class -scratch-capped), was not enough:
-      # on the 2026-12-31 weekly run the volume held 40 MB/s (550-750 host
-      # writes/s) and, mixed with the primary's 150-370 random cache-miss
-      # reads/s, kept sdd 89-94% busy for the whole run (HDDSaturated) with
-      # the primary stalled 23-25% (ContainerMemoryThrashing on dbaas/
-      # postgres). At 13-29 MB/s earlier in that run, with the primary quiet,
-      # sdd was 8-16% busy, so the writes are cheap until they compete with
-      # the primary's seeks. Half the cap halves the restore's share; a run
-      # takes up to ~2 h per attempt, inside the script's 5 h READY_TIMEOUT.
-      # Renamed, not edited, because StorageClass parameters are immutable:
-      # Helm can add a class but not change one.
-      {
-        name                 = "proxmox-lvm-encrypted-sas-scratch-slow"
-        storage              = "sas-lvm"
-        reclaimPolicy        = "Delete"
-        fstype               = "ext4"
-        ssd                  = false
-        cache                = "none"
-        volumeBindingMode    = "WaitForFirstConsumer"
-        allowVolumeExpansion = true
-        extraParameters = {
-          diskIOPS                                          = "150"
-          diskMBps                                          = "20"
-          discard                                           = "on"
-          "csi.storage.k8s.io/node-stage-secret-name"       = "proxmox-csi-encryption"
-          "csi.storage.k8s.io/node-stage-secret-namespace"  = "kube-system"
-          "csi.storage.k8s.io/node-expand-secret-name"      = "proxmox-csi-encryption"
-          "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
-        }
-        mountOptions = ["discard"]
-      },
     ]
 
     # Sidecar leader election: lease 120s, renew deadline 90s, retry 30s.
