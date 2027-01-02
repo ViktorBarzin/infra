@@ -476,14 +476,25 @@ groups:
         # traefik-error-pages, which renders the error page for other
         # services' 5xx and so is mostly 5xx by design; and
         # echo-failover-canary, which answers 502 on request for the outage
-        # Worker check (stacks/echo).
+        # Worker check (stacks/echo). The Precision's T3 routes
+        # (t3code-t3-precision-*, stacks/t3code/precision.tf) are left out
+        # only while node dell-worker is not Ready: the laptop is off by
+        # default and every route answers 502 then, while a T3 app that has
+        # it added keeps polling (2027-01-02: 24 502s and 4 499s in 15m from
+        # one app, node NotReady). While the laptop is up they count as usual.
         expr: |
           (
-            sum by (service) (increase(traefik_service_requests_total{code=~"5..", service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m]))
-            / sum by (service) (increase(traefik_service_requests_total{service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m]))
-          ) > 0.5
-          and sum by (service) (increase(traefik_service_requests_total{code=~"5..", service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m])) >= 5
-          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+            (
+              sum by (service) (increase(traefik_service_requests_total{code=~"5..", service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m]))
+              / sum by (service) (increase(traefik_service_requests_total{service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m]))
+            ) > 0.5
+            and sum by (service) (increase(traefik_service_requests_total{code=~"5..", service!~".*-load-test-.*|traefik-error-pages-.*|echo-failover-canary-.*"}[15m])) >= 5
+            and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+          )
+          unless on(service) (
+            sum by (service) (increase(traefik_service_requests_total{service=~"t3code-t3-precision-.*"}[15m]))
+            and on() (kube_node_status_condition{node="dell-worker", condition="Ready", status="true"} == 0)
+          )
         for: 5m
         labels:
           severity: warning
