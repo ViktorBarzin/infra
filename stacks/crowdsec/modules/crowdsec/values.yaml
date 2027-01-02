@@ -331,6 +331,15 @@ appsec:
     #    login. Only the CRS detection rules (911100-944999) are removed
     #    there; /all/ and /golden/ keep full CRS. Host and path both have to
     #    match (chained rule).
+    #  - /core/mimeicon on Nextcloud's hosts (nextcloud, docs, sheets): the
+    #    Files view asks for each file type's icon as ?mime=<type>, and the
+    #    Unix shell rule 932260 reads the word "gzip" in application/gzip as a
+    #    command. A folder with a .gz file sent 4 blocks in 2 seconds, and
+    #    appsec-native banned Viktor's London /64 for 4h (docs on 2026-12-29,
+    #    sheets on 2027-01-02). The endpoint only redirects to a static icon.
+    #    Only the CRS detection rules (911100-944999) are removed there, as for
+    #    session replay; the rest of Nextcloud keeps full CRS. Host and path
+    #    both have to match (chained rule).
     #
     # Rule 931100 (remote file inclusion: a parameter holding an http://<IPv4>
     # URL) is off everywhere. Over the 7 days to 2026-10-03 the only requests
@@ -363,6 +372,8 @@ appsec:
         - SecRule REQUEST_FILENAME "@beginsWith /remote.php/dav/" "t:none,ctl:ruleRemoveById=920450"
         - SecRule REQUEST_HEADERS:Host "@streq ha-fleet-backups.viktorbarzin.me" "id:1000112,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@beginsWith /sites/" "t:none,ctl:ruleRemoveById=911100-944999"
+        - SecRule REQUEST_HEADERS:Host "@rx ^(nextcloud|docs|sheets)\.viktorbarzin\.me$" "id:1000113,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_FILENAME "@endsWith /core/mimeicon" "t:none,ctl:ruleRemoveById=911100-944999"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules
