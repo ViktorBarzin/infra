@@ -168,25 +168,23 @@ The Flatcar workers keep the OS on the `ssd` VG and image layers and pod data on
 |-----------|-------|
 | Device | NVIDIA Tesla T4 (16GB GDDR6) |
 | PCIe Address | 0000:06:00.0 |
-| Assigned VM | VMID 201 (k8s-node1) — physical location only, no Terraform pin |
+| Assigned VM | VMID 201 (k8s-node1), a Flatcar worker in `stacks/k8s-flatcar-workers`; `playbooks/pve-host.yml` tag `worker-gpu` passes the device through, because only root@pam may set a raw PCI device |
 | Node Label | `nvidia.com/gpu.present=true` (auto-applied by gpu-feature-discovery; also `feature.node.kubernetes.io/pci-10de.present=true` from NFD) |
 | Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. A GPU pod gets its restart group's `-gpu` class, which outranks non-GPU pods of the same group only (ADR-0066) |
-| Driver | Host driver since 2026-12-26: Ubuntu 26.04's `nvidia-headless-595-server-open` 595.112.07, open kernel module built by DKMS against the held 6.8.0-117 kernel, plus the userland the headless package leaves out: `libnvidia-gl-595-server` for EGL/GLES (the android-emulator's `-gpu host` mode needs it) and `libnvidia-encode-595-server`/`libnvidia-decode-595-server` for NVENC/NVDEC (tv's live ladders, stremio). The toolkit's CDI spec only passes pods the libraries installed on the host, so after installing one restart the toolkit and device-plugin pods on the node, then the GPU pods (a missing `libnvidia-decode` silently moved Frigate's decoding to the CPU, caught by the `FrigateVideoDecodeNotOnGPU` alert), pinned in `playbooks/inventory.ini` (`gpu_driver`, `gpu_driver_version`) and installed by `playbooks/k8s-node-tuning.yml` (tag `gpu-driver`). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false` and manages the toolkit, device plugin, GFD, DCGM and validator |
+| Driver | Host driver: Flatcar's NVIDIA extension `nvidia-drivers-580-open` (580.196.07 on Flatcar 4890.1.0), since 2027-01-02. It carries the kernel module and the userland the GPU pods need: CUDA, NVENC/NVDEC (tv's live ladders, stremio, Frigate; a missing decode library silently moves Frigate's decoding to the CPU, caught by the `FrigateVideoDecodeNotOnGPU` alert) and EGL/GLES (the android-emulator's `-gpu host` mode). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false`, installs its toolkit in `/opt/nvidia-toolkit` (`/usr` is read-only), and manages the toolkit, device plugin, GFD, DCGM and validator |
 | Resource Name | `nvidia.com/gpu` |
 | Memory budget | `viktorbarzin.me/gpumem` = 15000 MiB of seats (ADR-0016), written to node status by NFD from the NodeFeatureRule `gpumem-budget` (`stacks/nvidia/modules/nvidia/gpu_memory_budget.tf`) on any node with a T4 (PCI 10de:1eb8). NFD re-applies it after a node rebuild |
 
-**Driver on the host.** Until 2026-12-26 the operator's driver container
-installed the driver at every boot: kernel headers from apt, then a module
-build on the held kernel. It took 07:48 to 08:04 UTC on the 2026-12-26 power
-cycle, and GPU pods could not be scheduled until 08:06. DKMS now builds the
-module once, when the package or a kernel is installed, and udev loads it at
-boot. The version is pinned at apt priority 1001, so unattended-upgrades does
-not move it: a new userland next to the loaded module breaks new GPU
-containers until a reboot. To change the driver, set `gpu_driver_version` in
-`playbooks/inventory.ini`, run the `gpu-driver` play, and reboot k8s-node1.
-A precompiled driver image was ruled out: NVIDIA publishes them only for
-the 580 branch, and Ubuntu's signed 595 modules for 6.8.0-117 belong to
-595.71.05, whose userland is no longer in the archive.
+**Driver on the host.** The extension is a signed image built with each
+Flatcar release, so the module always matches the kernel and nothing builds
+at boot: `nvidia.service` loads the modules and makes the device nodes. The
+driver branch moves only with `nvidia_sysext` in `stacks/k8s-flatcar-workers`
+and a rebuild of the node; its version moves with Flatcar releases. 580 is
+NVIDIA's long-term branch, and all GPU workloads use CUDA 12.x (12.8 at most).
+Before 2027-01-02 node1 ran Ubuntu with 595 from apt, built by DKMS against a
+held 6.8 kernel, and before 2026-12-26 the operator's driver container built
+the module at every boot (16 min on the 2026-12-26 power cycle). Runbook:
+`docs/runbooks/flatcar-workers.md`, "The GPU node".
 
 ### Resource Management Stack
 

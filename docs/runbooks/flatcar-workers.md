@@ -2,7 +2,7 @@
 
 A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in 30 to 50 s. The node takes pods once calico-node clears the `node.kubernetes.io/network-unavailable` taint. The images a worker needs before that (Calico, kube-proxy, node-local-dns, pause, the CSI node plugins) start from SSD copies of their layers, so the taint cleared 69 s after power-on, against 3 min 44 s with those layers read from the busy HDD (k8s-node4, below).
 
-Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. It builds the general workers `k8s-node2` to `k8s-node5`; each kept the VMID, addresses and MAC of the Ubuntu VM it replaced, so every list keyed on them still holds. The 16 GB pilot `k8s-node6` (VMID 206) was removed once they had moved. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
+Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. It builds every worker: the general workers `k8s-node2` to `k8s-node5` and the GPU node `k8s-node1` ("The GPU node", below). Each kept the VMID, addresses and MAC of the Ubuntu VM it replaced, so every list keyed on them still holds. The 16 GB pilot `k8s-node6` (VMID 206) was removed once they had moved. `k8s-master` stays Ubuntu (`docs/agents/nodes.md`).
 
 | Disk | Storage | Holds |
 |---|---|---|
@@ -172,6 +172,25 @@ Automatic. The k8s-version-upgrade chain upgrades Flatcar workers with the Ubunt
 
 No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with an empty overlay, hiding `/opt/extensions` and `/opt/bin` until the next boot. Preflight holds the whole upgrade while the target's extension is not in the bakery's `SHA256SUMS`: the bakery builds daily and has skipped releases (1.35.7). Rollback: run the script with the previous version, which is still on the disk. The chain logs in as `wizard` with its own key (Vault `secret/k8s-upgrade` `ssh_key_pub`), which Ignition installs.
 
+## The GPU node
+
+`k8s-node1` (VMID 201) carries the Tesla T4 (host PCI `0000:06:00.0`). Its entry in `local.workers` adds four keys to a general worker's:
+
+| Key | Value | Why |
+|---|---|---|
+| `flatcar_version` | `4890.1.0` (Beta) | The first release with the NVIDIA 580 extension, NVIDIA's long-term branch. Stable 4757 ships 535, 550 and 570, and 570 had its last NVIDIA release in 2026-01. Every GPU workload uses CUDA 12.x (12.8 at most), which 580 runs. |
+| `nvidia_sysext` | `nvidia-drivers-580-open` | Written to `/etc/flatcar/enabled-sysext.conf`. The first boot downloads the extension, and update-engine fetches the one built for each new OS release. `nvidia.service` (Flatcar's own unit, enabled here) loads the modules, makes `/dev/nvidia*` and runs `nvidia-smi` at every boot. |
+| `hostpci` | `0000:06:00.0` | The worker token may not set a raw PCI device (only `root@pam` may), so Terraform creates the VM stopped and `playbooks/pve-host.yml --tags worker-gpu` (`worker_hostpci`) adds `hostpci0` before the first start. |
+| `journald_persistent` | `true` | The journal stays on disk across boots, kept from the Ubuntu node: the 2026-12-30 ACPI shutdown investigation needed the previous boot's log. |
+
+A worker built from a Beta image follows Beta unless told otherwise, so Ignition writes `GROUP=stable` to `/etc/flatcar/update.conf` for it. The update server never offers a downgrade, so node1 stays on 4890.1.0 until Stable ships a newer release, then follows Stable. Check the extension still exists for a new release before it reaches the node: `https://stable.release.flatcar-linux.net/amd64-usr/<version>/` lists `flatcar-nvidia-drivers-580-open.raw`. Without it, `nvidia.service` falls back to building a driver from source at boot.
+
+The GPU Operator (`stacks/nvidia`) runs with `driver.enabled=false` and installs its container toolkit in `/opt/nvidia-toolkit`, because `/usr` is read-only on Flatcar. The kubelet registers the node with `gpu=true` (`local.role_labels`), which llama-cpp selects on; gpu-feature-discovery adds `nvidia.com/gpu.present`.
+
+**Rebuild it** like any worker. `scripts/flatcar-rebuild-worker k8s-node1` passes the PCI device. Drain with `homelab node drain k8s-node1 --accept-pending`: no other node has a GPU, so without the flag the drain refuses, and the GPU services stay down until the node is back, about 30 min.
+
+**Check it**: `ssh core@10.0.20.101 nvidia-smi` names the T4 and driver 580; `systemd-sysext list` shows `nvidia-drivers-580-open`; `stacks/nvidia/verify.sh` passes.
+
 ## OS updates
 
 `update-engine` (stable channel) installs each new Flatcar release into the passive `/usr` partition and creates `/run/reboot-required`. The kured sentinel gate and kured then reboot the node in the 02:00-06:00 London window, as for the Ubuntu nodes; `locksmithd` is masked. `flatcar_version` in the stack only sets the image a new build starts from. To move it, take the sha512 from the release's `flatcar_production_proxmoxve_image.img.DIGESTS.asc` after `gpg --verify` against the Flatcar image signing key (fingerprint in `scripts/flatcar-image-upload`).
@@ -191,7 +210,6 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 - **The VM ignores disk changes after creation.** Proxmox CSI hotplugs PVC disks as `scsi2`-`scsi30`, and the provider deletes every disk its plan does not name when it changes the disk list.
 - **The stack's SSH key is root on the host.** PVE's upload API does not take snippets, so the provider writes the Ignition snippet over SSH.
 - **A container needs a memory limit of at least about 8 MiB.** runc's init process runs in the container's cgroup before it execs the container's program, and on Flatcar it takes about 6 MB. `sysctl-inotify`'s 4Mi pause container could not start until its limit went to 16Mi.
-- **GPU nodes stay Ubuntu.** The Flatcar NVIDIA sysext ships the 570 open driver; k8s-node1 runs 595.
 
 ## Measured on k8s-node4, a loaded worker (2026-12-29)
 

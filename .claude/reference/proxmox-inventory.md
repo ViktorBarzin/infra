@@ -98,7 +98,7 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 | 103 | home-assistant | running | 8 | 8GB | vmbr0 | 64G | HA Sofia, disk `ssd:vm-103-disk-0` (Samsung 850 EVO, no RAID) since 2026-11-11, net0(vlan10) disabled, SSH: vbarzin@192.168.1.8 |
 | 105 | pbs | stopped | 16 | 8GB | vmbr1:vlan10 | 32G | Proxmox Backup (unused) |
 | 200 | k8s-master | running | 8 | 16GB | vmbr1:vlan20 | 64G | Control plane (10.0.20.100). **Right-sized 32->16GB 2026-09-15** and NOT Terraform-managed, so a rebuild must set it again: the guest's working set is 7.2GB (kube-apiserver 4.3GB of it, driven by 10,968 etcd objects and 1,442 open watches), and `balloon: 0` means the host never gets freed pages back, so the 32GB allocation pinned ~12GB of host RAM the guest had already released. The resize took host page cache from 9.1GiB to 25.5GiB. Do NOT move this VM's disk to the `ssd` VG: sdb is a single unmirrored 850 EVO while sdc is RAID1, and etcd here is a single-member static pod. |
-| 201 | k8s-node1 | running | 16 | 40GB | vmbr1:vlan20 | 256G | GPU node, Tesla T4 |
+| 201 | k8s-node1 | running | 16 | 40GB | vmbr1:vlan20 | 30G (ssd) + 256G | GPU node, Tesla T4 (10.0.20.101). Flatcar worker since 2027-01-02, `stacks/k8s-flatcar-workers` (Beta 4890.1.0 with the NVIDIA 580 extension, `docs/runbooks/flatcar-workers.md`, "The GPU node"); the PCI device is set by `playbooks/pve-host.yml --tags worker-gpu`. The Ubuntu VM it replaced kept its VMID, addresses and MAC |
 | 202 | k8s-node2 | running | 8 | 32GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker (10.0.20.102) since 2026-12-28, `stacks/k8s-flatcar-workers`; the Ubuntu VM it replaced kept its VMID, addresses and MAC |
 | 203 | k8s-node3 | running | 8 | 32GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker (10.0.20.103) since 2026-12-28, `stacks/k8s-flatcar-workers`; the Ubuntu VM it replaced kept its VMID, addresses and MAC |
 | 204 | k8s-node4 | running | 8 | 32GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker (10.0.20.104) since 2026-12-28, `stacks/k8s-flatcar-workers`; the Ubuntu VM it replaced kept its VMID, addresses and MAC |
@@ -127,7 +127,8 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 | `nfs-change-tracker.service` | Service | Continuous | inotifywait on `/srv/nfs` + `/srv/nfs-ssd`, logs to `/mnt/backup/.nfs-changes.log`; `nfs-changes-take` hands it to nfs-mirror and offsite-sync |
 
 ## GPU Node (currently k8s-node1)
-- **VMID**: 201, **PCIe**: `0000:06:00.0` (NVIDIA Tesla T4) — physical passthrough, no Terraform pin
+- **VMID**: 201, **PCIe**: `0000:06:00.0` (NVIDIA Tesla T4), passed through by `playbooks/pve-host.yml` tag `worker-gpu` (`worker_hostpci`); only root@pam may set a raw PCI device, so the Terraform worker token cannot
+- **Driver**: Flatcar's `nvidia-drivers-580-open` extension on the host (`stacks/k8s-flatcar-workers`); the GPU Operator runs with `driver.enabled=false`
 - **Taint**: none since 2026-12-10 (`null_resource.gpu_node_config` removes `nvidia.com/gpu` taints; GPU pods rely on priority preemption)
 - **Label**: `nvidia.com/gpu.present=true` (auto-applied by gpu-feature-discovery; also `feature.node.kubernetes.io/pci-10de.present=true` from NFD)
 - GPU workloads need: `node_selector = { "nvidia.com/gpu.present" : "true" }` + nvidia toleration

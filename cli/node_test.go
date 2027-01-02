@@ -74,7 +74,7 @@ func TestPlanDrainNamesWhatGoesPending(t *testing.T) {
 	if len(plan.Bare) != 1 || plan.Bare[0] != "woodpecker/wp-bare" {
 		t.Errorf("bare = %v", plan.Bare)
 	}
-	msg := plan.refusal(false)
+	msg := plan.refusal(false, false)
 	for _, want := range []string{"1 critical or user-facing pod(s) would go Pending", "clickhouse-0 [2-user-facing] (6144 MiB", "--force"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("refusal lacks %q:\n%s", want, msg)

@@ -2,7 +2,9 @@
 # Puts the Flatcar Proxmox image into the `local` storage as import content,
 # for stacks/k8s-flatcar-workers (its terraform_data "image" runs this).
 #
-#   flatcar-image-upload <version> <sha512 of flatcar_production_proxmoxve_image.img>
+#   flatcar-image-upload <version> <sha512 of flatcar_production_proxmoxve_image.img> [channel]
+#
+# channel is the release's channel (stable, beta, alpha), stable by default.
 #
 # The sha512 comes from the release's flatcar_production_proxmoxve_image.img.DIGESTS
 # after checking its clear-signed .DIGESTS.asc against the Flatcar image signing
@@ -12,15 +14,16 @@
 # which may write import content on `local` and nothing else there.
 set -euo pipefail
 
-VERSION="${1:?usage: flatcar-image-upload <version> <sha512>}"
-SHA512="${2:?usage: flatcar-image-upload <version> <sha512>}"
+VERSION="${1:?usage: flatcar-image-upload <version> <sha512> [channel]}"
+SHA512="${2:?usage: flatcar-image-upload <version> <sha512> [channel]}"
+CHANNEL="${3:-stable}"
 PVE_API="${PVE_API:-https://192.168.1.127:8006/api2/json}"
 NODE="${PVE_NODE:-pve}"
 STORAGE="${PVE_STORAGE:-local}"
 NAME="flatcar-${VERSION}-proxmoxve.qcow2"
 VOLID="${STORAGE}:import/${NAME}"
 CACHE="${FLATCAR_IMAGE_CACHE:-$HOME/.cache/flatcar}"
-URL="https://stable.release.flatcar-linux.net/amd64-usr/${VERSION}/flatcar_production_proxmoxve_image.img"
+URL="https://${CHANNEL}.release.flatcar-linux.net/amd64-usr/${VERSION}/flatcar_production_proxmoxve_image.img"
 TOKEN="${PVE_API_TOKEN:-$(vault kv get -field=pve_api_token secret/k8s-flatcar-workers)}"
 auth=(-H "Authorization: PVEAPIToken=${TOKEN}")
 

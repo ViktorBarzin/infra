@@ -119,12 +119,19 @@ data "kubernetes_config_map_v1" "kube_root_ca" {
 }
 
 locals {
+  # The Flatcar release a new build starts from. A worker may name another
+  # one in `flatcar_version` (k8s-node1 does, for its NVIDIA driver).
   flatcar_version = "4757.2.6"
-  # SHA512 of flatcar_production_proxmoxve_image.img from the release's
-  # .DIGESTS.asc, whose clear signature verified on 2026-12-28 against the
-  # Flatcar image signing key F88C FEDE FF29 A5B4 D952 3864 E25D 9AED 0593 B34A.
-  flatcar_image_sha512 = "6d39e0b1a075f5c28e98e8bb6aafe2d1ca46a14e8f947676548ee29b0292de5dd8db7314da66821544fb79c4f3dd79628d92d373570bd56ec9cb696b3afc8c36"
-  flatcar_image_volid  = "local:import/flatcar-${local.flatcar_version}-proxmoxve.qcow2"
+  # Each release a worker is built from: its channel and the SHA512 of
+  # flatcar_production_proxmoxve_image.img from the release's .DIGESTS.asc,
+  # whose clear signature was verified against the Flatcar image signing key
+  # F88C FEDE FF29 A5B4 D952 3864 E25D 9AED 0593 B34A (4757.2.6 on
+  # 2026-12-28, 4890.1.0 on 2027-01-02).
+  flatcar_images = {
+    "4757.2.6" = { channel = "stable", sha512 = "6d39e0b1a075f5c28e98e8bb6aafe2d1ca46a14e8f947676548ee29b0292de5dd8db7314da66821544fb79c4f3dd79628d92d373570bd56ec9cb696b3afc8c36" }
+    "4890.1.0" = { channel = "beta", sha512 = "3d8095738634a1fae4b74d38fc93b54615bf24cfa615f1233d674d79237606543af5a891c2494513fd3353ccc2f7a5f120b7cf0d1c958e110886ea57bfceda71" }
+  }
+  worker_flatcar = { for name, w in local.workers : name => lookup(w, "flatcar_version", local.flatcar_version) }
 
   # The kubelet, kubeadm and kubectl come from the Flatcar sysext bakery's
   # kubernetes extension, at the cluster's version. No systemd-sysupdate: it
@@ -172,7 +179,33 @@ locals {
   # from the shared image store on the host (runbook, "CRI-O and the shared
   # image store"); changing it is a rebuild. Each worker keeps the VMID, addresses and MAC of the Ubuntu VM it
   # replaced, so every list keyed on them still holds.
+  #
+  # A GPU worker also sets `flatcar_version`, `nvidia_sysext` (the Flatcar
+  # NVIDIA driver extension it enables) and `hostpci` (the host's PCI device,
+  # passed through by playbooks/pve-host.yml, tag worker-gpu, because only
+  # root@pam may set a raw PCI device). The extension is built with each
+  # Flatcar release, and update-engine fetches it with every OS update.
   workers = {
+    # The GPU node: the Tesla T4. Flatcar Beta 4890.1.0 for the 580 driver,
+    # NVIDIA's long-term branch: Stable 4757 ships only 570, which NVIDIA last
+    # updated in 2026-01. update-engine follows the stable channel, so the node
+    # takes Stable updates once Stable reaches 4890 (runbook, "The GPU node").
+    "k8s-node1" = {
+      vmid            = 201
+      ipv4            = "10.0.20.101"
+      ipv6            = "2001:470:5a7f:20::101"
+      mac             = "00:50:56:B0:E0:C9"
+      cores           = 16
+      memory_mb       = 40960
+      roles           = ["gpu"]
+      runtime         = "crio"
+      generation      = 1
+      flatcar_version = "4890.1.0"
+      nvidia_sysext   = "nvidia-drivers-580-open"
+      hostpci         = "0000:06:00.0"
+      # Its journal survives a reboot (the journald file below says why).
+      journald_persistent = true
+    }
     "k8s-node2" = {
       vmid       = 202
       ipv4       = "10.0.20.102"
@@ -230,6 +263,9 @@ locals {
     ci = "woodpecker.viktorbarzin.me/ci-node=true"
     # stacks/claude-agent-service local.image_nodes.
     image = "claude-agent.viktorbarzin.me/image-node=true"
+    # The GPU node. llama-swap selects it (stacks/llama-cpp); the GPU
+    # Operator's own labels (nvidia.com/gpu.present) come from its discovery.
+    gpu = "gpu=true"
   }
 
   data_mount = "/var/mnt/data"
@@ -345,14 +381,21 @@ locals {
   ], [for r in w.roles : local.role_labels[r]])) }
 }
 
-# The Flatcar image as import content on `local` (scripts/flatcar-image-upload).
-# A no-op when the volume already exists, so CI never uploads twice.
+# Each Flatcar image a worker uses, as import content on `local`
+# (scripts/flatcar-image-upload). A no-op when the volume already exists, so CI
+# never uploads twice.
 resource "terraform_data" "image" {
-  triggers_replace = [local.flatcar_image_volid, local.flatcar_image_sha512]
+  for_each         = toset(values(local.worker_flatcar))
+  triggers_replace = ["local:import/flatcar-${each.key}-proxmoxve.qcow2", local.flatcar_images[each.key].sha512]
 
   provisioner "local-exec" {
-    command = "${path.module}/../../scripts/flatcar-image-upload ${local.flatcar_version} ${local.flatcar_image_sha512}"
+    command = "${path.module}/../../scripts/flatcar-image-upload ${each.key} ${local.flatcar_images[each.key].sha512} ${local.flatcar_images[each.key].channel}"
   }
+}
+
+moved {
+  from = terraform_data.image
+  to   = terraform_data.image["4757.2.6"]
 }
 
 resource "terraform_data" "generation" {
@@ -563,9 +606,14 @@ locals {
           {
             # As on the Ubuntu nodes: the journal stays in RAM; Loki keeps the
             # history.
+            # journald_persistent keeps the journal on disk (the data disk,
+            # through the /var/log bind) across boots, with the limits
+            # playbooks/k8s-node-tuning.yml gives it: k8s-node1 ignored the
+            # ACPI shutdown for 180 s on 2026-12-30, and the RAM journal lost
+            # the reason. The file keeps its name on such a worker too.
             path     = "/etc/systemd/journald.conf.d/50-volatile.conf"
             mode     = 420
-            contents = { inline = "[Journal]\nStorage=volatile\nRuntimeMaxUse=200M\nCompress=yes\n" }
+            contents = { inline = lookup(w, "journald_persistent", false) ? "[Journal]\nStorage=persistent\nRuntimeMaxUse=200M\nSystemMaxUse=500M\nSystemKeepFree=5G\nMaxRetentionSec=7day\nCompress=yes\n" : "[Journal]\nStorage=volatile\nRuntimeMaxUse=200M\nCompress=yes\n" }
           },
         ],
         # containerd's files.
@@ -707,6 +755,28 @@ locals {
             ]) }
           },
         ] : f if w.runtime == "crio"],
+        # A GPU worker: the Flatcar NVIDIA driver extension for its release.
+        # The first boot's initrd downloads it, update-engine fetches the
+        # matching one with each OS update, and nvidia.service loads the
+        # modules and makes the device nodes.
+        [for f in [
+          {
+            path     = "/etc/flatcar/enabled-sysext.conf"
+            mode     = 420
+            contents = { inline = "${lookup(w, "nvidia_sysext", "")}\n" }
+          },
+        ] : f if lookup(w, "nvidia_sysext", null) != null],
+        # A worker built from a Beta or Alpha image would follow that channel,
+        # which the image names in /usr/share/flatcar/update.conf. This keeps
+        # it on Stable: update-engine never downgrades, so it takes the first
+        # Stable release newer than the one it was built from.
+        [for f in [
+          {
+            path     = "/etc/flatcar/update.conf"
+            mode     = 420
+            contents = { inline = "GROUP=stable\n" }
+          },
+        ] : f if local.flatcar_images[local.worker_flatcar[name]].channel != "stable"],
         [
           {
             path = "/etc/kubeadm/join.yaml"
@@ -944,6 +1014,9 @@ locals {
             EOT
           },
         ] : u if w.runtime == "containerd"],
+        [for u in [
+          { name = "nvidia.service", enabled = true },
+        ] : u if lookup(w, "nvidia_sysext", null) != null],
         [
           # kured reboots the node, after the kured-sentinel-gate checks.
           { name = "locksmithd.service", mask = true },
@@ -1045,7 +1118,9 @@ resource "proxmox_virtual_environment_vm" "worker" {
   # image store goes into its args, which only root@pam may set, so
   # scripts/flatcar-rebuild-worker runs playbooks/pve-host.yml (tag
   # image-store) and starts it. Read at creation only (ignore_changes).
-  started = each.value.runtime == "containerd"
+  # A GPU worker likewise: its PCI device goes in with root@pam
+  # (playbooks/pve-host.yml, tag worker-gpu).
+  started = each.value.runtime == "containerd" && lookup(each.value, "hostpci", null) == null
   # Boot ordering (`startup`) is owned by playbooks/reboot-boot-order.yml:
   # PVE needs Sys.Modify on / to set it, which this stack's token lacks.
   stop_on_destroy = true
@@ -1084,7 +1159,7 @@ resource "proxmox_virtual_environment_vm" "worker" {
   disk {
     interface    = "scsi0"
     datastore_id = "ssd"
-    import_from  = local.flatcar_image_volid
+    import_from  = "local:import/flatcar-${local.worker_flatcar[each.key]}-proxmoxve.qcow2"
     size         = 30
     discard      = "on"
     iothread     = true
@@ -1142,9 +1217,9 @@ resource "proxmox_virtual_environment_vm" "worker" {
     # initialization: Ignition runs only at first boot, so a new rendering
     # waits for the next rebuild. The image likewise: Flatcar updates itself.
     # description: it records the Ignition the VM was built from.
-    # started, kvm_arguments: see `started` above; the args belong to
-    # playbooks/pve-host.yml.
-    ignore_changes = [disk, initialization, startup, description, started, kvm_arguments]
+    # started, kvm_arguments, hostpci: see `started` above; the args and the
+    # PCI device belong to playbooks/pve-host.yml.
+    ignore_changes = [disk, initialization, startup, description, started, kvm_arguments, hostpci]
   }
 }
 

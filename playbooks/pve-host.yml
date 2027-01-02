@@ -42,7 +42,12 @@
     pve_devvm_tf_vmids: "{{ range(9100, 9110) | list }}"
     # The workers with runtime = "crio" in stacks/k8s-flatcar-workers: each
     # gets the shared image store (tasks under "shared image store").
-    image_store_vmids: [202, 203, 204, 205]
+    image_store_vmids: [201, 202, 203, 204, 205]
+    # The Flatcar workers with a passed-through PCI device: VMID => host PCI
+    # address, as `hostpci` in stacks/k8s-flatcar-workers (tasks under
+    # "GPU workers"). Only root@pam may set a raw PCI device.
+    worker_hostpci:
+      201: "0000:06:00.0"
     # The API server image-store-fill reads (stacks/rbac, image-store-fill-sa.tf).
     image_store_kube_server: https://10.0.20.100:6443
     # SSD copies of the boot-critical images' layers (scripts/image-store-ssd):
@@ -2222,6 +2227,30 @@
       register: image_store_args
       changed_when: image_store_args.stdout | length > 0
       tags: image-store
+
+    # ---- GPU workers ----------------------------------------------------------
+    # stacks/k8s-flatcar-workers creates a GPU worker stopped, without its PCI
+    # device; scripts/flatcar-rebuild-worker runs this tag and starts it. A VM
+    # that does not exist yet is skipped. No pcie=1: the workers use the
+    # default i440fx machine, which has no PCIe bus.
+    - name: GPU workers | PCI device
+      ansible.builtin.shell: |
+        set -euo pipefail
+        qm status {{ item.key }} >/dev/null 2>&1 || exit 0
+        want="{{ item.value }}"
+        have=$(qm config {{ item.key }} | sed -n 's/^hostpci0: //p')
+        [ "$have" = "$want" ] && exit 0
+        echo "VM {{ item.key }} hostpci0: '$have' -> '$want'"
+        [ "$CHECK" = True ] || qm set {{ item.key }} --hostpci0 "$want" >/dev/null
+      args:
+        executable: /bin/bash
+      environment:
+        CHECK: "{{ ansible_check_mode }}"
+      check_mode: false
+      loop: "{{ worker_hostpci | dict2items }}"
+      register: worker_hostpci_set
+      changed_when: worker_hostpci_set.stdout | length > 0
+      tags: worker-gpu
 
     # SSD copies of the layers of the images a cold start waits for, bind-
     # mounted over their HDD paths (scripts/image-store-ssd). One copy serves

@@ -33,7 +33,7 @@ const (
 func nodeCommands() []Command {
 	return []Command{
 		{Path: []string{"node", "drain"}, Tier: TierWrite,
-			Summary: "drain <node> safely: claims node:<name>, refuses if a critical or user-facing pod would go Pending, switches CNPG/Vault primaries off first [--dry-run] [--force]", Run: nodeDrainCmd},
+			Summary: "drain <node> safely: claims node:<name>, refuses if a critical or user-facing pod would go Pending, switches CNPG/Vault primaries off first [--dry-run] [--force] [--accept-pending]", Run: nodeDrainCmd},
 		{Path: []string{"node", "test-reboot"}, Tier: TierWrite,
 			Summary: "drain <node>, reboot its VM, wait Ready, uncordon, release the claim", Run: nodeTestRebootCmd},
 		{Path: []string{"node", "uncordon"}, Tier: TierWrite,
@@ -45,6 +45,9 @@ type ndArgs struct {
 	Node   string
 	DryRun bool
 	Force  bool
+	// AcceptPending lets critical and user-facing pods with nowhere else
+	// to go wait Pending: a planned outage of the node they need.
+	AcceptPending bool
 }
 
 func ndParseArgs(verb string, args []string) (ndArgs, error) {
@@ -55,8 +58,10 @@ func ndParseArgs(verb string, args []string) (ndArgs, error) {
 			a.DryRun = true
 		case s == "--force":
 			a.Force = true
+		case s == "--accept-pending":
+			a.AcceptPending = true
 		case strings.HasPrefix(s, "-"):
-			return a, fmt.Errorf("unknown flag %s\nusage: homelab node %s <node> [--dry-run] [--force]", s, verb)
+			return a, fmt.Errorf("unknown flag %s\nusage: homelab node %s <node> [--dry-run] [--force] [--accept-pending]", s, verb)
 		case a.Node == "":
 			a.Node = s
 		default:
@@ -64,7 +69,7 @@ func ndParseArgs(verb string, args []string) (ndArgs, error) {
 		}
 	}
 	if a.Node == "" {
-		return a, fmt.Errorf("usage: homelab node %s <node> [--dry-run] [--force]", verb)
+		return a, fmt.Errorf("usage: homelab node %s <node> [--dry-run] [--force] [--accept-pending]", verb)
 	}
 	return a, nil
 }
@@ -212,7 +217,7 @@ func ndDrain(ctx context.Context, a ndArgs, purpose string) error {
 	}
 
 	plan := ndPlanDrain(a.Node, in)
-	if msg := plan.refusal(a.Force); msg != "" {
+	if msg := plan.refusal(a.Force, a.AcceptPending); msg != "" {
 		return releaseOnRefusal(fmt.Errorf("refusing to drain %s:\n%s", a.Node, strings.TrimRight(msg, "\n")))
 	}
 	fmt.Println(plan.summary())

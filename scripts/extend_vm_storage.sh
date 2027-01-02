@@ -30,7 +30,6 @@ error() { echo -e "${RED}[ERROR]${NC} $*"; }
 # --- Node-to-VMID mapping ---
 declare -A NODE_VMID=(
     [k8s-master]=200
-    [k8s-node1]=201
 )
 
 # --- Cleanup trap ---

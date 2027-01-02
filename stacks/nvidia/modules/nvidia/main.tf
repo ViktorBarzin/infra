@@ -143,16 +143,13 @@ resource "helm_release" "nvidia-gpu-operator" {
   chart           = "gpu-operator"
   atomic          = true
   cleanup_on_fail = true
-  # The driver is on the host since 2026-12-26 (driver.enabled=false in
-  # values.yaml): playbooks/k8s-node-tuning.yml, play "Kubernetes GPU node
-  # host driver", installs the 26.04 archive's 595 -server packages and DKMS
-  # builds the open module once per kernel. Until then the operator's driver
-  # container installed the driver on every boot (16 min on 2026-12-26), and
-  # its OnDelete DaemonSet needed a restart helper on every chart bump. The
-  # operator still runs the toolkit, device plugin, GFD, DCGM and validator.
-  # node1 still reports Ubuntu 24.04 on the held 6.8.0-117 kernel
-  # (docs/known-issues.md, 2026-05-17), but no operator image is chosen by
-  # that OS label any more.
+  # The driver is on the host (driver.enabled=false in values.yaml): k8s-node1
+  # is a Flatcar worker and loads Flatcar's NVIDIA driver extension (580 open)
+  # with its OS release (stacks/k8s-flatcar-workers). Until 2026-12-26 the
+  # operator's driver container installed the driver on every boot (16 min on
+  # 2026-12-26), and its OnDelete DaemonSet needed a restart helper on every
+  # chart bump. The operator still runs the toolkit, device plugin, GFD, DCGM
+  # and validator.
   version = "v26.7.3"
   timeout = 6000
 

@@ -1,13 +1,17 @@
-# The driver is on the host since 2026-12-26: playbooks/k8s-node-tuning.yml,
-# play "Kubernetes GPU node host driver", installs the pinned 595 -server
-# packages on k8s-node1 and DKMS builds the open module once per kernel. The
-# operator's driver container used to install it at every boot (16 min on
-# the 2026-12-26 power cycle). The toolkit stays operator-managed and uses
-# the host driver at /. Rollback: restore the previous `driver:` block from
-# git (595.91.07, OnDelete, startupProbe 300, manager drain env), apply, and
-# reboot k8s-node1.
+# The driver is on the host: k8s-node1 is a Flatcar worker since 2027-01-02
+# (stacks/k8s-flatcar-workers) and loads Flatcar's NVIDIA driver extension,
+# 580 open, with its OS release; nvidia.service loads the modules at boot.
+# Before that it was Ubuntu with DKMS-built 595 packages (2026-12-26), and
+# before that the operator's driver container, which installed the driver at
+# every boot (16 min on the 2026-12-26 power cycle). The toolkit stays
+# operator-managed and uses the host driver at /.
 driver:
   enabled: false
+
+# Flatcar's /usr is read-only, so the toolkit installs under /opt instead of
+# the chart's /usr/local/nvidia. CRI-O's nvidia runtime handler points there.
+toolkit:
+  installDir: /opt/nvidia-toolkit
 
 # GPU time-slicing: the device plugin reads `time-slicing-config` (the
 # kubernetes_config_map in main.tf) and advertises the T4 as 100

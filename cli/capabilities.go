@@ -955,7 +955,7 @@ func capabilities() []capability {
 			// Pending for about 100 min (no node had room), and the night
 			// before node4 was rebooted with the CNPG primary on it.
 			Intent:  "drain, cordon, uncordon or test-reboot a Kubernetes node",
-			Use:     "homelab node drain <node> [--dry-run] [--force] | node test-reboot <node> | node uncordon <node>",
+			Use:     "homelab node drain <node> [--dry-run] [--force] [--accept-pending] | node test-reboot <node> | node uncordon <node>",
 			Instead: "kubectl cordon/drain/uncordon and ssh reboot by hand, which check neither room for the evicted pods nor the CNPG primary",
 			Synonyms: []string{"drain", "cordon", "uncordon", "unschedulable", "evict", "eviction", "node reboot",
 				"reboot a node", "reboot node", "test reboot", "boot test", "kubernetes node", "k8s node", "worker node",
@@ -968,6 +968,7 @@ func capabilities() []capability {
 				"test-reboot drains, reboots the node, waits for Ready on a new boot, uncordons and releases the claim.",
 				"uncordon waits for the pods that were Pending to schedule, then releases node:<name>.",
 				"--dry-run prints the plan, the preemptions and every pod that would go Pending, and changes nothing.",
+				"--accept-pending drains anyway when critical or user-facing pods have nowhere to go: a planned outage, such as rebuilding the only GPU node.",
 			},
 		},
 		{

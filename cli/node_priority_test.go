@@ -41,7 +41,7 @@ func TestPlanDrainPreemptsLowerPriority(t *testing.T) {
 	if len(plan.Pending) != 1 || plan.Pending[0].Pod != "trading/bot" || plan.Pending[0].Group != "3-nice-to-have" {
 		t.Fatalf("pending = %+v, want the preempted trading/bot", plan.Pending)
 	}
-	if msg := plan.refusal(false); msg != "" {
+	if msg := plan.refusal(false, false); msg != "" {
 		t.Errorf("a nice-to-have pod going Pending refused the drain:\n%s", msg)
 	}
 	if !strings.Contains(plan.summary(), "trading/bot") {
@@ -64,7 +64,7 @@ func TestPlanDrainNeverDoesNotPreempt(t *testing.T) {
 	if len(plan.Moves) != 0 || len(plan.Pending) != 1 || plan.Pending[0].Pod != "claude-sessions/clickhouse-0" {
 		t.Fatalf("moves=%+v pending=%+v, want clickhouse Pending", plan.Moves, plan.Pending)
 	}
-	if msg := plan.refusal(false); !strings.Contains(msg, "clickhouse-0") || !strings.Contains(msg, "2-user-facing") {
+	if msg := plan.refusal(false, false); !strings.Contains(msg, "clickhouse-0") || !strings.Contains(msg, "2-user-facing") {
 		t.Errorf("a user-facing pod with nowhere to go must refuse:\n%s", msg)
 	}
 }
@@ -84,7 +84,7 @@ func TestPlanDrainEqualPriorityAndImplicitCritical(t *testing.T) {
 	if len(plan.Pending) != 1 || plan.Pending[0].Pod != "kube-system/coredns" || plan.Pending[0].Group != "1-critical" {
 		t.Fatalf("pending = %+v", plan.Pending)
 	}
-	if plan.refusal(false) == "" {
+	if plan.refusal(false, false) == "" {
 		t.Error("a kube-system pod with nowhere to go must refuse")
 	}
 }
@@ -267,4 +267,28 @@ func tHubNS(name string) corev1.Namespace {
 	ns.Name = name
 	ns.Annotations = map[string]string{"cold-start.viktorbarzin.me/hub": "true"}
 	return ns
+}
+
+// A planned outage of the only node that can run a pod (the GPU node) is
+// accepted with --accept-pending: the must-land pods no longer refuse the
+// drain, and the summary still names them.
+func TestPlanDrainAcceptPending(t *testing.T) {
+	in := ndInput{
+		Nodes: []corev1.Node{tNode("node4", 32), tNode("node2", 4)},
+		Pods: []corev1.Pod{
+			tPrio(tPod("claude-sessions", "clickhouse-0", "node4", "StatefulSet", 2048), 200000, true),
+			tPrio(tPod("trading", "bot", "node2", "ReplicaSet", 3072), 100000, true),
+		},
+		Groups: map[string]string{"claude-sessions": "2-user-facing", "trading": "3-nice-to-have"},
+	}
+	plan := ndPlanDrain("node4", in)
+	if msg := plan.refusal(false, true); msg != "" {
+		t.Errorf("--accept-pending still refused:\n%s", msg)
+	}
+	if msg := plan.refusal(false, false); !strings.Contains(msg, "--accept-pending") {
+		t.Errorf("the refusal does not name --accept-pending:\n%s", msg)
+	}
+	if !strings.Contains(plan.summary(), "clickhouse-0") {
+		t.Errorf("summary does not name the accepted Pending pod:\n%s", plan.summary())
+	}
 }

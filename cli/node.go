@@ -765,9 +765,10 @@ func ndPendingLine(m ndMove) string {
 }
 
 // refusal is why the plan refuses a drain, "" when it does not: a pod of a
-// group that must land has nowhere to go, a PDB would make kubectl drain
-// loop, or, without force, a bare pod would be deleted for good.
-func (p ndDrainPlan) refusal(force bool) string {
+// group that must land has nowhere to go (unless acceptPending, a planned
+// outage such as rebuilding the only GPU node), a PDB would make kubectl
+// drain loop, or, without force, a bare pod would be deleted for good.
+func (p ndDrainPlan) refusal(force, acceptPending bool) string {
 	var b strings.Builder
 	var must []ndMove
 	for _, m := range p.Pending {
@@ -775,8 +776,8 @@ func (p ndDrainPlan) refusal(force bool) string {
 			must = append(must, m)
 		}
 	}
-	if len(must) > 0 {
-		fmt.Fprintf(&b, "%d critical or user-facing pod(s) would go Pending, even preempting lower-priority pods:\n", len(must))
+	if len(must) > 0 && !acceptPending {
+		fmt.Fprintf(&b, "%d critical or user-facing pod(s) would go Pending, even preempting lower-priority pods (pass --accept-pending for a planned outage):\n", len(must))
 		for _, m := range must {
 			b.WriteString(ndPendingLine(m))
 		}
@@ -820,7 +821,7 @@ func (p ndDrainPlan) summary() string {
 		fmt.Fprintf(&b, "; %d bare pod(s) are deleted (--force)", len(p.Bare))
 	}
 	if len(p.Pending) > 0 {
-		fmt.Fprintf(&b, "\n%d lower-group pod(s) will go Pending until room frees up:\n", len(p.Pending))
+		fmt.Fprintf(&b, "\n%d pod(s) will go Pending until room frees up:\n", len(p.Pending))
 		for _, m := range p.Pending {
 			b.WriteString(ndPendingLine(m))
 		}

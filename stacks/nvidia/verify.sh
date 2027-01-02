@@ -36,7 +36,7 @@ _cluster_policy() {
     [ "$(jq -r '.spec.devicePlugin.config.default' <<<"$j")" = any ]
 }
 
-# The driver is on the host (playbooks/k8s-node-tuning.yml, gpu-driver), so
+# The driver is on the host (Flatcar's NVIDIA extension, stacks/k8s-flatcar-workers), so
 # the operator runs no driver DaemonSet, and GFD reports the host's version.
 _host_driver() {
   local v ds

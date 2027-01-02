@@ -16,7 +16,7 @@ top=$(git rev-parse --show-toplevel)
 stack="$top/stacks/k8s-flatcar-workers"
 cd "$top"
 log() { echo "$(date -u +%H:%M:%S) $*"; }
-read -r vmid ip runtime < <(python3 - "$node" "$stack/main.tf" <<'PY'
+read -r vmid ip runtime hostpci < <(python3 - "$node" "$stack/main.tf" <<'PY'
 import re, sys
 node, path = sys.argv[1], sys.argv[2]
 s = open(path).read()
@@ -24,8 +24,9 @@ i = s.find(f'"{node}" = {{')
 if i < 0:
     sys.exit(f"{node} is not in local.workers")
 block = s[i:s.index("}", i)]
+hostpci = re.search(r'hostpci\s*=\s*"([^"]+)"', block)
 print(re.search(r"vmid\s*=\s*(\d+)", block).group(1), re.search(r'ipv4\s*=\s*"([^"]+)"', block).group(1),
-      re.search(r'runtime\s*=\s*"([^"]+)"', block).group(1))
+      re.search(r'runtime\s*=\s*"([^"]+)"', block).group(1), hostpci.group(1) if hostpci else "-")
 PY
 )
 pending=$(cd "$stack" && ../../scripts/tg output -json rebuild_pending 2>/dev/null | jq -r '.[]')
@@ -79,13 +80,18 @@ rebuild_pending listed $node: its Ignition predates a landed Butane change
 homelab work land --now --verify-cmd "python3 scripts/check-state-secrets.py ." < /dev/null
 homelab ci watch "$(git rev-parse HEAD)" --timeout 60m < /dev/null
 
-# A CRI-O worker is created stopped: its 9p device for the shared image
-# store goes into the VM's args, which only root@pam may set.
-if [ "$runtime" = crio ]; then
-  log "give the VM its shared image store, then start it"
-  ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml --tags image-store < /dev/null | grep -E "changed:|failed=[1-9]" || true
-  if ! ssh -n root@192.168.1.127 "qm config $vmid" | grep -q 'tag=image-store'; then
+# A CRI-O or GPU worker is created stopped: its 9p device for the shared image
+# store goes into the VM's args and its PCI device into hostpci0, which only
+# root@pam may set.
+if [ "$runtime" = crio ] || [ "$hostpci" != - ]; then
+  log "give the VM its shared image store and PCI device, then start it"
+  ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml --tags image-store,worker-gpu < /dev/null | grep -E "changed:|failed=[1-9]" || true
+  if [ "$runtime" = crio ] && ! ssh -n root@192.168.1.127 "qm config $vmid" | grep -q 'tag=image-store'; then
     echo "VM $vmid has no image-store args: add it to image_store_vmids in playbooks/pve-host.yml" >&2
+    exit 1
+  fi
+  if [ "$hostpci" != - ] && ! ssh -n root@192.168.1.127 "qm config $vmid" | grep -qx "hostpci0: $hostpci"; then
+    echo "VM $vmid has no hostpci0 $hostpci: add it to worker_hostpci in playbooks/pve-host.yml" >&2
     exit 1
   fi
   ssh -n root@192.168.1.127 "qm status $vmid | grep -q running || qm start $vmid"
