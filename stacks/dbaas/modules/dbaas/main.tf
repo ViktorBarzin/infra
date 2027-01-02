@@ -340,14 +340,16 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
             }
           }
 
-          # 4Gi/6Gi -> 1Gi/2Gi, 2026-12-26, with the 256 MiB buffer pool. On
-          # 2026-12-26 MySQL allocated 0.5 GiB outside the pool plus about
-          # 0.5 GiB the allocator kept. Lower the request to the 7-day peak
-          # plus 20% once a week of data exists (the plan's step 8).
+          # 4Gi/6Gi -> 1Gi/2Gi on 2026-12-26 with the 256 MiB buffer pool,
+          # then the request to 1152Mi on 2027-01-02 (the plan's step 8): the
+          # peak working set from that restart to 2027-01-02 was 928 MiB, plus
+          # 20%, rounded up to 64Mi. It held from 2026-12-27 20:00 UTC, the
+          # evening of the final dumps and drops, to a restart on 2026-12-28;
+          # the other days peaked at 610-680 MiB.
           resources {
             requests = {
               cpu    = "250m"
-              memory = "1Gi"
+              memory = "1152Mi"
             }
             limits = {
               memory = "2Gi"

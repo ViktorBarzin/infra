@@ -1,11 +1,11 @@
 ---
-status: executing
+status: done
 plan: true
 ---
 
 # Seven apps move from MySQL to Postgres, and MySQL shrinks
 
-The shared MySQL reserves 4 GiB of memory, and seven of its nine apps also run on Postgres. After this plan, MySQL keeps only Uptime Kuma and phpIPAM, and the two database servers together reserve 1.25 GiB less.
+The shared MySQL reserves 4 GiB of memory, and seven of its nine apps also run on Postgres. After this plan, MySQL keeps only Uptime Kuma and phpIPAM, and the two database servers together reserve 896 MiB less.
 
 <details><summary>Summary</summary>
 Postgres gets more cache first. Then each app gets its own Postgres database and a timed practice copy. Then the app stops, its data moves, and it starts on Postgres. A switch is undone only until its checks pass; after that we fix forward.
@@ -25,7 +25,7 @@ Small apps go first and prove the pattern. Nextcloud goes last, after Postgres h
 | 5 | Grafana | the 9 database-only items go into code; Grafana starts fresh on Postgres; force the folder-permission step | 2-5 min | alert history, version history, 9 short links, public dashboard URL |
 | 6 | Forgejo | `forgejo migrate` builds the Postgres schema; DuckDB copies the rows; `forgejo doctor check --all`. (`forgejo dump --database postgres` does not load: Forgejo 17 declares foreign keys inside CREATE TABLE and the dump creates tables in alphabetical order.) | about 5 min, measured in practice | nothing |
 | 7 | Nextcloud | grow the Postgres volume to 80Gi; prune `oc_activity` and `oc_calendarchanges` in batches first; a stand-in `nextcloud.MD5()` function on MySQL (MySQL 26 removed the builtin, and convert-type runs migration data steps on the source); `occ db:convert-type -n --clear-schema --chunk-size 10000 pgsql`, then `occ maintenance:mode --on` at once. The MySQL schema stays writable, because convert-type writes to it; maintenance mode stops the app's writes. | 1h-2h30 | Activity history |
-| 8 | MySQL | buffer pool 2 GB to 256 MB and memory 4Gi/6Gi to 1Gi/2Gi: done 2026-12-26. Schemas, users and Vault roles dropped: done 2026-12-27 (below). Left: memory request to the 7-day peak plus 20%, from 2027-01-02 | seconds | nothing; final dumps archived |
+| 8 | MySQL | buffer pool 2 GB to 256 MB and memory 4Gi/6Gi to 1Gi/2Gi: done 2026-12-26. Schemas, users and Vault roles dropped: done 2026-12-27 (below). Memory request 1Gi to 1152Mi, the peak after the 2026-12-26 restart plus 20%: done 2027-01-02 | seconds | nothing; final dumps archived |
 
 ## Steps for each app
 
@@ -86,8 +86,10 @@ Kyverno `wait-for` annotations change from `mysql.dbaas:3306` to `pg-cluster-rw.
 
 | | Reserved before | Reserved after |
 |---|---|---|
-| MySQL | 4096 Mi | 1024 Mi since 2026-12-26 (508 Mi used after the restart); the 7-day peak plus 20% in step 8 |
+| MySQL | 4096 Mi | 1152 Mi since 2027-01-02 (1024 Mi from 2026-12-26) |
 | Postgres, 2 instances | 6656 Mi | 8704 Mi |
-| Total | 10752 Mi | 9728 Mi now, lower after step 8 |
+| Total | 10752 Mi | 9856 Mi |
+
+Step 8 measured the MySQL peak from the restart at 16:43 UTC on 2026-12-26 to 2027-01-02, not over a plain 7-day window, which still held the old 3.2 GiB working set. The peak was 928 MiB. It held from 20:00 UTC on 2026-12-27, the evening of the final dumps and drops, to a restart on 2026-12-28; the other days peaked at 610-680 MiB. Peak plus 20% is 1114 MiB, so the request went up 128 Mi from the 1Gi set on 2026-12-26.
 
 Real memory use stays about the same: Postgres needs the cache that MySQL gives up. The Nextcloud practice copy also tests the iOS media-timeline query on Postgres.

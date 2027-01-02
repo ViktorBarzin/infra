@@ -136,6 +136,7 @@ One MySQL server serves every MySQL tenant: two live schemas (uptimekuma and php
 | Piece | Value |
 |---|---|
 | Active instance | StatefulSet `mysql-v26`, `docker.io/library/mysql:26.10.0`, PVC `data-mysql-v26-0` (30Gi, `proxmox-lvm-encrypted-sas`), config map `mysql-v26-cnf` |
+| Memory | 1152Mi request, 2Gi limit, `innodb_buffer_pool_size` 256 MiB. The request is the peak working set after the 2026-12-26 restart (928 MiB) plus 20%, rounded up to 64Mi; other days peak at 610-680 MiB |
 | Host for apps | `mysql.dbaas.svc.cluster.local:3306` (`var.mysql_host`). The `mysql` Service selects the instance named in `local.mysql_active` |
 | Users | the `mysql_exporter_user` and `mysql_verify_probe_user` provisioners exec into `<local.mysql_active>-0`; Vault's database engine rotates the app users (`mysql-uptimekuma`, `mysql-phpipam`, `mysql-phpipam-read`, `mysql-verify-probe`). The stack reads the root password ephemerally (ADR-0046), so after changing it in Vault increment `password_version` on `mysql_exporter_user` and apply `dbaas` |
 | Backups | `mysql-backup` (00:30 UTC: users and grants to `grants_<ts>.sql.gz`, then one `mysqldump --single-transaction --routines --events` per database; it replaced the full `--all-databases` dump plus the separate `mysql-backup-per-db` job on 2026-11-03) on the 26.10.0 client, to `/srv/nfs/mysql-backup` on 192.168.1.127 (PVC `dbaas-mysql-backup-host`), 14-day retention. `mysqldump` rounds FLOAT columns to about 6 significant digits; DOUBLE and DECIMAL are exact |
