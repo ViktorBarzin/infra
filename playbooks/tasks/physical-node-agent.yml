@@ -83,7 +83,8 @@
   when: agent_hashicorp_source is changed
 
 # nodejs/npm: `npx t3@latest` stages the first T3 release. sqlite3: the busy
-# query of t3-active-threads. The rest is t3os's screen_packages
+# query of t3-active-threads. git-crypt: an infra clone there is unlocked with
+# the key in Vault secret/recovery/infra-git-crypt. The rest is t3os's screen_packages
 # (stick/root/usr/local/lib/t3os/packages.sh) that the Agent screen uses:
 # Xvnc, openbox, the panel, xdotool and the X tools, ImageMagick's `import`
 # for screenshots.
@@ -95,6 +96,7 @@
       - sqlite3
       - jq
       - git
+      - git-crypt
       - python3
       - "vault={{ linked_environment.vault_version | default('2.0.1-1') }}"
       - tigervnc-standalone-server

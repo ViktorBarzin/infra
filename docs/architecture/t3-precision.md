@@ -77,7 +77,7 @@ A new t3os release comes as a weekly Renovate pull request that moves `t3os_vers
 
 ## Repos
 
-Nothing is cloned ahead of time. An agent clones the repo it needs into `~/code` of `wizard-agent` when it needs it, with the git credentials below. The devvm's `~/code` is not mirrored, so a thread started on the Precision from a T3 app starts without a project until one is cloned and added.
+Nothing is cloned ahead of time. An agent clones the repo it needs into `~/code` of `wizard-agent` when it needs it, with the git credentials below. The devvm's `~/code` is not mirrored, so a thread started on the Precision from a T3 app starts without a project until one is cloned and added (`t3 project add --title <name> ~/code/<repo>` as `wizard-agent`). Clone over https from `forgejo.viktorbarzin.me`; the account has no ssh config for `git.viktorbarzin.me`. An infra clone is unlocked with `git-crypt unlock <keyfile>`, the key being `secret/recovery/infra-git-crypt` field `git_crypt_key_b64` (base64), written to a mode-600 temp file that is deleted after. `~/code/infra` is cloned, unlocked and added as the project "infra".
 
 ## Credentials
 
