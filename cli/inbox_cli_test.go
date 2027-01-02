@@ -176,8 +176,9 @@ func TestInboxSendCarriesSessionFilesAndPrintsWatch(t *testing.T) {
 	if send.path != "/inbox/send" {
 		t.Fatalf("first request %s, want /inbox/send", send.path)
 	}
+	// Outside T3 the request has no t3_thread key at all.
 	if got := keys(send.request); got != "person,session,text,to,tool" {
-		t.Errorf("send request keys %s, want exactly person,session,text,to,tool (no sender field)", got)
+		t.Errorf("send request keys %s, want exactly person,session,text,to,tool (no sender field, no t3_thread)", got)
 	}
 	for k, want := range map[string]string{"to": `"ivanpetrov"`, "tool": `"claude"`, "session": `"c0ffee-1234"`, "person": "false", "text": `"Does the tv app use the old host?"`} {
 		if string(send.request[k]) != want {
@@ -363,6 +364,55 @@ func TestInboxUsageErrorsExitTwo(t *testing.T) {
 	if n := len(f.requests()); n != 0 {
 		t.Errorf("%d requests sent, want 0", n)
 	}
+}
+
+// owner.no-watch-in-t3: inside a T3 thread, send and reply carry the thread id
+// as t3_thread, and the output says replies come back to this thread instead
+// of printing a watch command. --json output is agent-api's JSON unchanged.
+func TestInboxT3ThreadCarriesThreadAndSkipsWatch(t *testing.T) {
+	env := map[string]string{"CLAUDE_CODE_SESSION_ID": "c0ffee-1234", "T3CODE_THREAD_ID": "thread-9f3a"}
+	for _, tc := range []struct {
+		name string
+		verb inboxVerbFunc
+		args []string
+		path string
+		keys string
+	}{
+		{"send", inboxSendVerb, []string{"ivanpetrov", "hi"}, "/inbox/send", "person,session,t3_thread,text,to,tool"},
+		{"reply", inboxReplyVerb, []string{"42", "hi"}, "/inbox/reply", "message,person,session,t3_thread,text,tool"},
+	} {
+		t.Run("owner.no-watch-in-t3: "+tc.name, func(t *testing.T) {
+			f := newFakeInbox(t, routes(map[string]string{
+				"POST " + tc.path: `{"conversation":7,"message":43,"hop":2,"watch":"homelab inbox watch --conversation 7 --after 43","with_display":"Ivan"}`,
+			}))
+			h := newInboxHarness(t, f.socket, env)
+			if code := inboxRun(h.env, tc.verb, tc.args); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.stderr)
+			}
+			r := f.requests()[0].request
+			if got := keys(r); got != tc.keys {
+				t.Errorf("request keys %s, want %s", got, tc.keys)
+			}
+			if string(r["t3_thread"]) != `"thread-9f3a"` || string(r["session"]) != `"c0ffee-1234"` || string(r["tool"]) != `"t3"` {
+				t.Errorf("request %v, want t3_thread thread-9f3a, the Claude session as session, tool t3", r)
+			}
+			want := "Sent message 43 in conversation 7 to Ivan (hop 2).\nReplies come back to this thread.\n"
+			if h.stdout.String() != want {
+				t.Errorf("output\n got %q\nwant %q", h.stdout, want)
+			}
+		})
+	}
+	t.Run("owner.no-watch-in-t3: --json unchanged", func(t *testing.T) {
+		body := `{"conversation":7,"message":43,"hop":2,"watch":"w","with_display":"Ivan"}`
+		f := newFakeInbox(t, routes(map[string]string{"POST /inbox/send": body}))
+		h := newInboxHarness(t, f.socket, env)
+		if code := inboxRun(h.env, inboxSendVerb, []string{"ivanpetrov", "hi", "--json"}); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		if strings.Contains(h.stdout.String(), "Replies come back") || !strings.Contains(h.stdout.String(), `"watch"`) {
+			t.Errorf("--json output %q, want agent-api's JSON alone", h.stdout)
+		}
+	})
 }
 
 // reply.by-message-id: reply posts the message id, and names the other

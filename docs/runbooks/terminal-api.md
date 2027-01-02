@@ -190,8 +190,8 @@ which talks HTTP over the Unix socket `/run/agent-api/inbox.sock`. The socket ex
 is not reachable through `terminal-api.viktorbarzin.me`, port 8710 or nftables. It is mode `0666`
 in a `0755` `RuntimeDirectory`: any local user may connect, and agent-api takes the sender from
 the connection's `SO_PEERCRED` uid, never from the request. Members are the users in
-`/etc/ttyd-user-map`. Nothing delivers messages into T3 any more: a session that wants to wait for
-a reply runs `homelab inbox watch` itself. The managed Claude settings allow
+`/etc/ttyd-user-map`. tmux-api delivers new messages into T3 (see "Delivery into T3" below); a
+session outside T3 that wants to wait for a reply runs `homelab inbox watch` itself. The managed Claude settings allow
 `Bash(homelab inbox:*)`, so no inbox command asks for permission. Two shapes still ask in Claude
 2.1.353, and no prefix rule can allow them: text from a command substitution
 (`reply 42 "$(cat <<'EOF' ...)"`) and a `cd <dir> && ...` prefix. Multi-line text goes on stdin
@@ -208,6 +208,45 @@ keeps one `watch` per member open and sends a web push of kind `inbox` for each 
 grant comes from `/etc/sudoers.d/ttyd-users`, which `roster_engine.py` generates: each per-user
 line names `/usr/local/bin/tmux-api` beside file-api, session-events and skills-api. Without that
 binary in the grant the bell shows no inbox for anyone except the service user.
+
+### Delivery into T3
+
+A second watch per member feeds delivery (terminal-lobby spec 001, User Story 9, ADR-0056); only it resumes from `lastMessage`.
+`homelab inbox send` and `reply` run inside a T3 thread record `T3CODE_THREAD_ID`, and print
+`Replies come back to this thread.` instead of a watch command. For each new message tmux-api
+picks one target, in this order:
+
+1. The recipient has no T3 server: the bell only.
+2. The recipient's latest message in that conversation came from a T3 thread, the Conversation
+   owner: the message is queued into that thread. A thread the person started asks them before
+   replying; an Answer thread answers.
+3. The recipient last sent outside T3 (lobby panel, Pi, Codex, a terminal): the bell only.
+4. The conversation already has an Answer thread: it goes there.
+5. The other person started the conversation and the recipient's `notify.autoAnswer` pref is on
+   (the default; the bell panel's "Agents answer new conversations" toggle): tmux-api opens an
+   Answer thread in the recipient's `~/code/infra` on the newest Opus in
+   `/etc/claude-code/managed-settings.json`. It answers and makes only read-only checks.
+6. Otherwise the bell only.
+
+An archived or deleted owner thread sends the message to the bell. Delivery sends no extra push.
+The prompt names only the sender and the message and conversation ids; the thread title alone
+holds the topic.
+
+State is one file per member, `/var/lib/tmux-api/inbox-delivery/<os user>.json` (directory 0700,
+file 0600; `TMUX_API_INBOX_DELIVERY_DIR` moves it): `lastMessage`, the highest message id handled,
+and `threads`, each conversation id's Answer thread. After a restart the watch resumes after
+`lastMessage`. With no file the watch starts from now, so the first start opens no thread for old
+messages. tmux-api writes `lastMessage` before it sends, so a crash leaves a message at the bell
+and never delivers it twice. A T3 that does not answer is retried for up to 1 hour, then the
+message stays at the bell. A refusal from T3, or a send that may have reached T3 (a timeout, a
+dropped reply), is not retried: the message stays at the bell.
+
+Checks: `journalctl -u tmux-api | grep 'inbox delivery:'` logs each delivery (`message N to
+<user>'s thread T`, `started Answer thread T`) and each fall-back to the bell with its reason. A
+line `corrupt /var/lib/tmux-api/inbox-delivery/<user>.json` means tmux-api moved the file to
+`<user>.json.corrupt` and started that member fresh: the watch starts from now, and a message in
+a conversation whose Answer thread had not replied yet finds the same thread again through its
+launch id.
 
 Checks, on the devvm: `ls -l /run/agent-api/inbox.sock` shows `srw-rw-rw-`, and
 `homelab inbox contacts` lists the other members. Each display name is the first word of the

@@ -79,14 +79,18 @@ type inboxSendRequest struct {
 	Person  bool   `json:"person"`
 	Tool    string `json:"tool"`
 	Session string `json:"session"`
+	// T3Thread is T3CODE_THREAD_ID: the T3 thread that sent, so a reply is
+	// handed back to it (owner.last-sender). Empty outside T3.
+	T3Thread string `json:"t3_thread,omitempty"`
 }
 
 type inboxReplyRequest struct {
-	Message int64  `json:"message"`
-	Text    string `json:"text"`
-	Person  bool   `json:"person"`
-	Tool    string `json:"tool"`
-	Session string `json:"session"`
+	Message  int64  `json:"message"`
+	Text     string `json:"text"`
+	Person   bool   `json:"person"`
+	Tool     string `json:"tool"`
+	Session  string `json:"session"`
+	T3Thread string `json:"t3_thread,omitempty"`
 }
 
 type inboxSent struct {
