@@ -287,13 +287,14 @@ func capabilities() []capability {
 		{
 			Intent:  "start, land, or clean up work on a task",
 			Use:     "homelab work start <topic>  /  homelab work land  /  homelab work clean",
-			Instead: "git worktree add / git push HEAD:master / git worktree remove by hand",
+			Instead: "git worktree add / git push HEAD:main or HEAD:master / git worktree remove by hand",
 			Synonyms: []string{"worktree", "branch", "land", "merge", "ship", "push",
 				"start work", "clean up", "feature"},
 			Detail: []string{
 				"work start reads the real remote; git-crypt files decrypt in the worktree when the clone is unlocked.",
 				"work start links the gitignored local files the repo lists in .worktree-links (infra: the kubeconfig `config`), so `homelab tf plan` works in the worktree.",
-				"work land merges master in, verifies, pushes HEAD:master and watches CI.",
+				"work start branches off the remote's default branch (master, main, ...); work land merges it in,",
+				"        verifies, pushes HEAD to it and watches CI.",
 				"        In infra the hourly Scheduled run applies it; `work land --now` starts a Run now and waits for the apply.",
 				"In a Workflow, land with workflow('land', ...): a small agent runs `work land --json`, a fixer only on conflict or a failed check.",
 				"Verification comes from .land-verify, or is auto-detected (go.mod, Cargo.toml,",

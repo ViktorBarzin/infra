@@ -29,8 +29,8 @@ homelab version
 | `tf state <stack> <list\|mv\|rm\|show> [args]` | write | `scripts/tg state ...` for a stack; `fleet rename` moves the ha-fleet state with it |
 | `tf force-unlock <stack> <lock-id>` | write | release a stuck state lock |
 | `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Refuses when a Woodpecker apply pipeline for master's commit is running or queued (push on repo 82, `ci-scheduled` cron or Run now on repo 1, younger than the 2 h pipeline timeout) and the stack is one CI has yet to apply (changed since the last good apply, or pending); it names the pipeline and says `homelab ci watch <sha>`. `HOMELAB_TF_APPLY_IGNORE_CI=1` skips the check for an apply CI will not make; a check that cannot reach Woodpecker or the marker warns and goes ahead. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
-| `work start <topic>` | write | create `.worktrees/<topic>` on `<user>/<topic>` off `<remote>/master`, and symlink in each gitignored local file the repo lists in `.worktree-links` that the main checkout has (infra: the kubeconfig `config`); enter with native `EnterWorktree` |
-| `work land [--verify-cmd "…"] [--no-verify] [--timeout <d>] [--json]` | write | merge master in → verify → push `HEAD:master` (non-ff retry re-verifies the merge; PR fallback only when the server refuses the push). The exit code names the outcome: 0 landed, 3 conflict, 4 verify failed, 5 landed but CI or the infra apply failed, 6 landed but `--timeout` ran out while CI ran, 1 anything else. `--json` prints only one result line on stdout (`outcome`, `landed`, `sha`, `worktree`, `conflicts`, `message`) and everything else on stderr |
+| `work start <topic>` | write | create `.worktrees/<topic>` on `<user>/<topic>` off the remote's default branch (`<remote>/HEAD`: master in infra and Cloud, main in many other repos; asked of the remote with `git remote set-head --auto` when the clone has not recorded it, and an error when the remote names none), and symlink in each gitignored local file the repo lists in `.worktree-links` that the main checkout has (infra: the kubeconfig `config`); enter with native `EnterWorktree` |
+| `work land [--verify-cmd "…"] [--no-verify] [--timeout <d>] [--json]` | write | merge the remote's default branch in → verify → push `HEAD` to it (non-ff retry re-verifies the merge; PR fallback only when the server refuses the push). The exit code names the outcome: 0 landed, 3 conflict, 4 verify failed, 5 landed but CI or the infra apply failed, 6 landed but `--timeout` ran out while CI ran, 1 anything else. `--json` prints only one result line on stdout (`outcome`, `landed`, `sha`, `worktree`, `conflicts`, `message`) and everything else on stderr |
 | `work clean <topic>` | write | remove a task's worktree + branch (run from the main checkout). First stops your processes whose cwd is inside the worktree, also one whose directory is already deleted: prints each, SIGTERM, SIGKILL after 5 s. It never stops itself or the shell or agent that ran it |
 
 ### v0.2 verbs — Kubernetes
@@ -121,11 +121,11 @@ now it gave way to while waiting for the apply lock), and then judges the
 landed changes against the last good apply: zero when the apply contains them
 and none of their stacks is pending, non-zero otherwise.
 
-When the push is refused because master moved during verify, `work land`
-fetches, merges master and **runs the verify command again on the merged tree**
+When the push is refused because the default branch moved during verify, `work land`
+fetches, merges it and **runs the verify command again on the merged tree**
 before the next push (up to three tries). It stops without pushing, and exits
 non-zero, when that merge conflicts (the worktree is left mid-merge and the
-error names the files), when the re-verify fails, or when master keeps moving.
+error names the files), when the re-verify fails, or when the branch keeps moving.
 Lands of one repo on the same machine take turns for that final
 merge-verify-push: a flock on `/run/lock/homelab-land-<repo>.lock` (every user
 can open it; `HOMELAB_LAND_LOCK_DIR` moves it) makes a land wait, printing who

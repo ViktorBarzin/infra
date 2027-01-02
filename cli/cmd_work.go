@@ -20,7 +20,7 @@ func workCommands() []Command {
 		{Path: []string{"work", "start"}, Tier: TierWrite,
 			Summary: "create a worktree + branch for a task (enter it with EnterWorktree)", Run: workStart},
 		{Path: []string{"work", "land"}, Tier: TierWrite,
-			Summary: "merge master in, verify, push HEAD:master and watch CI; in infra, --now applies at once (run from the worktree)", Run: workLand},
+			Summary: "merge the default branch in, verify, push to it and watch CI; in infra, --now applies at once (run from the worktree)", Run: workLand},
 		{Path: []string{"work", "clean"}, Tier: TierWrite,
 			Summary: "remove a task's worktree + branch (run from the main checkout)", Run: workClean},
 	}
@@ -42,8 +42,8 @@ func flagValue(args []string, name string) string {
 // wantsHelp reports whether args ask for usage: a bare -h, --help or -help
 // token before any "--". The token after --verify-cmd is its value, not a
 // flag, so it is skipped. The work verbs check this before touching git:
-// `homelab work land --help` used to run a real land — merge master in,
-// verify, push HEAD:master — because nothing looked for the flag (infra#232).
+// `homelab work land --help` used to run a real land (merge the default branch
+// in, verify, push) because nothing looked for the flag (infra#232).
 func wantsHelp(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
@@ -63,7 +63,37 @@ func remotesOrEmpty(repoRoot string) []string {
 	return r
 }
 
-// workStart creates .worktrees/<topic> on branch <user>/<topic> off <remote>/master.
+// defaultBranch is the default branch of remote, which start branches off and
+// land merges in and pushes to: master in infra and Cloud, main in many other
+// repos. It reads refs/remotes/<remote>/HEAD, which a clone records. A clone
+// of an empty repository has none, so then it asks the remote with
+// `git remote set-head --auto`, which also records the answer. It never
+// guesses: a remote with no default branch is an error.
+func defaultBranch(repoRoot, remote string) (string, error) {
+	if b, ok := recordedDefaultBranch(repoRoot, remote); ok {
+		return b, nil
+	}
+	cmd := exec.Command("git", "-C", repoRoot, "remote", "set-head", remote, "--auto")
+	cmd.Env = gitRemoteEnv(repoRoot)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("cannot find the default branch of %s: `git remote set-head %s --auto` failed: %v %s",
+			remote, remote, err, strings.TrimSpace(string(out)))
+	}
+	if b, ok := recordedDefaultBranch(repoRoot, remote); ok {
+		return b, nil
+	}
+	return "", fmt.Errorf("cannot find the default branch of %s: it names none", remote)
+}
+
+// recordedDefaultBranch reads refs/remotes/<remote>/HEAD.
+func recordedDefaultBranch(repoRoot, remote string) (string, bool) {
+	ref, err := gitOutput(repoRoot, "symbolic-ref", "--quiet", "--short", "refs/remotes/"+remote+"/HEAD")
+	b, ok := strings.CutPrefix(ref, remote+"/")
+	return b, err == nil && ok && b != ""
+}
+
+// workStart creates .worktrees/<topic> on branch <user>/<topic> off the
+// remote's default branch.
 func workStart(args []string) error {
 	if wantsHelp(args) {
 		return workHelp(nil)
@@ -89,20 +119,24 @@ func workStart(args []string) error {
 	if err := gitFetchRetry(repoRoot, flags, remote, 3, 2*time.Second); err != nil {
 		return fmt.Errorf("fetch %s failed: %w", remote, err)
 	}
-	if err := gitStream(repoRoot, flags, "worktree", "add", wtRel, "-b", branch, remote+"/master"); err != nil {
+	base, err := defaultBranch(repoRoot, remote)
+	if err != nil {
+		return err
+	}
+	if err := gitStream(repoRoot, flags, "worktree", "add", wtRel, "-b", branch, remote+"/"+base); err != nil {
 		return fmt.Errorf("worktree add failed: %w", err)
 	}
 	wtPath := filepath.Join(repoRoot, wtRel)
 	for _, name := range linkLocalFiles(repoRoot, wtPath) {
 		fmt.Printf("homelab: linked %s from the main checkout\n", name)
 	}
-	fmt.Printf("homelab: created worktree %s (branch %s off %s/master)\n", wtPath, branch, remote)
+	fmt.Printf("homelab: created worktree %s (branch %s off %s/%s)\n", wtPath, branch, remote, base)
 	fmt.Printf("homelab: enter it with the native tool: EnterWorktree(path=%q)\n", wtPath)
 	return nil
 }
 
-// workLand integrates the current branch into master: fetch, merge master in,
-// verify, push HEAD:master (retrying on non-fast-forward), with a feature-branch
+// workLand integrates the current branch into the remote's default branch:
+// fetch, merge it in, verify, push HEAD to it (retrying on non-fast-forward), with a feature-branch
 // fallback when the direct push is rejected (e.g. branch protection). With
 // --json, stdout carries only the landResult line and everything else goes to
 // stderr; the exit code names the outcome either way (cmd_work_json.go).
@@ -137,24 +171,28 @@ func landBranch(args []string) (landResult, error) {
 		return res, err
 	}
 	res.Branch = branch
-	if branch == "master" || branch == "main" {
-		return res, fmt.Errorf("refusing to land: already on %s", branch)
-	}
 	remote := preferRemote(remotesOrEmpty(repoRoot))
 	if remote == "" {
 		return res, fmt.Errorf("no git remote configured in %s", repoRoot)
+	}
+	base, err := defaultBranch(repoRoot, remote)
+	if err != nil {
+		return res, err
+	}
+	if branch == base {
+		return res, fmt.Errorf("refusing to land: already on %s", branch)
 	}
 	flags := cryptFlagsFor(repoRoot)
 
 	if err := gitFetchRetry(repoRoot, flags, remote, 3, 2*time.Second); err != nil {
 		return res, fmt.Errorf("fetch failed: %w", err)
 	}
-	if err := gitStream(repoRoot, flags, "merge", "--no-edit", remote+"/master"); err != nil {
+	if err := gitStream(repoRoot, flags, "merge", "--no-edit", remote+"/"+base); err != nil {
 		if files := unmergedFiles(repoRoot); len(files) > 0 {
 			res.Outcome, res.Conflicts = landOutcomeConflict, files
-			return res, &mergeConflictError{remote: remote, files: files}
+			return res, &mergeConflictError{remote: remote, base: base, files: files}
 		}
-		return res, fmt.Errorf("merging %s/master failed — resolve conflicts then re-run `homelab work land`: %w", remote, err)
+		return res, fmt.Errorf("merging %s/%s failed; resolve conflicts then re-run `homelab work land`: %w", remote, base, err)
 	}
 	// Read on every run, from the merged tree, so a retry merge that brings a
 	// newer .land-verify uses it.
@@ -186,8 +224,8 @@ func landBranch(args []string) (landResult, error) {
 	if err != nil {
 		return res, fmt.Errorf("not landed: %w", err)
 	}
-	before, _ := gitOutput(repoRoot, "rev-parse", remote+"/master")
-	err = pushWithRetry(repoRoot, flags, remote, 3, reverify)
+	before, _ := gitOutput(repoRoot, "rev-parse", remote+"/"+base)
+	err = pushWithRetry(repoRoot, flags, remote, base, 3, reverify)
 	release()
 	if err != nil {
 		var refused *pushRefusedError
@@ -195,7 +233,7 @@ func landBranch(args []string) (landResult, error) {
 		var verifyFailed *verifyFailedError
 		switch {
 		case errors.As(err, &refused):
-			return res, landFallback(repoRoot, flags, remote, branch, err)
+			return res, landFallback(repoRoot, flags, remote, base, branch, err)
 		case errors.As(err, &conflict):
 			res.Outcome, res.Conflicts = landOutcomeConflict, conflict.files
 		case errors.As(err, &verifyFailed):
@@ -203,7 +241,7 @@ func landBranch(args []string) (landResult, error) {
 		}
 		return res, fmt.Errorf("not landed: %w", err)
 	}
-	fmt.Printf("homelab: landed %s -> %s/master.\n", branch, remote)
+	fmt.Printf("homelab: landed %s -> %s/%s.\n", branch, remote, base)
 	landed, _ := gitOutput(repoRoot, "rev-parse", "HEAD")
 	res.Landed, res.SHA, res.Outcome = true, landed, landOutcomeLanded
 	if owner, name, err := repoOwnerName(); err == nil && isInfraRepo(owner, name) {
@@ -239,9 +277,9 @@ func unmergedFiles(repoRoot string) []string {
 	return strings.Split(files, "\n")
 }
 
-// landBase is master as it was just before this land's push: the master the
-// land merged in last. A retry inside pushWithRetry merges a newer master, which
-// is then HEAD's second parent.
+// landBase is the default branch as it was just before this land's push: the
+// tip the land merged in last. A retry inside pushWithRetry merges a newer tip,
+// which is then HEAD's second parent.
 func landBase(repoRoot, before, landed string) string {
 	p2, err := gitOutput(repoRoot, "rev-parse", "--verify", "-q", landed+"^2")
 	if err == nil && p2 != "" && exec.Command("git", "-C", repoRoot, "merge-base", "--is-ancestor", before, p2).Run() == nil {
@@ -326,7 +364,7 @@ func effectiveVerify(repoRoot, flagCmd string, noVerify bool) (string, bool) {
 
 // runVerify runs the explicit --verify-cmd, else auto-detects (go test). If
 // neither is available it REFUSES (returns an error) unless allowSkip is set —
-// landing to master unverified must be a deliberate choice (--no-verify).
+// landing unverified must be a deliberate choice (--no-verify).
 func runVerify(repoRoot, verifyCmd string, allowSkip bool) error {
 	if verifyCmd != "" {
 		fmt.Fprintf(os.Stderr, "homelab: verify: %s\n", verifyCmd)
@@ -381,25 +419,26 @@ func runVerify(repoRoot, verifyCmd string, allowSkip bool) error {
 }
 
 // pushRefusedError is a push the server refused for a reason other than
-// master having moved (branch protection, a hook). Only this one falls back to
+// the default branch having moved (branch protection, a hook). Only this one falls back to
 // pushing the feature branch for a PR.
 type pushRefusedError struct{ err error }
 
 func (e *pushRefusedError) Error() string { return "the server refused the push: " + e.err.Error() }
 func (e *pushRefusedError) Unwrap() error { return e.err }
 
-// mergeConflictError is a retry merge of master that stopped on conflicts.
-// The worktree is left mid-merge so the conflicted files can be resolved.
+// mergeConflictError is a merge of the default branch that stopped on
+// conflicts. The worktree is left mid-merge so the conflicted files can be
+// resolved.
 type mergeConflictError struct {
-	remote string
-	files  []string
+	remote, base string
+	files        []string
 }
 
 func (e *mergeConflictError) Error() string {
-	return fmt.Sprintf("CONFLICT merging %s/master into this branch (%s); nothing was pushed. "+
+	return fmt.Sprintf("CONFLICT merging %s/%s into this branch (%s); nothing was pushed. "+
 		"The worktree is mid-merge: resolve each file keeping both changes' intent, "+
 		"commit the merge, then run `homelab work land` again",
-		e.remote, strings.Join(e.files, ", "))
+		e.remote, e.base, strings.Join(e.files, ", "))
 }
 
 // isNonFastForward reports whether git push's stderr says the push was refused
@@ -438,14 +477,15 @@ func gitFetchRetry(repoRoot string, flags []string, remote string, attempts int,
 	return err
 }
 
-// pushWithRetry pushes HEAD:master. When master moved meanwhile it fetches,
-// merges master in, runs reverify on the merged tree, and pushes again. A
-// conflicting merge or a failed reverify stops it without pushing; a refusal
-// that is not about master moving comes back as a *pushRefusedError.
-func pushWithRetry(repoRoot string, flags []string, remote string, attempts int, reverify func() error) error {
+// pushWithRetry pushes HEAD to base, the default branch. When base moved
+// meanwhile it fetches, merges base in, runs reverify on the merged tree, and
+// pushes again. A conflicting merge or a failed reverify stops it without
+// pushing; a refusal that is not about base moving comes back as a
+// *pushRefusedError.
+func pushWithRetry(repoRoot string, flags []string, remote, base string, attempts int, reverify func() error) error {
 	var lastErr error
 	for i := 0; i < attempts; i++ {
-		stderr, err := gitPushCapture(repoRoot, flags, remote, "HEAD:master")
+		stderr, err := gitPushCapture(repoRoot, flags, remote, "HEAD:"+base)
 		if err == nil {
 			return nil
 		}
@@ -456,33 +496,33 @@ func pushWithRetry(repoRoot string, flags []string, remote string, attempts int,
 		if i == attempts-1 {
 			break
 		}
-		fmt.Fprintln(os.Stderr, "homelab: push rejected — fetching + merging master, then retrying")
+		fmt.Fprintf(os.Stderr, "homelab: push rejected; fetching + merging %s, then retrying\n", base)
 		if err := gitFetchRetry(repoRoot, flags, remote, 3, 2*time.Second); err != nil {
 			return err
 		}
-		if err := gitStream(repoRoot, flags, "merge", "--no-edit", remote+"/master"); err != nil {
+		if err := gitStream(repoRoot, flags, "merge", "--no-edit", remote+"/"+base); err != nil {
 			files := unmergedFiles(repoRoot)
 			if len(files) == 0 {
-				return fmt.Errorf("merging %s/master failed: %w", remote, err)
+				return fmt.Errorf("merging %s/%s failed: %w", remote, base, err)
 			}
-			return &mergeConflictError{remote: remote, files: files}
+			return &mergeConflictError{remote: remote, base: base, files: files}
 		}
 		if reverify != nil {
 			if err := reverify(); err != nil {
-				return fmt.Errorf("the merge with %s/master failed verification, so it was not pushed; "+
-					"fix it on this branch and land again: %w", remote, err)
+				return fmt.Errorf("the merge with %s/%s failed verification, so it was not pushed; "+
+					"fix it on this branch and land again: %w", remote, base, err)
 			}
 		}
 	}
-	return fmt.Errorf("push to %s/master failed after %d attempts because master kept moving; run `homelab work land` again: %w", remote, attempts, lastErr)
+	return fmt.Errorf("push to %s/%s failed after %d attempts because %s kept moving; run `homelab work land` again: %w", remote, base, attempts, base, lastErr)
 }
 
 // landFallback pushes the feature branch when the server refuses the direct
-// master push (e.g. branch protection), so the work isn't lost and a PR can be
-// opened. Nothing landed, so it returns an error: an agent that trusts the
-// exit code must not believe the change is on master.
-func landFallback(repoRoot string, flags []string, remote, branch string, pushErr error) error {
-	fmt.Fprintf(os.Stderr, "homelab: direct push to master failed (%v)\n", pushErr)
+// push to base, the default branch (e.g. branch protection), so the work isn't
+// lost and a PR can be opened. Nothing landed, so it returns an error: an
+// agent that trusts the exit code must not believe the change is on base.
+func landFallback(repoRoot string, flags []string, remote, base, branch string, pushErr error) error {
+	fmt.Fprintf(os.Stderr, "homelab: direct push to %s failed (%v)\n", base, pushErr)
 	// A contributor's clone reads viktor/infra and pushes to their fork: the
 	// provisioner sets remote.pushDefault to it (enforced-identity plan).
 	if pd, err := gitOutput(repoRoot, "config", "--get", "remote.pushDefault"); err == nil && pd != "" {
@@ -490,9 +530,9 @@ func landFallback(repoRoot string, flags []string, remote, branch string, pushEr
 	}
 	fmt.Fprintf(os.Stderr, "homelab: falling back to pushing the feature branch %q to %s for a PR\n", branch, remote)
 	if err := gitRemoteStream(repoRoot, flags, "push", "-u", remote, branch); err != nil {
-		return fmt.Errorf("not landed: the server refused the master push and the fallback branch push also failed: %w", err)
+		return fmt.Errorf("not landed: the server refused the push to %s and the fallback branch push also failed: %w", base, err)
 	}
-	return fmt.Errorf("not landed: the server refused the push to master (%v); pushed %s to %s instead — open a PR to land it", pushErr, branch, remote)
+	return fmt.Errorf("not landed: the server refused the push to %s (%v); pushed %s to %s instead; open a PR to land it", base, pushErr, branch, remote)
 }
 
 // workClean removes a task's worktree and branch. Run from the main checkout.
@@ -521,7 +561,7 @@ func workClean(args []string) error {
 	}
 	if err := gitStream(repoRoot, flags, "branch", "-d", branch); err != nil {
 		fmt.Fprintf(os.Stderr, "homelab: note: could not delete branch %s (unmerged — use `git branch -D` if intended): %v\n", branch, err)
-		fmt.Printf("homelab: removed worktree %s; kept branch %s, which has work that is not on master\n", wtRel, branch)
+		fmt.Printf("homelab: removed worktree %s; kept branch %s, which has work that is not merged\n", wtRel, branch)
 		return nil
 	}
 	fmt.Printf("homelab: removed worktree %s and branch %s\n", wtRel, branch)
@@ -654,9 +694,11 @@ func packageJSONScript(path string, names ...string) string {
 func workHelp(args []string) error {
 	fmt.Println(`homelab work — one task, one worktree, one landing.
 
-  homelab work start <topic>     fetch, create .worktrees/<topic> on <user>/<topic>;
+  homelab work start <topic>     fetch, create .worktrees/<topic> on <user>/<topic>
+                                 off the remote's default branch (master, main, ...);
                                  git-crypt files decrypt when the clone is unlocked
-  homelab work land [flags]      merge master in, verify, push HEAD:master, watch CI
+  homelab work land [flags]      merge the default branch in, verify, push HEAD to it,
+                                 watch CI
                                  --verify-cmd "<cmd>"   what to run to verify
                                  --no-verify            land without verifying (deliberate)
                                  --now                  infra: start a Run now and wait

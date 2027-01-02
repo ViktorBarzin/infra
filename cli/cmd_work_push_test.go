@@ -36,6 +36,12 @@ func writeT(t *testing.T, path, body string) {
 
 func newLandRig(t *testing.T) landRig {
 	t.Helper()
+	return newLandRigOn(t, "master")
+}
+
+// newLandRigOn is newLandRig with base as the remote's default branch.
+func newLandRigOn(t *testing.T, base string) landRig {
+	t.Helper()
 	t.Setenv("GIT_AUTHOR_NAME", "t")
 	t.Setenv("GIT_AUTHOR_EMAIL", "t@example.invalid")
 	t.Setenv("GIT_COMMITTER_NAME", "t")
@@ -47,12 +53,12 @@ func newLandRig(t *testing.T) landRig {
 		mine:   filepath.Join(root, "mine"),
 		theirs: filepath.Join(root, "theirs"),
 	}
-	gitT(t, root, "init", "-q", "--bare", "-b", "master", r.remote)
+	gitT(t, root, "init", "-q", "--bare", "-b", base, r.remote)
 	gitT(t, root, "clone", "-q", r.remote, r.mine)
 	writeT(t, filepath.Join(r.mine, "shared.txt"), "one\ntwo\nthree\n")
 	gitT(t, r.mine, "add", "shared.txt")
 	gitT(t, r.mine, "commit", "-q", "-m", "base")
-	gitT(t, r.mine, "push", "-q", "origin", "HEAD:master")
+	gitT(t, r.mine, "push", "-q", "origin", "HEAD:"+base)
 	gitT(t, root, "clone", "-q", r.remote, r.theirs)
 	gitT(t, r.mine, "checkout", "-q", "-b", "me/topic")
 	return r
@@ -61,10 +67,16 @@ func newLandRig(t *testing.T) landRig {
 // theirsLands commits a change in the other clone and pushes it to master.
 func (r landRig) theirsLands(t *testing.T, file, body string) {
 	t.Helper()
+	r.theirsLandsOn(t, "master", file, body)
+}
+
+// theirsLandsOn commits a change in the other clone and pushes it to base.
+func (r landRig) theirsLandsOn(t *testing.T, base, file, body string) {
+	t.Helper()
 	writeT(t, filepath.Join(r.theirs, file), body)
 	gitT(t, r.theirs, "add", file)
 	gitT(t, r.theirs, "commit", "-q", "-m", "theirs: "+file)
-	gitT(t, r.theirs, "push", "-q", "origin", "HEAD:master")
+	gitT(t, r.theirs, "push", "-q", "origin", "HEAD:"+base)
 }
 
 func (r landRig) mineCommits(t *testing.T, file, body string) string {
@@ -76,7 +88,11 @@ func (r landRig) mineCommits(t *testing.T, file, body string) string {
 }
 
 func (r landRig) remoteMaster(t *testing.T) string {
-	return gitT(t, r.remote, "rev-parse", "master")
+	return r.remoteTip(t, "master")
+}
+
+func (r landRig) remoteTip(t *testing.T, branch string) string {
+	return gitT(t, r.remote, "rev-parse", branch)
 }
 
 func (r landRig) onRemoteMaster(t *testing.T, sha string) bool {
@@ -96,7 +112,7 @@ func TestPushRetryReverifiesTheMergeBeforePushing(t *testing.T) {
 		verified = append(verified, head)
 		return nil
 	}
-	if err := pushWithRetry(r.mine, nil, "origin", 3, reverify); err != nil {
+	if err := pushWithRetry(r.mine, nil, "origin", "master", 3, reverify); err != nil {
 		t.Fatalf("pushWithRetry: %v", err)
 	}
 	if len(verified) != 1 {
@@ -116,7 +132,7 @@ func TestPushRetryDoesNotPushAMergeThatFailsVerify(t *testing.T) {
 	r.theirsLands(t, "theirs.txt", "theirs\n")
 	before := r.remoteMaster(t)
 
-	err := pushWithRetry(r.mine, nil, "origin", 3, func() error { return errors.New("checks red") })
+	err := pushWithRetry(r.mine, nil, "origin", "master", 3, func() error { return errors.New("checks red") })
 	if err == nil {
 		t.Fatal("a merge that fails verify must not be pushed")
 	}
@@ -139,7 +155,7 @@ func TestPushRetryConflictStopsWithoutFallback(t *testing.T) {
 	before := r.remoteMaster(t)
 
 	called := false
-	err := pushWithRetry(r.mine, nil, "origin", 3, func() error { called = true; return nil })
+	err := pushWithRetry(r.mine, nil, "origin", "master", 3, func() error { called = true; return nil })
 	if err == nil {
 		t.Fatal("a conflicting retry merge must fail the land")
 	}
@@ -166,7 +182,7 @@ func TestPushRefusedByTheServerIsReportedAsRefused(t *testing.T) {
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	err := pushWithRetry(r.mine, nil, "origin", 3, func() error { return nil })
+	err := pushWithRetry(r.mine, nil, "origin", "master", 3, func() error { return nil })
 	var refused *pushRefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("a server-side refusal should be a pushRefusedError, got %T: %v", err, err)
@@ -176,7 +192,7 @@ func TestPushRefusedByTheServerIsReportedAsRefused(t *testing.T) {
 func TestLandFallbackSaysNotLanded(t *testing.T) {
 	r := newLandRig(t)
 	r.mineCommits(t, "mine.txt", "mine\n")
-	err := landFallback(r.mine, nil, "origin", "me/topic", errors.New("refused"))
+	err := landFallback(r.mine, nil, "origin", "master", "me/topic", errors.New("refused"))
 	if err == nil {
 		t.Fatal("the PR fallback did not land anything, so it must not exit 0")
 	}
@@ -196,7 +212,7 @@ func TestLandFallbackPushesToThePushDefaultRemote(t *testing.T) {
 	gitT(t, filepath.Dir(r.remote), "init", "-q", "--bare", "-b", "master", fork)
 	gitT(t, r.mine, "remote", "add", "fork", fork)
 	gitT(t, r.mine, "config", "remote.pushDefault", "fork")
-	err := landFallback(r.mine, nil, "origin", "me/topic", errors.New("refused"))
+	err := landFallback(r.mine, nil, "origin", "master", "me/topic", errors.New("refused"))
 	if err == nil || !strings.Contains(err.Error(), "fork") {
 		t.Fatalf("the fallback should name the fork it pushed to, got %v", err)
 	}
