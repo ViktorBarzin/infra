@@ -199,7 +199,7 @@ locals {
       memory_mb       = 40960
       roles           = ["gpu"]
       runtime         = "crio"
-      generation      = 2
+      generation      = 3
       flatcar_version = "4890.1.0"
       nvidia_sysext   = "nvidia-drivers-580-open"
       hostpci         = "0000:06:00.0"
@@ -503,10 +503,21 @@ locals {
         path = local.data_mount
       }]
 
-      directories = [for dir, b in local.data_binds[name] : {
-        path = "${local.data_mount}/${dir}"
-        mode = b.mode
-      }]
+      directories = concat(
+        [for dir, b in local.data_binds[name] : {
+          path = "${local.data_mount}/${dir}"
+          mode = b.mode
+        }],
+        # A CRI-O GPU worker: the GPU Operator mounts CRI-O's hooks directory
+        # /usr/share/containers/oci/hooks.d into its toolkit pod, a path it
+        # hardcodes for CRI-O (controllers/object_controls.go, "Update CRI-O
+        # hooks path", v26.7.3 and main). /usr is read-only and lacks it, so
+        # the pod cannot start. The toolkit writes nothing there in its
+        # "config" mode, so this directory extension only makes it exist.
+        [for d in [
+          { path = "/etc/extensions/gpu-operator-crio-hooks/usr/share/containers/oci/hooks.d", mode = 493 },
+        ] : d if w.runtime == "crio" && lookup(w, "nvidia_sysext", null) != null],
+      )
 
       links = concat(
         [
@@ -766,6 +777,15 @@ locals {
             contents = { inline = "${lookup(w, "nvidia_sysext", "")}\n" }
           },
         ] : f if lookup(w, "nvidia_sysext", null) != null],
+        # The directory extension above: systemd-sysext merges a directory
+        # that carries an extension-release file, for any OS release.
+        [for f in [
+          {
+            path     = "/etc/extensions/gpu-operator-crio-hooks/usr/lib/extension-release.d/extension-release.gpu-operator-crio-hooks"
+            mode     = 420
+            contents = { inline = "ID=_any\n" }
+          },
+        ] : f if w.runtime == "crio" && lookup(w, "nvidia_sysext", null) != null],
         # A worker built from a Beta or Alpha image would follow that channel,
         # which the image names in /usr/share/flatcar/update.conf. This keeps
         # it on Stable: update-engine never downgrades, so it takes the first
