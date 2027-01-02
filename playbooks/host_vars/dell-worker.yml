@@ -73,6 +73,8 @@ kubelet_node_overrides:
 linked_environment:
   user: wizard-agent
   uid: 1001
+  # The environment's name in the linked T3s.
+  name: Precision
   # Whose devvm credential set the account gets (docs/runbooks/devvm-credentials.md).
   credentials_of: wizard
   t3_port: 3773

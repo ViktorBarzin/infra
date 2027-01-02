@@ -90,10 +90,10 @@ A link lasts 30 days from its last use. To link again, mint a pairing code as `w
 
 ```sh
 ssh wizard@192.168.8.20 'sudo -iu wizard-agent ~wizard-agent/.local/bin/t3 auth pairing create --ttl 5m'
-~/.local/bin/t3 environment link https://t3-precision.viktorbarzin.me --pairing-code <code>
+~/.local/bin/t3 environment link https://t3-precision.viktorbarzin.me --pairing-code <code> --access full-access
 ```
 
-It shows as "Precision" in wizard's T3. Unlink it in T3's Settings, Sharing & access.
+It shows as "Precision" in wizard's T3 (the playbook names it, `linked_environment.name`), with full access as the Windows environments have. Unlink it in T3's Settings, Sharing & access.
 
 ## Troubleshooting
 

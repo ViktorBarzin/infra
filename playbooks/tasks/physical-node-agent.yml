@@ -251,6 +251,19 @@
   register: agent_t3_runs
   changed_when: "'changed' in agent_t3_runs.stdout"
 
+- name: Agent | the environment's name in linked T3s
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      . /usr/local/lib/t3-user-service.sh
+      u={{ linked_environment.user | quote }}
+      [ "$(t3u_as "$u" "$(t3u_cli "$u")" environment name 2>/dev/null | sed "/^$/d" | tail -n 1)" = {{ linked_environment.name | quote }} ] && exit 0
+      t3u_as "$u" "$(t3u_cli "$u")" environment name {{ linked_environment.name | quote }} >/dev/null
+      echo changed
+    executable: /bin/bash
+  register: agent_t3_name
+  changed_when: "'changed' in agent_t3_name.stdout"
+
 # ---------------------------------------------------------------------------
 # 4. Agent screens, from a pinned t3os release
 # ---------------------------------------------------------------------------

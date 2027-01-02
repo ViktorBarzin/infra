@@ -45,7 +45,7 @@
 #   calico_ipv6_link     optional, with wifi: {link_local, router, routes}, the
 #                  Wi-Fi link-local address the site router routes the address
 #                  to, the router's link-local address and the ranges sent to it
-#   linked_environment   optional: {user, uid, t3_port, memory_max, t3os_version,
+#   linked_environment   optional: {user, uid, name, credentials_of, t3_port, memory_max, t3os_version,
 #                  t3os_sha256, vnc_ports, vnc_allow, t3_allow}; makes the node a
 #                  T3 Linked environment (docs/architecture/t3-precision.md)
 #
@@ -1159,13 +1159,12 @@
     # =======================================================================
     # ---- apt sources -------------------------------------------------------
     # The suite comes from apt, as in k8s-node-tuning.yml (tag aptsource).
+    # The release itself, not apt's list of suites: a vendor source pinned to
+    # another suite (HashiCorp's jammy, tasks/physical-node-agent.yml) would
+    # otherwise sort first and point Docker's source at it.
     - name: Which Ubuntu suite apt is configured for
       ansible.builtin.shell:
-        cmd: |
-          set -o pipefail
-          apt-get indextargets --format '$(RELEASE)' 2>/dev/null \
-            | grep -vE -- '-(updates|security|backports|proposed)$' \
-            | grep -vE '^$' | sort -u | head -1
+        cmd: . /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}"
         executable: /bin/bash
       register: apt_suite
       changed_when: false
