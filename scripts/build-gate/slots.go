@@ -7,6 +7,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -23,7 +24,14 @@ type Config struct {
 	Reserve     time.Duration // would-wait's soft reservation
 	CPUs        int           // online CPUs
 	CPUsPerSlot int           // slots.worker-caps
+	// OffloadUsers are the OS users who may use the Precision, the Linked
+	// environment of ADR-0071. Their wait notice says how to run the work
+	// there instead of queueing on the devvm (wait.notice).
+	OffloadUsers []string
 }
+
+// offloadHint ends the wait notice of an OffloadUsers user.
+const offloadHint = " Or run it on the Precision instead: `homelab precision on`, do the work in T3 environment \"Precision\", then `homelab precision off` (docs/architecture/t3-precision.md)."
 
 // DefaultConfig is the spec's starting values for a box with ncpu CPUs.
 func DefaultConfig(ncpu int) Config {
@@ -558,8 +566,12 @@ func (g *Gate) notice(now time.Time, uid uint32) string {
 	case g.countUser(uid, nil) >= g.cfg.UserCap:
 		reason += fmt.Sprintf(" and you run %d while another user waits", g.countUser(uid, nil))
 	}
-	return fmt.Sprintf("build-gate: waiting, %s. Holders: %s. It starts when one ends; after %s waiting it stops.\n",
-		reason, g.holderList(now), g.cfg.MaxWait)
+	hint := ""
+	if slices.Contains(g.cfg.OffloadUsers, g.users(uid)) {
+		hint = offloadHint
+	}
+	return fmt.Sprintf("build-gate: waiting, %s. Holders: %s. It starts when one ends; after %s waiting it stops.%s\n",
+		reason, g.holderList(now), g.cfg.MaxWait, hint)
 }
 
 // WouldWait answers the Claude hook: would a command with this text, run

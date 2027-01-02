@@ -34,6 +34,8 @@ type Options struct {
 	PinDir string
 	Socket string
 	Roots  string
+	// OffloadUsers: Config.OffloadUsers.
+	OffloadUsers []string
 }
 
 const maxRequest = 256 << 10
@@ -271,7 +273,9 @@ func run(o Options) error {
 	if err != nil {
 		return err
 	}
-	gate := NewGate(DefaultConfig(runtime.NumCPU()), k, users.name, lg.log)
+	cfg := DefaultConfig(runtime.NumCPU())
+	cfg.OffloadUsers = o.OffloadUsers
+	gate := NewGate(cfg, k, users.name, lg.log)
 	if first {
 		markRunningAgents(bpf.objs.Marks, roots, lg.log)
 	}

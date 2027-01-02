@@ -13,7 +13,7 @@ ConditionPathExists=/sys/kernel/btf/vmlinux
 # from the event loop's 1 s tick.
 Type=notify
 NotifyAccess=main
-ExecStart=/usr/local/bin/build-gate run
+ExecStart=/usr/local/bin/build-gate run --offload-users=wizard
 # Runs after every stop, a crash included: zero the dead-man stamp so the
 # kernel holds nothing more, and resume every held process (safety.fail-open).
 ExecStopPost=/usr/local/bin/build-gate release-all

@@ -1033,3 +1033,34 @@ func TestStatusJSON(t *testing.T) {
 		}
 	}
 }
+
+// wait.notice: a waiting user who may use the Precision (cfg.OffloadUsers,
+// the owner of ADR-0071's Linked environment) is told how to run the work
+// there instead; no other user is, since they cannot use it.
+func TestNoticeSuggestsThePrecisionToItsUsers(t *testing.T) {
+	h := newHarness(t)
+	h.g.cfg.OffloadUsers = []string{"dave"}
+	h.spawn(101, 1, 101, 1000, "go test ./...")
+	h.spawn(102, 1, 102, 1001, "docker build -t x .")
+	h.spawn(103, 1, 103, 1002, "./gradlew build")
+	dave := h.spawn(201, 1, 201, 1003, "npm ci")
+	alice := h.spawn(202, 1, 202, 1000, "cargo build")
+	h.tick(time.Second)
+	if len(dave.notices) != 1 || len(alice.notices) != 1 {
+		t.Fatalf("one notice each, got dave %q alice %q", dave.notices, alice.notices)
+	}
+	for _, want := range []string{"homelab precision on", "homelab precision off", "docs/architecture/t3-precision.md"} {
+		if !strings.Contains(dave.notices[0], want) {
+			t.Errorf("dave's notice %q lacks %q", dave.notices[0], want)
+		}
+	}
+	if strings.Count(dave.notices[0], "\n") != 1 {
+		t.Errorf("notice must stay one line: %q", dave.notices[0])
+	}
+	if strings.Contains(alice.notices[0], "precision") {
+		t.Errorf("alice cannot use the Precision, yet her notice suggests it: %q", alice.notices[0])
+	}
+	if _, msg := h.g.WouldWait(h.now, 1003, "npm ci"); !strings.Contains(msg, "homelab precision on") {
+		t.Errorf("the Claude hook's answer for dave lacks the suggestion: %q", msg)
+	}
+}

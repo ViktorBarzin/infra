@@ -54,6 +54,8 @@ The laptop is off by default and nothing switches it off on a timer. The verbs r
 
 `on` and `off` hold the presence claim `host:dell-worker`. The agent that switched the laptop on switches it off when its work is done.
 
+Nothing switches it on by itself. When the devvm's build gate makes a heavy build or test of wizard wait, its wait notice suggests running the work here instead (`build-gate run --offload-users=wizard`, `docs/architecture/devvm-build-gate.md`); the agent decides. A boot takes about a minute, so a short wait in the queue is often quicker.
+
 In a Maintenance window, `end`, `abort` and every Drill ending run `precision-off` as before, but skip it while a T3 turn runs on the Precision, or when they cannot tell, and say that it stays on. Its agents then run `homelab precision off`.
 
 ## Agent screens

@@ -36,13 +36,20 @@ func main() {
 	socket := fs.String("socket", defaultSocket, "unix socket path")
 	roots := fs.String("roots", DefaultRoots, "agent roots: comm or comm:needle, comma-separated")
 	comm := fs.String("comm", "", "classify: the kernel comm (default: argv[0]'s basename)")
+	offload := fs.String("offload-users", "", "run: OS users who may use the Precision, comma-separated; their wait notice suggests it")
 	_ = fs.Parse(os.Args[2:])
 	logStdout := func(line string) { fmt.Println(line) }
 
 	var err error
 	switch cmd {
 	case "run":
-		err = run(Options{PinDir: *pinDir, Socket: *socket, Roots: *roots})
+		var users []string
+		for _, u := range strings.Split(*offload, ",") {
+			if u = strings.TrimSpace(u); u != "" {
+				users = append(users, u)
+			}
+		}
+		err = run(Options{PinDir: *pinDir, Socket: *socket, Roots: *roots, OffloadUsers: users})
 	case "release-all":
 		err = releaseAll(*pinDir, logStdout)
 	case "detach":

@@ -131,7 +131,7 @@ If the gate's daemon crashes, hangs or dumps core, commands still run. A gate bu
 - **heavy.tests**: `vitest`, `jest`, `bun test`, `pytest`, `go test` and `playwright test` MUST count as heavy, including when started through `npm test`, `npx`, `bunx`, `pnpm exec`, `uv run` or `python -m pytest`.
 - **heavy.compilers**: `go build`, `gradle`, `gradlew`, `cargo build` and `tsc -b` MUST count as heavy.
 - **heavy.light-passes**: Other subcommands of the same tools (`docker ps`, `go version`, `npm view`, `bun run dev`) MUST NOT wait.
-- **wait.notice**: A command that must wait MUST get one stderr line naming each holder's user and command before it waits.
+- **wait.notice**: A command that must wait MUST get one stderr line naming each holder's user and command before it waits. For a user the daemon's `--offload-users` lists (those who may use the Precision, ADR-0071), the line MUST also suggest running the work there; it never moves the work itself.
 - **wait.agent-timeout**: A command that has waited 2 hours MUST end with a non-zero status and a stderr message that names the holders.
 - **gate.covers-agent-trees**: The gate MUST hold heavy commands started anywhere in the process tree of Claude Code, Pi, Codex, T3 Code and the claude-agent services, including scripts, Makefiles and project-local runners started by path (`./gradlew`, `.venv/bin/pytest`, `node_modules/.bin/vitest`, `jest`, `playwright`, `tsc`).
 - **gate.terminals-ungated**: A command a person starts in a terminal (a tmux pane, a T3 terminal, an ssh session), and every cron job and system service, MUST NOT be held or counted. A tmux server MUST NOT carry an agent's mark, even when an agent started it.
