@@ -82,7 +82,7 @@ locals {
   # renovate: datasource=docker depName=actualbudget/actual-server
   actual_server_tag = "27.1.0"
   # renovate: datasource=docker depName=jhonderson/actual-http-api
-  actual_http_api_tag = "26.12.1"
+  actual_http_api_tag = "27.1.0"
 }
 
 # https://budget-viktor.viktorbarzin.me/
