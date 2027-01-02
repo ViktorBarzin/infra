@@ -68,7 +68,8 @@ kubelet_node_overrides:
 
 # The Precision is also a T3 Linked environment (ADR-0071,
 # docs/architecture/t3-precision.md): wizard-agent's T3 server, reached from the
-# devvm at https://t3-precision.viktorbarzin.me (stacks/t3code/precision.tf).
+# devvm and wizard's T3 apps at https://t3-precision.viktorbarzin.me
+# (stacks/t3code/precision.tf).
 # Read by playbooks/tasks/physical-node-agent.yml.
 linked_environment:
   user: wizard-agent

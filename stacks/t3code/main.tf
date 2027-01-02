@@ -82,6 +82,14 @@ locals {
       ? "t3-dispatch" : "t3-serve-${os_user}"
     )
   }
+
+  # The hosts the native-client routes below serve: each user's host, and the
+  # Precision's (precision.tf), whose T3 on the laptop the owner's apps reach
+  # the same way. key -> { label, host, backend Service }.
+  t3_native_hosts = merge(
+    { for os_user, u in local.t3_users : os_user => merge(u, { backend = local.t3_native_backend[os_user] }) },
+    { precision = { label = local.t3_precision_label, host = "${local.t3_precision_label}.viktorbarzin.me", backend = kubernetes_service.t3_precision.metadata[0].name } },
+  )
 }
 
 resource "kubernetes_service" "t3_dispatch" {
@@ -174,7 +182,9 @@ module "ingress" {
 # make 302s to the login page. The routes below skip Authentik for the
 # requests only a native client makes, and send them straight to the host
 # owner's t3 serve, which checks its own bearer tokens, pairing codes, WebSocket
-# tickets and signed asset tokens.
+# tickets and signed asset tokens. The native and WebSocket routes also serve
+# the Precision's host (local.t3_native_hosts, precision.tf), whose T3 on the
+# laptop makes the same checks.
 #
 # SECURITY: these routes skip Authentik, so t3 serve's own checks are the only
 # gate on them.
@@ -259,7 +269,7 @@ moved {
 }
 
 resource "kubernetes_manifest" "t3_native_ingressroute" {
-  for_each = local.t3_users
+  for_each = local.t3_native_hosts
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
     kind       = "IngressRoute"
@@ -321,7 +331,7 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
           priority    = 1000
           middlewares = r.middlewares
           services = [{
-            name = local.t3_native_backend[each.key]
+            name = each.value.backend
             port = 80
           }]
         }
@@ -355,7 +365,7 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
 # the Cloudflare path, which sends `https`, worked. t3-ws-https fixes the
 # header.
 resource "kubernetes_manifest" "t3_native_ws_ingressroute" {
-  for_each = local.t3_users
+  for_each = local.t3_native_hosts
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
     kind       = "IngressRoute"
@@ -371,7 +381,7 @@ resource "kubernetes_manifest" "t3_native_ws_ingressroute" {
         priority    = 1000
         middlewares = concat(local.t3_native_middlewares, [{ name = "t3-ws-https", namespace = kubernetes_namespace.t3code.metadata[0].name }])
         services = [{
-          name = local.t3_native_backend[each.key]
+          name = each.value.backend
           port = 80
         }]
       }]
