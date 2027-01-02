@@ -3,7 +3,7 @@
 **Host:** `devvm` (10.0.10.10), users `wizard`, `emo`, `ancamilea`, `ivanpetrov`
 **Plan:** [disposable devvm](../plans/2026-11-11-disposable-devvm.md), the "Credentials" and "Dotfiles" kept places
 **Tool:** `scripts/workstation/workstation-creds.sh` (tests: `bash scripts/test-workstation-creds.sh`)
-**Provisioner steps:** `restore_user_credentials`, `stage_shared_auth`, `install_admin_infra_clone`, `unlock_admin_infra_clone`, `install_vault_token_renew`, `install_user_dotfiles`, `install_forgejo_known_hosts`, `install_ios_rig_units`, `install_agent_keys`, `install_mcp_tools`, `fill_mcp_secrets`, `install_pi_agent_hooks`, `sync_user_mcp` in `scripts/t3-provision-users.sh` (tests: `bash scripts/test-t3-provision-creds.sh`, `bash scripts/test-t3-provision-rebuild.sh`, `bash scripts/test-t3-provision-mcp-secrets.sh`, `bash scripts/test-t3-provision-infra-unlock.sh`, `bash scripts/test-t3-provision-agent-hooks.sh`)
+**Provisioner steps:** `restore_user_credentials`, `ensure_forgejo_pat`, `stage_shared_auth`, `install_admin_infra_clone`, `unlock_admin_infra_clone`, `install_vault_token_renew`, `install_user_dotfiles`, `install_forgejo_known_hosts`, `install_ios_rig_units`, `install_agent_keys`, `install_mcp_tools`, `fill_mcp_secrets`, `install_pi_agent_hooks`, `sync_user_mcp` in `scripts/t3-provision-users.sh` (tests: `bash scripts/test-t3-provision-creds.sh`, `bash scripts/test-t3-provision-rebuild.sh`, `bash scripts/test-t3-provision-mcp-secrets.sh`, `bash scripts/test-t3-provision-infra-unlock.sh`, `bash scripts/test-t3-provision-agent-hooks.sh`)
 
 ## What is kept where
 
@@ -25,6 +25,17 @@ live set):
 | ivanpetrov | 2 | `.gitconfig`, `.git-credentials` (Forgejo PAT `devvm-git`), stored 2026-12-16 before his first sign-in |
 
 Notes on single entries:
+
+- A Forgejo PAT in `.git-credentials` is not minted by hand any more. For a
+  roster row with `forgejo_user`, every admin run of the provisioner
+  (`ensure_forgejo_pat`) finds the PAT among that login's tokens by its last
+  eight characters. When it is missing, unknown or lacks a scope in
+  `FORGEJO_PAT_SCOPES` (`write:issue,write:repository,write:user`), the run
+  mints a new one through Forgejo's admin API, writes it in place of the old
+  line, captures the file here and revokes the old token. The admin API token
+  it uses is minted per run for `viktor` with `write:admin` through the
+  Forgejo CLI in the pod, and revoked when the run exits. Test:
+  `bash scripts/test-t3-provision-forgejo-pat.sh`.
 
 - emo's `~/.android/milka-adbkey` and wizard's `~/.android/adbkey` are the
   same key, the one Milka's phone and the London tablet trust (the family

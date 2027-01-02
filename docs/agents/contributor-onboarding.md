@@ -59,7 +59,9 @@ To land a finished change from a fork:
    `git push fork HEAD:<os-user>/<short-topic>`.
 2. Open the pull request with your own PAT (`write:repository` suffices; the
    PAT also carries `write:issue` for `file-issue` and `write:user` for
-   `cloud new`, which creates a repo you own). `head` names the fork owner:
+   `cloud new`, which creates a repo you own). The provisioner keeps those
+   three scopes on it for every roster row with `forgejo_user`
+   (`ensure_forgejo_pat`). `head` names the fork owner:
 
 ```bash
 TOK=$(sed -E 's#https://[^:]+:([^@]+)@.*#\1#' ~/.git-credentials)
