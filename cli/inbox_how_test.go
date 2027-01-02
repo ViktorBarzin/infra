@@ -170,3 +170,17 @@ func TestMessageHelpPointsAtTheInbox(t *testing.T) {
 		t.Errorf("message help does not mention homelab inbox:\n%s", h)
 	}
 }
+
+// auto.switch, discover.homelab-how: the switch is found from the words a
+// person uses for it.
+func TestHowRoutesAutoAnswerSwitch(t *testing.T) {
+	for _, task := range []string{
+		"turn off auto-answer for agent messages",
+		"stop inbox threads answering by themselves",
+		"switch the agent inbox auto answer on",
+	} {
+		if got := topUse(task); got != "homelab inbox auto-answer [on|off]" {
+			t.Errorf("homelab how %q: top hit %q, want homelab inbox auto-answer", task, got)
+		}
+	}
+}

@@ -1,8 +1,8 @@
 package main
 
-// The client half of the agent inbox (terminal-lobby spec
-// specs/001-agent-inbox, contract contracts/agent-api-inbox-socket.md).
-// agent-api owns the store and names the caller by SO_PEERCRED on its Unix
+// The client half of the agent inbox (agent-inbox spec
+// specs/001-agent-inbox, contract contracts/inbox-socket.md). The agent-inbox
+// daemon owns the store and names the caller by SO_PEERCRED on its Unix
 // socket; this file speaks that socket, names the calling session, and moves
 // attached files across as the caller: read as the sender, saved as the
 // reader.
@@ -29,12 +29,12 @@ import (
 )
 
 const (
-	inboxDefaultSocket = "/run/agent-api/inbox.sock"
-	// inboxSocketEnv points the CLI at another socket (tests, a second lobby).
+	inboxDefaultSocket = "/run/agent-inbox/inbox.sock"
+	// inboxSocketEnv points the CLI at another socket (tests, a second daemon).
 	inboxSocketEnv = "HOMELAB_INBOX_SOCKET"
 	// inboxMaxFiles and inboxMaxFileBytes mirror send.file-limits so a send
 	// that cannot pass is refused before 30 MB cross the socket. The byte
-	// guard is 25 MiB, never stricter than agent-api's 25 MB check, which
+	// guard is 25 MiB, never stricter than agent-inbox's 25 MB check, which
 	// stays the authority.
 	inboxMaxFiles     = 8
 	inboxMaxFileBytes = 25 << 20
@@ -47,9 +47,9 @@ const (
 
 // errInboxDown is a socket that is missing, refuses, times out or drops a
 // stream: exit 3 in contracts/homelab-inbox-cli.md.
-var errInboxDown = errors.New("the inbox service (agent-api) is not running")
+var errInboxDown = errors.New("the inbox service (agent-inbox) is not running")
 
-// inboxRefusal is agent-api's refusal body, and the CLI's own refusals made
+// inboxRefusal is agent-inbox's refusal body, and the CLI's own refusals made
 // before any request (an unreadable file, too many files). Exit 1.
 type inboxRefusal struct {
 	Code        string `json:"error"`
@@ -59,14 +59,18 @@ type inboxRefusal struct {
 
 func (r *inboxRefusal) Error() string { return r.Code + ": " + r.Message }
 
-// inboxUsageError is a malformed command line. Exit 2.
-type inboxUsageError struct{ msg string }
+// inboxUsageError is a malformed command line, or (noHint) a command this
+// account cannot run, such as deliver without a t3 command. Exit 2.
+type inboxUsageError struct {
+	msg    string
+	noHint bool
+}
 
 func (e *inboxUsageError) Error() string { return e.msg }
 
 func inboxUsage(msg string) error { return &inboxUsageError{msg: msg} }
 
-// --- wire types (contracts/agent-api-inbox-socket.md) ---------------------
+// --- wire types (contracts/inbox-socket.md) -------------------------------
 
 type inboxContact struct {
 	User    string `json:"user"`
@@ -228,7 +232,7 @@ func inboxURL(path string, q url.Values) string {
 }
 
 // call sends one request and returns the raw 200 body, a *inboxRefusal for a
-// refusal, or errInboxDown when agent-api does not answer.
+// refusal, or errInboxDown when agent-inbox does not answer.
 func (c *inboxClient) call(req *http.Request) ([]byte, error) {
 	resp, err := c.httpClient(inboxRequestTimeout).Do(req)
 	if err != nil {
@@ -254,13 +258,13 @@ func inboxRefusalFrom(status int, body []byte) error {
 	if len(msg) > 200 {
 		msg = msg[:200]
 	}
-	return &inboxRefusal{Code: "http_" + strconv.Itoa(status), Message: "agent-api answered without a refusal body: " + msg}
+	return &inboxRefusal{Code: "http_" + strconv.Itoa(status), Message: "agent-inbox answered without a refusal body: " + msg}
 }
 
 func inboxDecode[T any](body []byte) (T, error) {
 	var v T
 	if err := json.Unmarshal(body, &v); err != nil {
-		return v, &inboxRefusal{Code: "bad_response", Message: "agent-api's answer does not parse: " + err.Error()}
+		return v, &inboxRefusal{Code: "bad_response", Message: "agent-inbox's answer does not parse: " + err.Error()}
 	}
 	return v, nil
 }
@@ -273,12 +277,12 @@ func (c *inboxClient) get(path string, q url.Values) ([]byte, error) {
 	return c.call(req)
 }
 
-func (c *inboxClient) postJSON(path string, v inboxReadRequest) ([]byte, error) {
+func (c *inboxClient) postJSON(ctx context.Context, path string, v any) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodPost, inboxURL(path, nil), bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, inboxURL(path, nil), bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
@@ -315,10 +319,12 @@ func (c *inboxClient) postMultipart(path string, request []byte, files []inboxUp
 }
 
 // watch streams /inbox/watch and calls onLine for every line but heartbeats.
-// It returns only with an error: a refusal before the stream starts, or
-// errInboxDown once the stream ends, breaks or stays silent past c.idle.
-func (c *inboxClient) watch(q url.Values, onLine func(raw []byte, line inboxWatchLine) error) error {
-	req, err := http.NewRequest(http.MethodGet, inboxURL("/inbox/watch", q), nil)
+// It returns only with an error: a refusal before the stream starts, onLine's
+// error, or errInboxDown once the stream ends, breaks, stays silent past
+// c.idle, or ctx ends. The idle clock restarts after onLine returns, so a
+// slow onLine (a delivery retrying) is not taken for a silent stream.
+func (c *inboxClient) watch(ctx context.Context, q url.Values, onLine func(raw []byte, line inboxWatchLine) error) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, inboxURL("/inbox/watch", q), nil)
 	if err != nil {
 		return err
 	}
@@ -373,26 +379,31 @@ func (c *inboxClient) watch(q url.Values, onLine func(raw []byte, line inboxWatc
 			if s.err != nil {
 				return fmt.Errorf("%w (stream ended: %v)", errInboxDown, s.err)
 			}
-			if !timer.Stop() {
-				<-timer.C
-			}
-			timer.Reset(idle)
-			raw := bytes.TrimSpace(s.line)
-			if len(raw) == 0 {
-				continue
-			}
-			var l inboxWatchLine
-			if err := json.Unmarshal(raw, &l); err != nil {
-				continue
-			}
-			if l.Type == "heartbeat" {
-				continue
-			}
-			if err := onLine(raw, l); err != nil {
+			if err := c.handleLine(s.line, onLine); err != nil {
 				return err
 			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(idle)
 		}
 	}
+}
+
+// handleLine passes one non-blank, parsable, non-heartbeat line to onLine.
+func (c *inboxClient) handleLine(line []byte, onLine func(raw []byte, line inboxWatchLine) error) error {
+	raw := bytes.TrimSpace(line)
+	if len(raw) == 0 {
+		return nil
+	}
+	var l inboxWatchLine
+	if err := json.Unmarshal(raw, &l); err != nil || l.Type == "heartbeat" {
+		return nil
+	}
+	return onLine(raw, l)
 }
 
 // --- who is calling (research R4, R5) --------------------------------------

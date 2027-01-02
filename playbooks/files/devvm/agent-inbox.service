@@ -1,0 +1,64 @@
+# The agent inbox's daemon (github.com/ViktorBarzin/agent-inbox): the store,
+# socket and rules behind `homelab inbox`. Managed by playbooks/devvm.yml;
+# runbook docs/runbooks/agent-inbox.md.
+[Unit]
+Description=agent-inbox (messages between people's agents)
+Documentation=https://github.com/ViktorBarzin/agent-inbox
+# AGENT_INBOX_METRICS_ADDR names the LAN address, which must be up to bind.
+Wants=network-online.target
+After=network-online.target
+# Never stop trying to start: a database that does not answer or a taken
+# metrics port ends the process, and both pass. systemd's default of five
+# starts in ten seconds would leave the unit failed long after.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=agent-inbox
+Group=agent-inbox
+# AGENT_INBOX_DATABASE_URL (the password makes it a secret: root:agent-inbox
+# 0640) and AGENT_INBOX_METRICS_ADDR. No '-': without the database there is
+# no inbox, so a missing file should fail the start where it shows.
+EnvironmentFile=/etc/agent-inbox.conf
+ExecStart=/usr/local/bin/agent-inbox
+Restart=always
+# With the start limit off, the 100ms default would retry ten times a second.
+RestartSec=5
+
+# /run/agent-inbox, for inbox.sock. systemd creates it as User= on every
+# start. The socket is 0666 inside this 0755 directory on purpose: every
+# member (/etc/ttyd-user-map) must reach it, and the caller is the
+# connection's SO_PEERCRED uid, not whoever can reach the path.
+RuntimeDirectory=agent-inbox
+RuntimeDirectoryMode=0755
+# /var/lib/agent-inbox, the account's home. The inbox keeps its state in
+# Postgres; this is only a writable place of its own.
+StateDirectory=agent-inbox
+StateDirectoryMode=0700
+
+# The daemon reads /etc/ttyd-user-map and the passwd database, talks to
+# Postgres over TCP and serves a Unix socket and /metrics. Nothing else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

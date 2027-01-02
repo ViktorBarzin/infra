@@ -16,11 +16,13 @@
 # that apply it are in terminal_api.tf.
 locals {
   devvm_lobby_network      = "10.0.10.10/32"
-  devvm_lobby_port_numbers = concat(range(3773, 3781), [7681, 7683, 7684, 7685, 7686, 7687, 7688, 7690, 8710])
+  devvm_lobby_port_numbers = concat(range(3773, 3781), [7681, 7683, 7684, 7685, 7686, 7687, 7688, 7690, 8710, 8714])
   # 7690 is acd-demux (stacks/ac). Until 2026-11-01 the lobby's T3 view
   # sidecar tl-t3-view also listened there; it is retired (ADR-0046).
   # 3773-3779 are the users' T3 servers (roster.yaml t3_port) and 3780
   # is t3-dispatch; Traefik routes each user's T3 host to them (stacks/t3code).
+  # 8714 is agent-inbox's /metrics (docs/runbooks/agent-inbox.md); only
+  # Prometheus needs it, but it shares the devvm firewall's sources with 8710.
 
   devvm_lobby_ports = [
     { tcp = { destinationPort = { range = { start = 3773, end = 3780 } } } },
@@ -28,6 +30,7 @@ locals {
     { tcp = { destinationPort = { range = { start = 7683, end = 7688 } } } },
     { tcp = { destinationPort = { number = 7690 } } },
     { tcp = { destinationPort = { number = 8710 } } },
+    { tcp = { destinationPort = { number = 8714 } } },
   ]
 
   # Namespaces that need a few Lobby ports, each with its own policy. One
@@ -36,11 +39,12 @@ locals {
   devvm_lobby_observers = {
     # the subnet-router probe checks ttyd (stacks/headscale/subnet-router-probe.tf)
     headscale = { ports = [7681], priority = 11 }
-    # Prometheus scrapes tmux-api (7684) and agent-api (8710) /metrics
-    # (prometheus_chart_values.tpl). The policy is L4, so it admits every path
-    # on 8710; agent-api's other routes require a bearer token, and /metrics
-    # needs none but holds only call counts.
-    monitoring = { ports = [7684, 8710], priority = 12 }
+    # Prometheus scrapes tmux-api (7684), agent-api (8710) and agent-inbox
+    # (8714) /metrics (prometheus_chart_values.tpl). The policy is L4, so it
+    # admits every path on 8710; agent-api's other routes require a bearer
+    # token, and /metrics needs none but holds only call counts. agent-inbox
+    # serves only /metrics on 8714; its inbox is a Unix socket.
+    monitoring = { ports = [7684, 8710, 8714], priority = 12 }
     # t3-probe's t3serve leg times wizard's T3 server directly (stacks/t3code/probe.py)
     t3code = { ports = [3773], priority = 13 }
   }

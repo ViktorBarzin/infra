@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// Tests for `homelab inbox` against a fake agent-api socket. Each names the
-// spec requirement (terminal-lobby specs/001-agent-inbox) it covers.
+// Tests for `homelab inbox` against a fake agent-inbox socket. Each names the
+// spec requirement (agent-inbox specs/001-agent-inbox) it covers.
 
 type fakeInbox struct {
 	t       *testing.T
@@ -226,7 +226,7 @@ func TestInboxSendReadsTextFromStdin(t *testing.T) {
 }
 
 // send.files-as-sender: a file the caller cannot read refuses the whole send,
-// names the file, and no request reaches agent-api.
+// names the file, and no request reaches agent-inbox.
 func TestInboxSendRefusesUnreadableFileBeforeAnyRequest(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every file")
@@ -249,12 +249,12 @@ func TestInboxSendRefusesUnreadableFileBeforeAnyRequest(t *testing.T) {
 		}
 	}
 	if n := len(f.requests()); n != 0 {
-		t.Errorf("%d requests reached agent-api, want 0", n)
+		t.Errorf("%d requests reached agent-inbox, want 0", n)
 	}
 }
 
 // send.file-limits: more than 8 files or an empty file is refused before the
-// request; agent-api stays the authority on the byte total.
+// request; agent-inbox stays the authority on the byte total.
 func TestInboxSendFileLimits(t *testing.T) {
 	f := newFakeInbox(t, routes(map[string]string{}))
 	h := newInboxHarness(t, f.socket, nil)
@@ -283,12 +283,12 @@ func TestInboxSendFileLimits(t *testing.T) {
 		t.Errorf("26 MiB file: exit %d, stderr %q; want 1 and the 25 MB limit", code, h.stderr)
 	}
 	if n := len(f.requests()); n != 0 {
-		t.Errorf("%d requests reached agent-api, want 0", n)
+		t.Errorf("%d requests reached agent-inbox, want 0", n)
 	}
 }
 
 // loop.cap-six, rate.new-conversations, send.no-self, reply.only-participants:
-// agent-api's refusal prints as `inbox: <code>: <message>` and exits 1.
+// agent-inbox's refusal prints as `inbox: <code>: <message>` and exits 1.
 func TestInboxRefusalsExitOneWithCodeAndMessage(t *testing.T) {
 	cases := []struct {
 		status     int
@@ -327,11 +327,14 @@ func TestInboxServiceDownExitsThree(t *testing.T) {
 		"list":     {inboxListVerb, nil},
 		"read":     {inboxReadVerb, nil},
 		"watch":    {inboxWatchVerb, []string{"--all"}},
+		// auto.switch: the switch is read and set through the same socket.
+		"auto-answer":     {inboxAutoAnswerVerb, nil},
+		"auto-answer off": {inboxAutoAnswerVerb, []string{"off"}},
 	}
 	for name, v := range verbs {
 		h.stderr.Reset()
 		code := inboxRun(h.env, v.f, v.args)
-		if code != 3 || !strings.HasPrefix(h.stderr.String(), "inbox: the inbox service (agent-api) is not running\n") {
+		if code != 3 || !strings.HasPrefix(h.stderr.String(), "inbox: the inbox service (agent-inbox) is not running\n") {
 			t.Errorf("%s: exit %d stderr %q, want 3 and the service line", name, code, h.stderr)
 		}
 	}
@@ -368,7 +371,7 @@ func TestInboxUsageErrorsExitTwo(t *testing.T) {
 
 // owner.no-watch-in-t3: inside a T3 thread, send and reply carry the thread id
 // as t3_thread, and the output says replies come back to this thread instead
-// of printing a watch command. --json output is agent-api's JSON unchanged.
+// of printing a watch command. --json output is agent-inbox's JSON unchanged.
 func TestInboxT3ThreadCarriesThreadAndSkipsWatch(t *testing.T) {
 	env := map[string]string{"CLAUDE_CODE_SESSION_ID": "c0ffee-1234", "T3CODE_THREAD_ID": "thread-9f3a"}
 	for _, tc := range []struct {
@@ -410,7 +413,7 @@ func TestInboxT3ThreadCarriesThreadAndSkipsWatch(t *testing.T) {
 			t.Fatalf("exit %d: %s", code, h.stderr)
 		}
 		if strings.Contains(h.stdout.String(), "Replies come back") || !strings.Contains(h.stdout.String(), `"watch"`) {
-			t.Errorf("--json output %q, want agent-api's JSON alone", h.stdout)
+			t.Errorf("--json output %q, want agent-inbox's JSON alone", h.stdout)
 		}
 	})
 }
@@ -631,7 +634,7 @@ func TestInboxReadWithoutIDsSaysHowManyMoreAreUnread(t *testing.T) {
 	f := newFakeInbox(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		// agent-api's readBatch: the oldest always, then while 25 MB hold.
+		// agent-inbox's readBatch: the oldest always, then while 25 MB hold.
 		id := unread[0]
 		unread = unread[1:]
 		msg := map[string]any{
@@ -720,7 +723,7 @@ func TestInboxWatchPrintsOneLinePerMessageAndExitsThreeOnDrop(t *testing.T) {
 		t.Errorf("exit %d, want 3 when the stream drops", code)
 	}
 	wantErr := "inbox: watching. If this stops, start it again with --after the last message id it printed, or else: homelab inbox watch --conversation 7 --after 42\n" +
-		"inbox: the inbox service (agent-api) is not running\nStart it again: homelab inbox watch --conversation 7 --after 45\n"
+		"inbox: the inbox service (agent-inbox) is not running\nStart it again: homelab inbox watch --conversation 7 --after 45\n"
 	if h.stderr.String() != wantErr {
 		t.Errorf("stderr %q, want %q", h.stderr, wantErr)
 	}
@@ -760,7 +763,7 @@ func TestInboxWatchAllAndSilentStream(t *testing.T) {
 	}
 }
 
-// watch.resume: a watch with no --after asks agent-api to start now, and
+// watch.resume: a watch with no --after asks agent-inbox to start now, and
 // takes the cursor from the start line, so a watch that printed nothing still
 // restarts with --after and misses nothing stored while it was down. It
 // lists nothing to find that cursor.
@@ -841,6 +844,9 @@ func TestInboxVerbsInManifest(t *testing.T) {
 	want := map[string]Tier{
 		"inbox contacts": TierRead, "inbox send": TierWrite, "inbox reply": TierWrite,
 		"inbox list": TierRead, "inbox read": TierRead, "inbox watch": TierRead,
+		// auto-answer is write with an argument and read without; the registry
+		// has one tier per verb, so it carries write.
+		"inbox auto-answer": TierWrite, "inbox deliver": TierWrite,
 	}
 	got := map[string]Tier{}
 	for _, c := range buildRegistry() {

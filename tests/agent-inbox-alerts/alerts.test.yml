@@ -1,0 +1,77 @@
+# promtool unit tests for the Agent inbox alert group
+# (stacks/monitoring/modules/monitoring/alert_rules/agent-inbox.yaml).
+# tests/agent-inbox-alerts.test.sh copies it to agent-inbox.rules.yml and runs
+# these with promtool. Metrics per viktor/agent-inbox
+# specs/001-agent-inbox/contracts/inbox-socket.md. promtool starts time() at 0.
+rule_files:
+  - agent-inbox.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ops.undelivered-alert: a message to emo waits from minute 10; nothing
+  # waits for ivanpetrov, whose series stays 0 and never alerts. Its age passes
+  # 900 s at minute 25 (960 s), so the alert fires 5 minutes later, at 30,
+  # and clears once it is delivered (age back to 0) at minute 40.
+  - interval: 1m
+    input_series:
+      - series: 'agent_inbox_up{job="agent-inbox", instance="agent-inbox"}'
+        values: '1x60'
+      - series: 'agent_inbox_undelivered_oldest_seconds{job="agent-inbox", instance="agent-inbox", recipient="emo"}'
+        values: '0x9 60+60x29 0x20'
+      - series: 'agent_inbox_undelivered_oldest_seconds{job="agent-inbox", instance="agent-inbox", recipient="ivanpetrov"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: AgentInboxUndelivered
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AgentInboxUndelivered
+        exp_alerts:
+          - exp_labels: {job: agent-inbox, instance: agent-inbox, recipient: emo, severity: warning}
+            exp_annotations:
+              summary: "An agent message to emo has waited 21m 0s for delivery into T3"
+              description: "A message to emo has not been handed to their T3 for over 15 minutes, while their delivery watcher is connected or was within the last hour. Usually the watcher stopped or their T3 does not answer. On the devvm: sudo systemctl --user -M emo@ status agent-inbox-deliver t3code, and journalctl --user -M emo@ -u agent-inbox-deliver -n 50 (one line per delivery, or the t3 error it retries). A watcher stopped with status=2 lacks ~/.local/bin/t3; status=4 means a delivery that already reached T3 cannot be finished: t3 thread start printed no thread id, or the inbox refused to record the delivery; the journal's last line names which. Fix that cause before restarting, as each start delivers the message once more and opens another Inbox thread. If their T3 was switched off on purpose (roster parked or t3_serve: false), the alert clears by itself an hour after the watcher stopped. Runbook: docs/runbooks/agent-inbox.md, \"Undelivered messages\"."
+      - eval_time: 41m
+        alertname: AgentInboxUndelivered
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AgentInboxDown
+        exp_alerts: []
+
+  # ops.undelivered-alert, store.one-client: the daemon reports its database
+  # unreachable (agent_inbox_up 0) from minute 5; the alert fires 10 minutes
+  # later, at 15.
+  - interval: 1m
+    input_series:
+      - series: 'agent_inbox_up{job="agent-inbox", instance="agent-inbox"}'
+        values: '1x4 0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: AgentInboxDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: AgentInboxDown
+        exp_alerts:
+          - exp_labels: {job: agent-inbox, instance: agent-inbox, severity: warning}
+            exp_annotations:
+              summary: "Agent inbox is down: agents cannot message other people's agents"
+              description: "agent-inbox on the devvm is not serving, or its database does not answer, or Prometheus cannot reach its metrics on 10.0.10.10:8714. While it lasts every homelab inbox command fails with exit 3 and no message is delivered into T3. Check on the devvm: systemctl status agent-inbox; journalctl -u agent-inbox -n 50 (AGENT_INBOX_DATABASE_URL missing from /etc/agent-inbox.conf, a socket path in use, or a database error). Then the database: the pg-cluster-v18 primary, postgresql-lb 10.0.20.200:5432 from the devvm, and role inbox (password Vault secret/viktor pg_inbox_password, docs/agents/databases.md). Restart with sudo systemctl restart agent-inbox. Runbook: docs/runbooks/agent-inbox.md."
+
+  # The daemon is stopped or its port unreachable: no series at all. absent()
+  # fires after 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'unrelated_series{job="devvm"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AgentInboxDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AgentInboxDown
+        exp_alerts:
+          - exp_labels: {job: agent-inbox, severity: warning}
+            exp_annotations:
+              summary: "Agent inbox is down: agents cannot message other people's agents"
+              description: "agent-inbox on the devvm is not serving, or its database does not answer, or Prometheus cannot reach its metrics on 10.0.10.10:8714. While it lasts every homelab inbox command fails with exit 3 and no message is delivered into T3. Check on the devvm: systemctl status agent-inbox; journalctl -u agent-inbox -n 50 (AGENT_INBOX_DATABASE_URL missing from /etc/agent-inbox.conf, a socket path in use, or a database error). Then the database: the pg-cluster-v18 primary, postgresql-lb 10.0.20.200:5432 from the devvm, and role inbox (password Vault secret/viktor pg_inbox_password, docs/agents/databases.md). Restart with sudo systemctl restart agent-inbox. Runbook: docs/runbooks/agent-inbox.md."

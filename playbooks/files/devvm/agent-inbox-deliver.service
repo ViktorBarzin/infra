@@ -1,0 +1,29 @@
+# The agent inbox's delivery watcher for one member: `homelab inbox deliver`
+# as that member, handing each new agent message to their T3 through their own
+# ~/.local/bin/t3 (agent-inbox research R21 to R24). A user unit, installed
+# for every user manager by playbooks/devvm.yml and enabled only by
+# t3-provision-users, for each member whose T3 runs. Runbook:
+# docs/runbooks/agent-inbox.md.
+[Unit]
+Description=Agent inbox delivery into T3
+Documentation=https://github.com/ViktorBarzin/agent-inbox
+# Delivery goes to this member's T3 server. Wants, not Requires: a T3 restart
+# must not stop the watcher; it retries t3 with backoff until T3 answers.
+Wants=t3code.service
+After=t3code.service
+# A stopped inbox daemon or T3 is a condition that passes; keep starting.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/homelab inbox deliver
+Restart=always
+RestartSec=5
+# Exit 2 is a usage error, including ~/.local/bin/t3 missing, which a restart
+# does not fix. Exit 4 is `t3 thread start` succeeding without a thread id: a
+# restart would resend the same line and open another Inbox thread each time.
+# t3-provision-users' next `enable --now` starts it again.
+RestartPreventExitStatus=2 4
+
+[Install]
+WantedBy=default.target

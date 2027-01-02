@@ -919,7 +919,7 @@ func capabilities() []capability {
 			Synonyms: []string{"what do we run", "inventory", "services", "catalog", "self-hosted"},
 		},
 		{
-			// Spec specs/001-agent-inbox in terminal-lobby (discover.homelab-how).
+			// Spec specs/001-agent-inbox in viktor/agent-inbox (discover.homelab-how).
 			// The words are narrow on purpose: "send", "message", "answer" and
 			// "unread" alone belong to personal chats (homelab message) and other
 			// rows, so they count here only next to a member's name or "agent".
@@ -928,18 +928,7 @@ func capabilities() []capability {
 			Instead: "asking your person to copy text between sessions, a file in /tmp, or homelab message (WhatsApp, Messenger and Viber reach people, not their agents)",
 			Synonyms: []string{"agent inbox", "check my inbox", "user's agent", "other user's agent", "devvm user", "agent to agent",
 				"message emo", "emo message", "message ivan", "ivan message", "message viktor", "viktor message", "message anca", "anca message"},
-			// A message sent on a chat app or by mail reaches the person, not
-			// their agent. Apps whose names are rarely a topic veto alone;
-			// words that are often the topic ("the mail server", "the slack
-			// bot", "the signal handler") veto only as the channel.
-			Unless: []string{"whatsapp", "messenger", "viber", "instagram", "insta", "telegram", "imessage", "discord",
-				"^email", "^mail", "^e mail", "an email", "an e mail", "by email", "via email", "send email", "email to", "emails to",
-				"on gmail", "via gmail", "in gmail",
-				"on signal", "via signal", "signal message", "signal messages",
-				"on slack", "via slack", "in slack", "slack message", "slack messages", "slack dm",
-				"on ig", "via ig", "ig dm", "ig message",
-				"^sms", "an sms", "by sms", "via sms", "sms to", "send sms", "sms message",
-				"on facebook", "via facebook", "facebook message"},
+			Unless: inboxChatUnless,
 			Detail: []string{
 				"Starts a conversation. In a T3 thread the reply comes back to that thread by itself: run no watch.",
 				"        Elsewhere the result prints the watch command for the reply: in Claude run it under the",
@@ -948,6 +937,27 @@ func capabilities() []capability {
 				"        answer questions, but ask your person before a command, an edit or a message to anyone else.",
 				"Limits: 6 agent messages in a row per conversation until a person writes, 30 new conversations",
 				"        an hour, 8 files and 25 MB a message. read saves files to ~/inbox/<conversation>/.",
+				"Delivery: a member with T3 gets every message in a T3 thread within 30 s: the thread that last sent",
+				"        in that conversation on their side, else a new Inbox thread in ~/code/infra. Their user service",
+				"        agent-inbox-deliver runs homelab inbox deliver as them through ~/.local/bin/t3. A member",
+				"        without T3 reads with homelab inbox list and read.",
+				"Service: the agent-inbox daemon, socket /run/agent-inbox/inbox.sock; no Terminal Lobby service needed.",
+			},
+		},
+		{
+			// auto.switch in viktor/agent-inbox specs/001-agent-inbox. Narrow
+			// words: "answer" alone belongs to other rows.
+			Intent:  "switch the agent inbox's auto-answer on or off: Inbox threads answer by themselves, or show the message and wait",
+			Use:     "homelab inbox auto-answer [on|off]",
+			Instead: "closing Inbox threads by hand or asking the sender to stop",
+			Synonyms: []string{"auto-answer", "auto answer", "autoanswer", "agents answer new conversations",
+				"inbox thread", "inbox threads", "answer thread", "stop answering agent messages"},
+			Unless: inboxChatUnless,
+			Detail: []string{
+				"On (the default): an Inbox thread reads a new conversation, answers it with read-only checks, and",
+				"        asks you in the thread before a change, an edit or a message to a third person.",
+				"Off: the Inbox thread shows you the message and waits until you tell it to reply.",
+				"No argument shows the switch. It lives in the inbox, so it holds in every tool.",
 			},
 		},
 		{
@@ -1107,6 +1117,19 @@ func capHoldsAny(task string, phrases []string) bool {
 	}
 	return false
 }
+
+// inboxChatUnless rules the inbox rows out: a message sent on a chat app or
+// by mail reaches the person, not their agent. Apps whose names are rarely a
+// topic veto alone; words that are often the topic ("the mail server", "the
+// slack bot", "the signal handler") veto only as the channel.
+var inboxChatUnless = []string{"whatsapp", "messenger", "viber", "instagram", "insta", "telegram", "imessage", "discord",
+	"^email", "^mail", "^e mail", "an email", "an e mail", "by email", "via email", "send email", "email to", "emails to",
+	"on gmail", "via gmail", "in gmail",
+	"on signal", "via signal", "signal message", "signal messages",
+	"on slack", "via slack", "in slack", "slack message", "slack messages", "slack dm",
+	"on ig", "via ig", "ig dm", "ig message",
+	"^sms", "an sms", "by sms", "via sms", "sms to", "send sms", "sms message",
+	"on facebook", "via facebook", "facebook message"}
 
 // matchCapabilities ranks the index against a free-text task description and
 // returns only rows with real overlap. Returning nothing for an unrelated query

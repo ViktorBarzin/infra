@@ -2010,6 +2010,28 @@ extraScrapeConfigs: |
       - source_labels: [__address__]
         target_label: instance
         replacement: 'agent-api'
+  # agent-inbox's /metrics (viktor/agent-inbox, contracts/inbox-socket.md):
+  # agent_inbox_up, request and send counts, the open delivery watchers and
+  # agent_inbox_undelivered_oldest_seconds, which alerts AgentInboxDown and
+  # AgentInboxUndelivered (alert_rules/agent-inbox.yaml) read. Its own job
+  # for the same reason as terminal-lobby above. agent-inbox binds
+  # 10.0.10.10:8714 (AGENT_INBOX_METRICS_ADDR in /etc/agent-inbox.conf) and
+  # serves only /metrics there; the inbox itself is a Unix socket. The devvm's
+  # nftables admits 8714 from the Traefik nodes like 8710, and the
+  # ClusterNetworkPolicy devvm-lobby-ports-monitoring in stacks/terminal lets
+  # the monitoring namespace reach it.
+  - job_name: 'agent-inbox'
+    static_configs:
+      - targets:
+        - "10.0.10.10:8714"
+        labels:
+          node: 'devvm'
+          service: 'agent-inbox'
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'agent-inbox'
 
   # registry-cache VM (10.0.20.10): the five pull-through caches behind nginx.
   # Its node_exporter answers 200 and was scraped by nothing until 2026-09-03,

@@ -145,7 +145,8 @@ duration. To lift a ban on a legitimate caller:
 ## Defence in depth around the devvm ports
 
 - devvm nftables: `7681`, `7690` (acd-demux, `stacks/ac`; until 2026-11-01 also the lobby's
-  retired T3 view sidecar `tl-t3-view`), `8710` and `3773-3780` (each user's T3 server and `t3-dispatch`, behind
+  retired T3 view sidecar `tl-t3-view`), `8710`, `8714` (agent-inbox's `/metrics`,
+  [agent-inbox.md](agent-inbox.md)) and `3773-3780` (each user's T3 server and `t3-dispatch`, behind
   `t3.viktorbarzin.me` and `t3-<user>.viktorbarzin.me`, see `stacks/t3code`) accept only the
   Traefik node addresses (every worker, 10.0.20.101-105: node1 runs Traefik when the other
   nodes are full) and loopback; the Lobby ports are dropped on IPv6. `t3-dispatch` also
@@ -157,11 +158,11 @@ duration. To lift a ban on a legitimate caller:
   through docker-proxy on the input path and are not covered by this rule. Tests:
   `sudo bash scripts/test-devvm-lobby-nftables.sh`.
 - ClusterNetworkPolicy (`policy.networking.k8s.io/v1alpha2`, tier `Admin`) `devvm-lobby-ports` (priority 10): no namespace except `traefik` may reach
-  `10.0.10.10` on 3773-3780, 7681, 7683-7688, 7690 or 8710. `devvm-lobby-ports-headscale` (priority 11) lets
+  `10.0.10.10` on 3773-3780, 7681, 7683-7688, 7690, 8710 or 8714. `devvm-lobby-ports-headscale` (priority 11) lets
   `headscale` reach only 7681 (subnet-router probe), `devvm-lobby-ports-monitoring`
-  (priority 12) lets `monitoring` reach only 7684 and 8710 (tmux-api and agent-api `/metrics`;
-  the policy is L4, so it admits every path on 8710, where everything but `/metrics` and
-  `/health` needs a bearer token), and
+  (priority 12) lets `monitoring` reach only 7684, 8710 and 8714 (tmux-api, agent-api and
+  agent-inbox `/metrics`; the policy is L4, so it admits every path on 8710, where everything but
+  `/metrics` and `/health` needs a bearer token; agent-inbox serves only `/metrics` on 8714), and
   `devvm-lobby-ports-t3code` (priority 13) lets `t3code` reach only 3773 (`t3-probe`'s leg on
   wizard's `t3 serve`). Each observer namespace has
   its own policy, since one shared policy lets every namespace in it reach every port any of them
@@ -176,82 +177,16 @@ duration. To lift a ban on a legitimate caller:
 
 ## Agent inbox
 
-agent-api also keeps terminal-lobby's agent inbox (terminal-lobby `specs/001-agent-inbox`,
-ADR-0052): messages, conversations, read state and files that people's agents send each other.
-It stores them in the `inbox` database on the shared Postgres (role `inbox`,
-`stacks/dbaas/modules/dbaas/inbox_db.tf`, `docs/agents/databases.md`), reached through
-`postgresql-lb` 10.0.20.200:5432, and it is that database's only client. The connection string is
-`TL_INBOX_DATABASE_URL` in `/etc/terminal-lobby.local.conf`, which `playbooks/devvm.yml` renders
-from Vault `secret/viktor` `pg_inbox_password`. Without it agent-api serves no inbox.
+The agent inbox is its own service, `agent-inbox`, on the socket `/run/agent-inbox/inbox.sock`:
+runbook [agent-inbox.md](agent-inbox.md). It left agent-api so that retiring the lobby leaves
+messaging working (agent-inbox ADR-0001). Until the terminal-lobby release that deletes agent-api's
+inbox and tmux-api's delivery (agent-inbox research R25, step 3), agent-api still serves the old
+socket `/run/agent-api/inbox.sock` from the same database and tmux-api still delivers into T3;
+`homelab inbox` already uses the new socket.
 
-People and agents use `homelab inbox` (`contacts`, `send`, `reply`, `list`, `read`, `watch`),
-which talks HTTP over the Unix socket `/run/agent-api/inbox.sock`. The socket exists only when
-`TL_INBOX_DATABASE_URL` is set and the database answered at start. It is on the devvm only, so it
-is not reachable through `terminal-api.viktorbarzin.me`, port 8710 or nftables. It is mode `0666`
-in a `0755` `RuntimeDirectory`: any local user may connect, and agent-api takes the sender from
-the connection's `SO_PEERCRED` uid, never from the request. Members are the users in
-`/etc/ttyd-user-map`. tmux-api delivers new messages into T3 (see "Delivery into T3" below); a
-session outside T3 that wants to wait for a reply runs `homelab inbox watch` itself. The managed Claude settings allow
-`Bash(homelab inbox:*)`, so no inbox command asks for permission. Two shapes still ask in Claude
-2.1.353, and no prefix rule can allow them: text from a command substitution
-(`reply 42 "$(cat <<'EOF' ...)"`) and a `cd <dir> && ...` prefix. Multi-line text goes on stdin
-with `-`. `scripts/workstation/test_managed_settings_inbox.py` checks the rule offline, and with
-`INBOX_REPLAY=1` replays the shapes and a watching agent against `claude -p`. `tl-inbox`, the first version's MCP
-server, has left the package; its name stays retired in
-`scripts/workstation/agent-hooks/mcp-policy.json`, so each user's MCP sync removes leftovers.
-
-The lobby's sidebar bell shows the same inbox (terminal-lobby spec 001, User Story 8): an unread
-count, the conversations, a reply box and "Pass to session". tmux-api serves it under
-`/api/sessions/inbox/` and reaches the socket as the signed-in person through a child
-`sudo -n -u <user> tmux-api -privop inbox-bridge`, so agent-api sees that person's uid. tmux-api also
-keeps one `watch` per member open and sends a web push of kind `inbox` for each new message. The
-grant comes from `/etc/sudoers.d/ttyd-users`, which `roster_engine.py` generates: each per-user
-line names `/usr/local/bin/tmux-api` beside file-api, session-events and skills-api. Without that
+The lobby's sidebar bell reads the inbox as the signed-in person: tmux-api serves it under
+`/api/sessions/inbox/` and reaches the socket through a child
+`sudo -n -u <user> tmux-api -privop inbox-bridge`, so the inbox sees that person's uid. The grant
+comes from `/etc/sudoers.d/ttyd-users`, which `roster_engine.py` generates: each per-user line
+names `/usr/local/bin/tmux-api` beside file-api, session-events and skills-api. Without that
 binary in the grant the bell shows no inbox for anyone except the service user.
-
-### Delivery into T3
-
-A second watch per member feeds delivery (terminal-lobby spec 001, User Story 9, ADR-0056); only it resumes from `lastMessage`.
-`homelab inbox send` and `reply` run inside a T3 thread record `T3CODE_THREAD_ID`, and print
-`Replies come back to this thread.` instead of a watch command. For each new message tmux-api
-picks one target, in this order:
-
-1. The recipient has no T3 server: the bell only.
-2. The recipient's latest message in that conversation came from a T3 thread, the Conversation
-   owner: the message is queued into that thread. A thread the person started asks them before
-   replying; an Answer thread answers.
-3. The recipient last sent outside T3 (lobby panel, Pi, Codex, a terminal): the bell only.
-4. The conversation already has an Answer thread: it goes there.
-5. The other person started the conversation and the recipient's `notify.autoAnswer` pref is on
-   (the default; the bell panel's "Agents answer new conversations" toggle): tmux-api opens an
-   Answer thread in the recipient's `~/code/infra` on the newest Opus in
-   `/etc/claude-code/managed-settings.json`. It answers and makes only read-only checks.
-6. Otherwise the bell only.
-
-An archived or deleted owner thread sends the message to the bell. Delivery sends no extra push.
-The prompt names only the sender and the message and conversation ids; the thread title alone
-holds the topic.
-
-State is one file per member, `/var/lib/tmux-api/inbox-delivery/<os user>.json` (directory 0700,
-file 0600; `TMUX_API_INBOX_DELIVERY_DIR` moves it): `lastMessage`, the highest message id handled,
-and `threads`, each conversation id's Answer thread. After a restart the watch resumes after
-`lastMessage`. With no file the watch starts from now, so the first start opens no thread for old
-messages. tmux-api writes `lastMessage` before it sends, so a crash leaves a message at the bell
-and never delivers it twice. A T3 that does not answer is retried for up to 1 hour, then the
-message stays at the bell. A refusal from T3, or a send that may have reached T3 (a timeout, a
-dropped reply), is not retried: the message stays at the bell.
-
-Checks: `journalctl -u tmux-api | grep 'inbox delivery:'` logs each delivery (`message N to
-<user>'s thread T`, `started Answer thread T`) and each fall-back to the bell with its reason. A
-line `corrupt /var/lib/tmux-api/inbox-delivery/<user>.json` means tmux-api moved the file to
-`<user>.json.corrupt` and started that member fresh: the watch starts from now, and a message in
-a conversation whose Answer thread had not replied yet finds the same thread again through its
-launch id.
-
-Checks, on the devvm: `ls -l /run/agent-api/inbox.sock` shows `srw-rw-rw-`, and
-`homelab inbox contacts` lists the other members. Each display name is the first word of the
-account's full name (GECOS), which the provisioner sets from the roster's `full_name`; a member
-without one shows the account name, and `getent passwd <user>` shows the field. `tl_inbox_up` on agent-api's `/metrics` is 1
-while the socket serves and the last database ping succeeded; alert `TLInboxDown` fires after 10
-minutes at 0. Then read `journalctl -u agent-api | grep inbox`, and check that the devvm reaches
-`10.0.20.200:5432` and that role `inbox` can log in to database `inbox`.

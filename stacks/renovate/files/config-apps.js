@@ -93,6 +93,7 @@ module.exports = {
     { repository: 'viktor/recruiter-responder', baseBranchPatterns: ['master'] },
     { repository: 'viktor/tatkovagradina', baseBranchPatterns: ['master'] },
     { repository: 'viktor/agentmd', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/agent-inbox', baseBranchPatterns: ['master'] },
     { repository: 'viktor/terminal-lobby', baseBranchPatterns: ['master'] },
     // Last: repos with long-running work in progress on 2026-12-08, so their
     // first Renovate commit comes after the rest.

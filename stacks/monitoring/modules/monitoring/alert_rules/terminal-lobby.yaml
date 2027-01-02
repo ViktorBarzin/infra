@@ -186,21 +186,6 @@ groups:
         annotations:
           summary: "A T3 release broke what the lobby's T3 pane needs: {{ $labels.__name__ }} is 0"
           description: "t3probe_framing_contract_ok at 0 means T3's own Content-Security-Policy is no longer exactly frame-ancestors 'none': the ingress override would drop the new directives, or framing is blocked another way. t3probe_deep_link_route_ok at 0 means T3's client no longer has the /$environmentId/$threadId route, so lobby deep links open T3's home page. Which build: t3probe_t3_build_info. Hold further T3 releases with sudo touch /etc/t3-autoupdate.freeze, open a T3 thread in the lobby pane to see the failure, then adapt stacks/t3code (t3-frame-headers) or the lobby's deep link. Runbook: docs/runbooks/t3-drop-attribution.md section 1a."
-      # The agent inbox (terminal-lobby spec 001-agent-inbox, ADR-0052):
-      # agent-api stores agent messages in the inbox database on the shared
-      # Postgres (stacks/dbaas inbox_db.tf, through postgresql-lb) and
-      # serves them on /run/agent-api/inbox.sock to `homelab inbox`.
-      # tl_inbox_up is 1 while the socket serves and agent-api's last ping
-      # of the database succeeded. A socket that failed to start leaves /v1
-      # serving, so only this gauge shows it.
-      - alert: TLInboxDown
-        expr: tl_inbox_up{job="agent-api"} == 0
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Agent inbox is down: agents cannot message other people's agents"
-          description: "agent-api is running but its inbox is not working: either the socket /run/agent-api/inbox.sock is not serving, or the inbox database does not answer. While it lasts every homelab inbox command fails (exit 3, or store_unavailable for a send). Check agent-api first: journalctl -u agent-api | grep inbox on the devvm (TL_INBOX_DATABASE_URL missing from /etc/terminal-lobby.local.conf, a socket path in use, or a database error). Then the database: the pg-cluster-v18 primary, postgresql-lb 10.0.20.200:5432 from the devvm, and role inbox (password Vault secret/viktor pg_inbox_password, docs/agents/databases.md). Restart with sudo systemctl restart agent-api."
       # NOT ADDED YET, deliberately: error-rate and latency rules on
       # tl_http_requests_total and tl_http_request_duration_ms. Both series
       # start today, so there is no history to set a threshold against, and

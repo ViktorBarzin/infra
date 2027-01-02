@@ -460,6 +460,18 @@
       - name: wizard
         port: 7390
 
+    # agent-inbox (github.com/ViktorBarzin/agent-inbox): the agent inbox's
+    # daemon, section "agent-inbox" below. A bump is a new tag there, its
+    # GoReleaser release, then both lines here from the release's
+    # checksums.txt (docs/runbooks/agent-inbox.md, "Release bump").
+    devvm_agent_inbox_version: v0.1.0
+    devvm_agent_inbox_sha256: "ba8fd38365a597eec748094901eb02aed78753a0b87e83b5bd0c9ecbfe463141"
+    # Where agent-inbox serves /metrics: the devvm's LAN address, which the
+    # nftables table admits from the Traefik nodes only, for Prometheus job
+    # agent-inbox. The inbox itself is the Unix socket
+    # /run/agent-inbox/inbox.sock.
+    devvm_agent_inbox_metrics_port: 8714
+
   pre_tasks:
     # The play copies from the checkout it runs in, and it is the only writer
     # of the machine-wide agent files since 2026-12-19: no daily job puts
@@ -6191,6 +6203,14 @@
               tcp dport 8710 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105 } accept
               tcp dport 8710 drop
 
+              # agent-inbox's /metrics (AGENT_INBOX_METRICS_ADDR), scraped by
+              # Prometheus job agent-inbox. Same sources as 8710; the
+              # ClusterNetworkPolicy devvm-lobby-ports-monitoring in
+              # stacks/terminal admits only the monitoring namespace among
+              # the pods on those nodes.
+              tcp dport {{ devvm_agent_inbox_metrics_port }} ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105 } accept
+              tcp dport {{ devvm_agent_inbox_metrics_port }} drop
+
               # acd-demux (stacks/ac), the browser WebSocket front of acd.
               # Until 2026-11-01 the lobby's T3 view sidecar tl-t3-view also
               # used 7690; it is retired (terminal-lobby ADR-0046). Same
@@ -6215,7 +6235,7 @@
               # Traefik reaches the lobby over IPv4 only. The services listen on
               # every interface, which includes this box's global IPv6 address;
               # nothing legitimate arrives that way, so close it.
-              meta nfproto ipv6 tcp dport { 3773-3780, 7681, 7683-7688, 7690, 8710 } drop
+              meta nfproto ipv6 tcp dport { 3773-3780, 7681, 7683-7688, 7690, 8710, {{ devvm_agent_inbox_metrics_port }} } drop
             }
 
             # Callers on this box. The input chain above admits loopback and
@@ -6639,22 +6659,24 @@
         devvm_tl_sentry_dsn.rc != 0 or
         not (devvm_tl_sentry_dsn.stdout | trim).startswith('https://')
 
-    # The agent inbox's database login (terminal-lobby ADR-0052, spec
-    # 001-agent-inbox). agent-api holds no Vault token, so the box renders the
-    # static role's password from Vault into the env file below; the role and
+    # The agent inbox's database login (agent-inbox spec 001-agent-inbox,
+    # research R1 and R20). Neither agent-inbox nor agent-api holds a Vault
+    # token, so the box renders the static role's password from Vault into
+    # /etc/agent-inbox.conf (section "agent-inbox") and, until terminal-lobby's
+    # agent-api drops its inbox, into the lobby's env file below; the role and
     # database are stacks/dbaas/modules/dbaas/inbox_db.tf. After a password
-    # change there, re-run this play so the URL follows.
+    # change there, re-run this play so the URLs follow.
     - name: Read the agent inbox's database password
       ansible.builtin.command: vault kv get -field=pg_inbox_password secret/viktor
       delegate_to: localhost
       become: false
-      register: devvm_tl_inbox_db_password
+      register: devvm_inbox_db_password
       changed_when: false
       check_mode: false
       no_log: true
       failed_when: >-
-        devvm_tl_inbox_db_password.rc != 0 or
-        (devvm_tl_inbox_db_password.stdout | trim | length) < 16
+        devvm_inbox_db_password.rc != 0 or
+        (devvm_inbox_db_password.stdout | trim | length) < 16
 
     # Replaces the file wholesale rather than editing a line into it: the
     # package owns /etc/terminal-lobby.conf and never touches this one, so this
@@ -6723,11 +6745,12 @@
           TELEMETRY_WRITE_KEY={{ (devvm_tl_write_keys.stdout | from_json)['terminal-lobby'] }}
           SENTRY_DSN={{ devvm_tl_sentry_dsn.stdout | trim }}
 
-          # The agent inbox's store (terminal-lobby ADR-0052): agent-api is the
-          # only client of the inbox database on the shared Postgres, reached
-          # through postgresql-lb. Without this line agent-api serves no
-          # inbox socket.
-          TL_INBOX_DATABASE_URL=postgres://inbox:{{ devvm_tl_inbox_db_password.stdout | trim | urlencode | replace('/', '%2F') }}@10.0.20.200:5432/inbox?sslmode=require
+          # The agent inbox's store (terminal-lobby ADR-0052), read by
+          # agent-api's inbox until the terminal-lobby release that hands it
+          # to agent-inbox (agent-inbox research R25); agent-inbox reads the
+          # same database from /etc/agent-inbox.conf. Without this line
+          # agent-api serves no inbox socket.
+          TL_INBOX_DATABASE_URL=postgres://inbox:{{ devvm_inbox_db_password.stdout | trim | urlencode | replace('/', '%2F') }}@10.0.20.200:5432/inbox?sslmode=require
 
       no_log: true
       notify: restart lobby services
@@ -7091,6 +7114,145 @@
         label: "agentmd@{{ item.0.name }}.{{ item.1 }}"
       when: not ansible_check_mode
 
+    # ---- agent-inbox (added 2027-01-02) ----------------------------------------
+    # The agent inbox's daemon (viktor/agent-inbox, its ADR-0001): the store,
+    # socket and rules behind `homelab inbox`, moved out of terminal-lobby's
+    # agent-api so that retiring the lobby leaves messaging working. It runs
+    # as its own system account, serves /run/agent-inbox/inbox.sock to every
+    # member (the caller is the connection's SO_PEERCRED uid), reads members
+    # from /etc/ttyd-user-map and is the only client of the inbox database.
+    # Delivery into T3 is not here: each member's user service
+    # agent-inbox-deliver runs `homelab inbox deliver` as that member, and
+    # t3-provision-users enables it for every member whose T3 runs.
+    # docs/runbooks/agent-inbox.md.
+    - name: Create the agent-inbox group
+      ansible.builtin.group:
+        name: agent-inbox
+        system: true
+        state: present
+
+    - name: Create the agent-inbox service account
+      ansible.builtin.user:
+        name: agent-inbox
+        group: agent-inbox
+        system: true
+        create_home: false
+        home: /var/lib/agent-inbox
+        shell: /usr/sbin/nologin
+        state: present
+
+    # root:agent-inbox 0640: the URL carries the database password, and other
+    # people have shells on this box. The password comes from the task that
+    # reads Vault secret/viktor pg_inbox_password, above the lobby env file.
+    - name: Give agent-inbox its database and metrics address
+      ansible.builtin.copy:
+        dest: /etc/agent-inbox.conf
+        owner: root
+        group: agent-inbox
+        mode: "0640"
+        content: |
+          # Managed by playbooks/devvm.yml. Local edits are overwritten.
+          #
+          # The inbox database on the shared Postgres, through postgresql-lb.
+          # Role and database: stacks/dbaas/modules/dbaas/inbox_db.tf.
+          AGENT_INBOX_DATABASE_URL=postgres://inbox:{{ devvm_inbox_db_password.stdout | trim | urlencode | replace('/', '%2F') }}@10.0.20.200:5432/inbox?sslmode=require
+
+          # /metrics for Prometheus job agent-inbox. The nftables table above
+          # admits this port from the Traefik nodes only.
+          AGENT_INBOX_METRICS_ADDR=10.0.10.10:{{ devvm_agent_inbox_metrics_port }}
+      no_log: true
+      notify: restart agent-inbox
+
+    # The pin is filled in from the release's checksums.txt. Without this a
+    # placeholder reaches get_url as a malformed checksum and fails with a
+    # message that does not say what to do.
+    - name: Refuse an agent-inbox pin without a real checksum
+      ansible.builtin.assert:
+        that:
+          - devvm_agent_inbox_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: >-
+          devvm_agent_inbox_sha256 is "{{ devvm_agent_inbox_sha256 }}", not a sha256.
+          Publish the agent-inbox {{ devvm_agent_inbox_version }} release, then copy
+          the linux_amd64 line of its checksums.txt into devvm_agent_inbox_sha256
+          (docs/runbooks/agent-inbox.md, "Release bump").
+        quiet: true
+
+    # check_mode: false on the folder and the download, for agentmd's reason
+    # above: with a checksum set, get_url fetches even in a dry run and then
+    # fails on a folder the dry run only pretended to create.
+    - name: Create the agent-inbox release folder
+      ansible.builtin.file:
+        path: "/usr/local/lib/agent-inbox/{{ devvm_agent_inbox_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: false
+
+    - name: Look for the unpacked agent-inbox
+      ansible.builtin.stat:
+        path: "/usr/local/lib/agent-inbox/{{ devvm_agent_inbox_version }}/agent-inbox"
+        get_checksum: false
+        get_mime: false
+      register: devvm_agent_inbox_unpacked
+
+    - name: Download agent-inbox
+      when: not devvm_agent_inbox_unpacked.stat.exists
+      ansible.builtin.get_url:
+        url: "https://github.com/ViktorBarzin/agent-inbox/releases/download/{{ devvm_agent_inbox_version }}/agent-inbox_{{ devvm_agent_inbox_version | regex_replace('^v', '') }}_linux_amd64.tar.gz"
+        dest: "/usr/local/lib/agent-inbox/{{ devvm_agent_inbox_version }}/agent-inbox.tar.gz"
+        checksum: "sha256:{{ devvm_agent_inbox_sha256 }}"
+        mode: "0644"
+      check_mode: false
+
+    - name: Unpack agent-inbox
+      ansible.builtin.unarchive:
+        src: "/usr/local/lib/agent-inbox/{{ devvm_agent_inbox_version }}/agent-inbox.tar.gz"
+        dest: "/usr/local/lib/agent-inbox/{{ devvm_agent_inbox_version }}"
+        remote_src: true
+        creates: "/usr/local/lib/agent-inbox/{{ devvm_agent_inbox_version }}/agent-inbox"
+
+    - name: Point agent-inbox at the pinned version
+      ansible.builtin.file:
+        src: "/usr/local/lib/agent-inbox/{{ devvm_agent_inbox_version }}/agent-inbox"
+        dest: /usr/local/bin/agent-inbox
+        state: link
+        force: true
+      notify: restart agent-inbox
+
+    - name: Install the agent-inbox unit
+      ansible.builtin.copy:
+        src: files/devvm/agent-inbox.service
+        dest: /etc/systemd/system/agent-inbox.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - reload systemd
+        - restart agent-inbox
+
+    # Installed for every user manager, enabled by nobody here:
+    # t3-provision-users enables it for each member whose T3 runs and
+    # disables it where T3 is off (agent-inbox research R21, R25).
+    - name: Install the agent-inbox delivery user unit
+      ansible.builtin.copy:
+        src: files/devvm/agent-inbox-deliver.service
+        dest: /etc/systemd/user/agent-inbox-deliver.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: reload user managers
+
+    # Skipped under --check: on a machine that has never had this applied the
+    # unit does not exist yet, and systemd cannot be asked about it.
+    - name: Enable and start agent-inbox
+      ansible.builtin.systemd_service:
+        name: agent-inbox.service
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
     # ---- Ansible (added 2026-12-23) ------------------------------------------
     # The release pinned in devvm_ansible_packages, in its own venv, with its
     # entry points in /usr/local/bin, which comes before /usr/bin for every
@@ -7301,6 +7463,16 @@
       ansible.builtin.systemd_service:
         name: docker
         state: restarted
+
+    # The inbox socket is gone for about a second; `homelab inbox` exits 3
+    # meanwhile, and open watches and each member's delivery watcher
+    # reconnect by themselves.
+    - name: restart agent-inbox
+      ansible.builtin.systemd_service:
+        name: agent-inbox.service
+        state: restarted
+        daemon_reload: true
+      when: not ansible_check_mode
 
     # The socket stays up, so the port is never released while the service
     # restarts.

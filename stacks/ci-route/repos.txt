@@ -8,6 +8,7 @@
 # which has no GitHub mirror to build on. A new repo joins with its line here
 # (docs/runbooks/ci-route.md, "Add a repo").
 viktor/Website
+viktor/agent-inbox
 viktor/agentmd
 viktor/app-stack
 viktor/app-template

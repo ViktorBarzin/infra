@@ -1,0 +1,45 @@
+groups:
+  - name: Agent inbox
+    # agent-inbox (viktor/agent-inbox, spec 001-agent-inbox) stores the
+    # messages people's agents send each other in the inbox database on the
+    # shared Postgres (stacks/dbaas inbox_db.tf, through postgresql-lb) and
+    # serves them on /run/agent-inbox/inbox.sock to `homelab inbox`. Each
+    # member with T3 runs a delivery watcher, the user service
+    # agent-inbox-deliver (`homelab inbox deliver`), that hands new messages
+    # to their T3. Prometheus job agent-inbox scrapes 10.0.10.10:8714.
+    # Runbook: docs/runbooks/agent-inbox.md.
+    rules:
+      - alert: AgentInboxDown
+        # agent_inbox_up is 1 while the socket serves and the daemon's last
+        # database ping succeeded. absent() covers a daemon that is stopped or
+        # whose metrics port is unreachable, which is also an outage: without
+        # the daemon no homelab inbox command works.
+        expr: |
+          agent_inbox_up{job="agent-inbox"} == 0
+            or absent(agent_inbox_up{job="agent-inbox"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent inbox is down: agents cannot message other people's agents"
+          description: "agent-inbox on the devvm is not serving, or its database does not answer, or Prometheus cannot reach its metrics on 10.0.10.10:8714. While it lasts every homelab inbox command fails with exit 3 and no message is delivered into T3. Check on the devvm: systemctl status agent-inbox; journalctl -u agent-inbox -n 50 (AGENT_INBOX_DATABASE_URL missing from /etc/agent-inbox.conf, a socket path in use, or a database error). Then the database: the pg-cluster-v18 primary, postgresql-lb 10.0.20.200:5432 from the devvm, and role inbox (password Vault secret/viktor pg_inbox_password, docs/agents/databases.md). Restart with sudo systemctl restart agent-inbox. Runbook: docs/runbooks/agent-inbox.md."
+      - alert: AgentInboxUndelivered
+        # ops.undelivered-alert: per recipient, the age of the oldest message
+        # to them that has no delivery row. The daemon reads it from the
+        # database every 30 s; 0 when nothing waits. Only a member whose
+        # delivery watcher is connected, or was within the last hour, counts:
+        # a watcher that crashes or restarts stays counted, one switched off
+        # with a parked T3 or t3_serve: false drops out an hour later, so the
+        # alert does not stay firing for a member nobody can deliver to. The
+        # daemon keeps that hour in memory only: after a daemon restart a
+        # member whose watcher is not connected drops out at once, so a
+        # watcher that stopped minutes before the restart does not alert. A
+        # watcher retries a T3 that does not answer without end while
+        # connected, so a stuck message shows here.
+        expr: agent_inbox_undelivered_oldest_seconds{job="agent-inbox"} > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An agent message to {{ $labels.recipient }} has waited {{ $value | humanizeDuration }} for delivery into T3"
+          description: "A message to {{ $labels.recipient }} has not been handed to their T3 for over 15 minutes, while their delivery watcher is connected or was within the last hour. Usually the watcher stopped or their T3 does not answer. On the devvm: sudo systemctl --user -M {{ $labels.recipient }}@ status agent-inbox-deliver t3code, and journalctl --user -M {{ $labels.recipient }}@ -u agent-inbox-deliver -n 50 (one line per delivery, or the t3 error it retries). A watcher stopped with status=2 lacks ~/.local/bin/t3; status=4 means a delivery that already reached T3 cannot be finished: t3 thread start printed no thread id, or the inbox refused to record the delivery; the journal's last line names which. Fix that cause before restarting, as each start delivers the message once more and opens another Inbox thread. If their T3 was switched off on purpose (roster parked or t3_serve: false), the alert clears by itself an hour after the watcher stopped. Runbook: docs/runbooks/agent-inbox.md, \"Undelivered messages\"."
