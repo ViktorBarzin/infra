@@ -139,9 +139,6 @@ module "app" {
     # Speedy waybills, the company and its contact-page phone.
     { name = "SHIPPING_SENDER_NAME", value = "Таткова Био Градина ЕООД" },
     { name = "SHIPPING_SENDER_PHONE", value = "+359899933172" },
-    # The old Shopify store by its own address: tatkovagradina.com is this
-    # shop after the switch, so an import from it would copy from itself.
-    { name = "CATALOG_SOURCE_URL", value = "https://nnjg0i-du.myshopify.com" },
     { name = "LISTMONK_URL", value = "http://listmonk.tatkovagradina.svc.cluster.local:9000" },
     { name = "LISTMONK_LIST_NAME", value = "Бюлетин" },
     { name = "LISTMONK_ADMIN_URL", value = "https://${local.listmonk_host}/admin" },
