@@ -75,6 +75,10 @@ To watch a screen from the devvm, connect a VNC client to `192.168.8.20:<5910+N>
 
 A new t3os release comes as a weekly Renovate pull request that moves `t3os_version` and `t3os_sha256` together (`docs/architecture/automated-upgrades.md`, "Pins outside stacks"). After the merge, run the agent section of the playbook.
 
+## Repos
+
+Nothing is cloned ahead of time. An agent clones the repo it needs into `~/code` of `wizard-agent` when it needs it, with the git credentials below. The devvm's `~/code` is not mirrored, so a thread started on the Precision from a T3 app starts without a project until one is cloned and added.
+
 ## Credentials
 
 `wizard-agent` gets wizard's devvm credential set, restored by the playbook from Vault with the operator's admin token. No value is in the repo.
