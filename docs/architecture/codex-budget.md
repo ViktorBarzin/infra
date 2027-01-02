@@ -94,13 +94,13 @@ If step 2 fails with a sign-in error, the refresh token is no longer valid. The 
 
 ## Failure modes
 
-The Loki alert `CodexBudgetReadingsStale` (warning) fires when `codex-budget-read.service` logs no successful Reading for 2 hours. That covers a stopped timer, an expired sign-in and a Stop.
+The Loki alert `CodexBudgetReadingsStale` (warning) fires when `codex-budget-read.service` logs neither a successful Reading nor an expired-sign-in skip for 2 hours. That covers a stopped timer and a Stop. An expired sign-in does not fire it: the sign-in expires only while nobody uses Codex, and Codex renews it on next use.
 
 | What fails | What an operator sees | Effect |
 |---|---|---|
 | The Reader timer stops | `homelab codex budget` takes its own Reading; the history has gaps | The burndown has missing points |
 | A Reading fails once | The view shows the failure reason | The next timer run tries again |
-| The access token has expired | `codex budget read` prints "skipped: the shared sign-in expired" and exits 0, so systemd shows no failure | No Readings until someone uses Codex. See "After the sign-in expires" |
+| The access token has expired | `codex budget read` prints "skipped: the shared sign-in expired" and exits 0, so systemd shows no failure | No Readings until someone uses Codex; no alert. See "After the sign-in expires" |
 | 401, 403 or 429 | A Stop, an issue labelled `broken`, and "Readings stopped after HTTP ..." in the view | No Readings until an admin clears the Stop |
 | `auth.json` or its lock is 0600 again | `stat` shows mode 600. Codex for other users says it is not signed in, or fails to save a renewed token | `codex-shared-perms.path` is not running. Run `systemctl status codex-shared-perms.path` |
 

@@ -1438,15 +1438,17 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # The Codex usage Readings (specs/001-codex-budget) are the
               # history behind `homelab codex budget` and the burndown; a dead
               # reader leaves gaps. The reader timer runs every 30 min and prints
-              # "reading: ..." on success; 2h without one covers a stopped timer,
-              # an expired shared sign-in (it prints "skipped: ...") and a Stop
+              # "reading: ..." on success. An expired shared sign-in prints
+              # "skipped: the shared sign-in expired ..." and counts as healthy:
+              # it only happens while nobody uses Codex, and Codex renews it on
+              # next use. 2h with neither line covers a stopped timer and a Stop
               # (which also files its own issue).
               alert  = "CodexBudgetReadingsStale"
-              expr   = "absent_over_time({job=\"devvm-journal\", unit=\"codex-budget-read.service\"} |= \"reading: \" [2h]) == 1"
+              expr   = "absent_over_time({job=\"devvm-journal\", unit=\"codex-budget-read.service\"} |~ \"reading: |skipped: the shared sign-in expired\" [2h]) == 1"
               for    = "0m"
               labels = { severity = "warning" }
               annotations = {
-                summary     = "Codex budget reader has taken no Reading for 2h"
+                summary     = "Codex budget reader has run no healthy Reading for 2h"
                 description = "codex-budget-read.service on the devvm has not logged a successful Reading in 2h, so the Codex usage history has a gap. On the devvm: homelab codex budget; journalctl -u codex-budget-read.service; systemctl list-timers codex-budget-read.timer. After a 401/403/429 Stop, fix the cause and run homelab codex budget --clear-stop."
                 runbook     = "docs/architecture/codex-budget.md"
               }
