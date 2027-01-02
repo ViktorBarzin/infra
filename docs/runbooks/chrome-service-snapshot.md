@@ -46,6 +46,8 @@ Claude sessions per user, isolated by `--isolated`), wired into their Claude in
   `/usr/local/bin/tl-browser`) is a default of
   `scripts/workstation/agent-hooks/mcp-policy.json`, added once to each user's
   `~/.agents/mcp.json` and copied to Claude, Codex and Pi by `mcp_sync.py`.
+  The policy's `superseded` list replaces an old `http://localhost:<port>/mcp`
+  entry for the shared server with it, and `playwright-shared` is retired.
   `t3-provision-users.sh` `install_playwright()` only reads it, and
   `systemctl enable --now`s the system instances. Idempotent; never restarts a
   running instance.

@@ -481,3 +481,52 @@ def test_concurrent_run_waits_for_the_lock(home):
     out, err = proc.communicate(timeout=60)
     assert proc.returncode == 0, err
     assert (home / ".agents" / "mcp.json").exists()
+
+
+LEGACY_PLAYWRIGHT = {"type": "http", "url": "http://localhost:8933/mcp"}
+TL_BROWSER = {"type": "stdio", "command": "/usr/local/bin/tl-browser"}
+
+
+def legacy_playwright_home(home):
+    """A home synced before tl-browser: the source, Claude and Codex all hold the
+    old http entry for the per-user shared server, and Codex also has the
+    `playwright-shared` entry for it. The playwright default is already seeded."""
+    (home / ".agents").mkdir()
+    shared = {"url": "http://localhost:8933/mcp"}
+    (home / ".agents" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"playwright": LEGACY_PLAYWRIGHT, "playwright-shared": shared}}))
+    (home / ".agents" / ".mcp-synced.json").write_text(json.dumps(
+        {"version": 1, "claude": ["playwright", "playwright-shared"],
+         "codex": ["playwright", "playwright-shared"], "seededDefaults": ["context7", "playwright"]}))
+    (home / ".claude.json").write_text(json.dumps(
+        {"mcpServers": {"playwright": LEGACY_PLAYWRIGHT, "playwright-shared": {"type": "http", **shared}}}))
+    (home / ".codex" / "config.toml").write_text(
+        '[mcp_servers.playwright-shared]\nurl = "http://localhost:8933/mcp"\n\n'
+        '[mcp_servers.playwright]\nurl = "http://localhost:8933/mcp"\n')
+
+
+def test_a_superseded_default_form_is_replaced_everywhere(home):
+    legacy_playwright_home(home)
+    r = run(home)
+    assert r.returncode == 0, r.stderr
+    assert source(home)["playwright"] == TL_BROWSER
+    assert claude(home)["playwright"] == {**TL_BROWSER, "args": [], "env": {}}
+    assert codex(home)["playwright"] == {"command": "/usr/local/bin/tl-browser"}
+    for where in (source(home), claude(home), codex(home)):
+        assert "playwright-shared" not in where
+    assert r.stdout.splitlines()[:2] == ["source: removed retired playwright-shared",
+                                         "source: replaced superseded playwright with the default"]
+    assert "claude: updated playwright" in r.stdout and "codex: updated playwright" in r.stdout
+    assert run(home).stdout == ""
+
+
+def test_a_playwright_entry_the_user_chose_is_kept(home):
+    assert run(home).returncode == 0
+    servers = source(home)
+    for own in ({"url": "https://browser.example/mcp"}, {"command": "/home/u/bin/my-browser"}):
+        servers["playwright"] = own
+        write_source(home, servers)
+        r = run(home)
+        assert r.returncode == 0, r.stderr
+        assert "superseded" not in r.stdout
+        assert source(home)["playwright"] == own

@@ -17,9 +17,12 @@ Rules, in order, under flock ~/.agents/.mcp.lock:
      values: a rebuilt home's ~/.claude.json comes back from the session
      store with its secrets dropped, while the mcp-secrets fill may have put
      them back into Codex only.
-  3. A policy default is added to the source once; a deleted default stays
+  3. A source entry that matches a form the policy marks as superseded by a
+     default (a url regex under `superseded`) is replaced with that default,
+     so an entry written by an older setup moves to the new one.
+  4. A policy default is added to the source once; a deleted default stays
      deleted.
-  4. Every enabled source server is written to each harness that can express
+  5. Every enabled source server is written to each harness that can express
      it. A name the last sync wrote that is no longer in the source, or is
      enabled:false there, is removed from the harness. A server a harness
      cannot express is skipped for that harness with a warning and is never
@@ -121,9 +124,24 @@ def load_policy():
     if doc is None:
         raise SyncError(f"{POLICY_FILE} is missing")
     defaults, retired = doc.get("defaults", {}), doc.get("retired", [])
-    if not isinstance(defaults, dict) or not isinstance(retired, list):
-        raise SyncError(f"{POLICY_FILE}: defaults must be an object and retired a list")
-    return defaults, set(retired)
+    superseded = doc.get("superseded", {})
+    if not isinstance(defaults, dict) or not isinstance(retired, list) or not isinstance(superseded, dict):
+        raise SyncError(f"{POLICY_FILE}: defaults and superseded must be objects and retired a list")
+    patterns = {}
+    for name, urls in superseded.items():
+        if name not in defaults or not isinstance(urls, list):
+            raise SyncError(f"{POLICY_FILE}: superseded.{name} must be a list and name a default")
+        try:
+            patterns[name] = [re.compile(url) for url in urls]
+        except re.error as e:
+            raise SyncError(f"{POLICY_FILE}: superseded.{name}: bad regex ({e})") from e
+    return defaults, set(retired), patterns
+
+
+def is_superseded(entry, patterns):
+    """True for a url entry whose url fully matches one of patterns."""
+    url = entry.get("url")
+    return "command" not in entry and isinstance(url, str) and any(p.fullmatch(url) for p in patterns)
 
 
 # ---------------------------------------------------------------- translators
@@ -536,7 +554,7 @@ def lock(paths):
 
 def sync(paths, dry_run, claude_bin):
     say = (lambda line: print(f"[dry-run] {line}")) if dry_run else print
-    defaults, retired = load_policy()
+    defaults, retired, superseded = load_policy()
 
     source_doc = read_json(paths.source, "MCP source")
     servers_of(source_doc, paths.source)
@@ -575,6 +593,10 @@ def sync(paths, dry_run, claude_bin):
         label, entry = max(found, key=lambda c: secret_weight(c[1])) if not trust_state else found[0]
         servers[name] = entry
         say(f"source: imported {name} from {label}")
+    for name, patterns in superseded.items():
+        if name in servers and is_superseded(servers[name], patterns):
+            servers[name] = copy.deepcopy(defaults[name])
+            say(f"source: replaced superseded {name} with the default")
     for name, entry in defaults.items():
         if name in seeded:
             continue

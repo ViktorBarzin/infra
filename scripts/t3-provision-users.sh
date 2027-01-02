@@ -1084,9 +1084,11 @@ install_user_claude_native() {
 # tl-browser existed it was an http entry for the shared per-user
 # playwright-mcp@ server on PLAYWRIGHT_PORT. That http form has no default:
 # the port differs per user, which a machine-wide policy cannot say, and the
-# playbook installs terminal-lobby on every devvm. The shared server stays up
-# only while a Claude process that read an old http entry is still running,
-# see playwright_stdio_settled.
+# playbook installs terminal-lobby on every devvm. The policy's `superseded`
+# list makes mcp_sync.py replace an old http://localhost:<port>/mcp entry with
+# tl-browser, and `retired` removes the old `playwright-shared` entry for the
+# same server. The shared server stays up only while a Claude process that
+# read an old http entry is still running, see playwright_stdio_settled.
 install_playwright() {
   local user="$1" home port
   local tl_browser="${TL_BROWSER_BIN:-/usr/local/bin/tl-browser}"

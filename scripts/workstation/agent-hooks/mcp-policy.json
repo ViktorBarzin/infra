@@ -8,5 +8,8 @@
       "url": "https://mcp.context7.com/mcp"
     }
   },
-  "retired": ["tl-inbox", "ha", "claude_memory"]
+  "superseded": {
+    "playwright": ["http://localhost:[0-9]+/mcp"]
+  },
+  "retired": ["tl-inbox", "ha", "claude_memory", "playwright-shared"]
 }
