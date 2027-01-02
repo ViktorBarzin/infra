@@ -6745,13 +6745,6 @@
           TELEMETRY_WRITE_KEY={{ (devvm_tl_write_keys.stdout | from_json)['terminal-lobby'] }}
           SENTRY_DSN={{ devvm_tl_sentry_dsn.stdout | trim }}
 
-          # The agent inbox's store (terminal-lobby ADR-0052), read by
-          # agent-api's inbox until the terminal-lobby release that hands it
-          # to agent-inbox (agent-inbox research R25); agent-inbox reads the
-          # same database from /etc/agent-inbox.conf. Without this line
-          # agent-api serves no inbox socket.
-          TL_INBOX_DATABASE_URL=postgres://inbox:{{ devvm_inbox_db_password.stdout | trim | urlencode | replace('/', '%2F') }}@10.0.20.200:5432/inbox?sslmode=require
-
       no_log: true
       notify: restart lobby services
 

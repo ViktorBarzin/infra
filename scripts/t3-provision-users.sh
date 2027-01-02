@@ -2632,6 +2632,19 @@ homelab_cli_src() {
     echo "$WORKSTATION_DIR/../../cli"
   fi
 }
+# restart_inbox_delivery: the agent inbox's delivery watchers
+# (agent-inbox-deliver, `homelab inbox deliver`) run for as long as their user
+# manager does, so after a rebuild each running one is restarted onto the new
+# binary. try-restart leaves stopped ones stopped.
+restart_inbox_delivery() {
+  local unit uid name
+  for unit in $(systemctl list-units --type=service --state=running --no-legend --plain 'user@*.service' | awk '{print $1}'); do
+    uid="${unit#user@}"; uid="${uid%.service}"
+    name="$(getent passwd "$uid" | cut -d: -f1)"
+    [[ -n "$name" ]] || continue
+    systemctl --user -M "$name@" try-restart agent-inbox-deliver.service >/dev/null 2>&1 || true
+  done
+}
 build_homelab_cli() {
   local src dst=/usr/local/bin/homelab
   src="$(homelab_cli_src)"
@@ -2686,6 +2699,7 @@ build_homelab_cli() {
         go build -buildvcs=false -ldflags "-X main.version=$want" -o "$tmp" .) \
       && chmod 0755 "$tmp" && mv -f "$tmp" "$dst"; then
     log "homelab CLI rebuilt (${have:-absent} -> $want)"
+    restart_inbox_delivery
   else
     rm -f "$tmp"
     log "WARN: homelab CLI build failed (${have:-absent} -> $want); keeping deployed binary"
@@ -3123,11 +3137,32 @@ install_t3_user_service() {
     && log "installed the T3 user service for $u" || log "WARN: 't3 service install' failed for $u"
 }
 # stop_t3 USER: a parked user, or t3_serve: false. Stopped, not uninstalled,
-# so unparking brings back the same instance.
+# so unparking brings back the same instance. The agent inbox's delivery
+# watcher goes with it: it has no T3 to deliver to.
 stop_t3() {
   local u="$1"
   if t3_user_service_available && t3u_installed "$u"; then
+    run systemctl --user -M "$u@" disable --now agent-inbox-deliver.service >/dev/null 2>&1 || true
     run systemctl --user -M "$u@" disable --now t3code.service >/dev/null 2>&1 || true
+  fi
+}
+# install_inbox_delivery USER: the agent inbox's delivery watcher, the user
+# service agent-inbox-deliver (`homelab inbox deliver`), enabled and running
+# in the user's own manager for every user whose T3 runs, so delivery runs as
+# that person (agent-inbox research R21, docs/runbooks/agent-inbox.md).
+# playbooks/devvm.yml installs the unit file for every user manager; stop_t3
+# disables it with T3. `enable --now` also starts a watcher that exited.
+install_inbox_delivery() {
+  local u="$1" unit=agent-inbox-deliver.service
+  local file="${INBOX_DELIVER_UNIT_FILE:-/etc/systemd/user/agent-inbox-deliver.service}"
+  { t3_user_service_available && t3u_installed "$u"; } || return 0
+  [[ -f "$file" ]] || { log "agent inbox delivery for $u waits for $file (playbooks/devvm.yml)"; return 0; }
+  t3u_ctl "$u" is-enabled --quiet "$unit" && t3u_ctl "$u" is-active --quiet "$unit" && return 0
+  if [[ "$DRY_RUN" == 1 ]]; then log "[dry-run] would enable --now $unit for $u"; return 0; fi
+  if t3u_ctl "$u" enable --now "$unit" >/dev/null 2>&1; then
+    log "agent inbox delivery enabled for $u"
+  else
+    log "WARN: $unit of $u did not start (systemctl --user -M $u@ status agent-inbox-deliver)"
   fi
 }
 # --- end t3 user service ---
@@ -3183,6 +3218,7 @@ while IFS=$'\t' read -r os_user port; do
   id "$os_user" >/dev/null 2>&1 && install_t3_defaults "$os_user"
   id "$os_user" >/dev/null 2>&1 || continue
   install_t3_user_service "$os_user" "$port"
+  install_inbox_delivery "$os_user"
 done < <(jq -r '.ports | to_entries[] | [.key, .value] | @tsv' "$desired_file")
 
 # 5c) per-user playwright-mcp (ALL tiers incl. admin): write the sticky
@@ -3346,6 +3382,7 @@ if [[ -s "$applied_snapshot" ]]; then
     # a person added back gets it reinstalled by step 5.
     if t3_user_service_available && t3u_installed "$gone"; then
       log "cut: $gone — t3 service uninstall"
+      run systemctl --user -M "$gone@" disable --now agent-inbox-deliver.service >/dev/null 2>&1 || true
       [[ "$DRY_RUN" == 1 ]] || t3u_as "$gone" "$(t3u_cli "$gone")" service uninstall --base-dir "$(t3u_home "$gone")/.t3" >/dev/null 2>&1 || true
     fi
     run passwd -l "$gone" >/dev/null 2>&1 || true

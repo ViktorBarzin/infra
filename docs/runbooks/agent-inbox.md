@@ -85,21 +85,9 @@ With the switch on, an Inbox thread reads and answers the message and asks its p
 thread before it changes anything, edits a file or messages a third person. With it off, and for
 any other owner thread, the prompt says to show the message and reply only when told.
 
-Before 2027-01 the switch was Terminal Lobby's `notify.autoAnswer` pref, in
-`/var/lib/tmux-api/prefs/<member>.json`. The inbox does not read it, and a member with no row in
-`inbox_member_setting` is on. The cutover therefore copies each explicit `false` across. Run
-this after the Terminal Lobby release that removes the panel switch, and before
-`t3-provision-users` enables any `agent-inbox-deliver` (agent-inbox research R25, between steps 2 and 3):
-
-```sh
-sudo sh -c 'for f in /var/lib/tmux-api/prefs/*.json; do
-  [ "$(jq -r .notify.autoAnswer "$f")" = false ] || continue
-  u=$(basename "$f" .json); echo "$u: off"
-  sudo -u "$u" homelab inbox auto-answer off
-done'
-```
-
-Each member it names then reads `off` from `sudo -u <member> homelab inbox auto-answer`.
+Before 2027-01 the switch was Terminal Lobby's `notify.autoAnswer` pref. No member had set it
+off when the inbox moved, so nothing was copied; a member with no row in
+`inbox_member_setting` is on.
 
 ## Checks
 

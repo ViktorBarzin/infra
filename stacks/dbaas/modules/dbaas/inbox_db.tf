@@ -41,9 +41,9 @@ resource "null_resource" "pg_inbox" {
   # (/proc/<pid>/environ is 0400). The shell doubles its single quotes with
   # sed reading stdin, and its printf builtin writes the ALTER ROLE line into
   # psql's stdin.
-  # CONNECTION LIMIT 8: agent-inbox's pgx pool of 3, plus terminal-lobby
-  # agent-api's pool of 3 while both run on this database during the cutover
-  # (agent-inbox research R25), four members and tens of messages a day
+  # CONNECTION LIMIT 8: agent-inbox's pgx pool of 3, room for a second pool
+  # while a restart overlaps the old process, and a person running psql as
+  # the role; four members and tens of messages a day
   # (docs/agents/databases.md, connection budget). agent-inbox creates its
   # tables at start from embedded migrations, as owner.
   provisioner "local-exec" {

@@ -179,10 +179,7 @@ duration. To lift a ban on a legitimate caller:
 
 The agent inbox is its own service, `agent-inbox`, on the socket `/run/agent-inbox/inbox.sock`:
 runbook [agent-inbox.md](agent-inbox.md). It left agent-api so that retiring the lobby leaves
-messaging working (agent-inbox ADR-0001). Until the terminal-lobby release that deletes agent-api's
-inbox and tmux-api's delivery (agent-inbox research R25, step 3), agent-api still serves the old
-socket `/run/agent-api/inbox.sock` from the same database and tmux-api still delivers into T3;
-`homelab inbox` already uses the new socket.
+messaging working (agent-inbox ADR-0001).
 
 The lobby's sidebar bell reads the inbox as the signed-in person: tmux-api serves it under
 `/api/sessions/inbox/` and reaches the socket through a child
