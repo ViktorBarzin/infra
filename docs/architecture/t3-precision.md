@@ -1,6 +1,6 @@
 # The Precision linked environment
 
-wizard's T3 on the devvm is linked to a T3 server on the Dell Precision 5530 in London, so his agents can run threads on a Linux machine of their own, with a GPU and a private desktop per session. In T3 it is the environment "Precision": a delegated task or `t3_thread_launch` with its `environmentId` runs there. The laptop is off by default; `homelab precision on` wakes it and `homelab precision off` switches it off. Decision: ADR-0071. The Windows sibling is `docs/architecture/t3-windows.md`.
+wizard's T3 on the devvm is linked to a T3 server on the Dell Precision 5530 in London, so wizard's agents can run threads on a Linux machine of their own, with a GPU and a private desktop per session. In T3 it is the environment "Precision": a delegated task or `t3_thread_launch` with its `environmentId` runs there. The laptop is off by default; `homelab precision on` wakes it and `homelab precision off` switches it off. Decision: ADR-0071. The Windows sibling is `docs/architecture/t3-windows.md`.
 
 The Precision keeps its other roles: it is the Physical node and Opportunistic worker `dell-worker` (ADR-0045, `docs/runbooks/physical-node.md`) and the Island of a Maintenance window (`docs/architecture/maintenance-window.md`). The Linked environment runs on the same worker Ubuntu, and when the laptop is on it joins the cluster as before.
 
