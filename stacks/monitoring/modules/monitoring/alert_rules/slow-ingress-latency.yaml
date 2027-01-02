@@ -305,9 +305,21 @@ groups:
         # x-set-response-status-code: 502, which is how its Saved-page and
         # error-page checks fake an outage. On 2026-12-27 those checks sent
         # 9 such requests in 12 h and no 200, and the rule fired on them.
+        #
+        # The Precision's T3 routes (t3code-t3-precision-*, stacks/t3code
+        # precision.tf) are left out of the general arms and have their own
+        # 30m arm that holds only while node dell-worker is Ready. The laptop
+        # is off by default (`homelab precision on|off`, ADR-0071) and every
+        # route answers 502 while it is off, but wizard's T3 desktop app
+        # keeps asking for /.well-known/t3/environment about once a minute.
+        # On 2027-01-02 the laptop went off at ~12:40 (node NotReady, the
+        # 2xx stopped) and the app's 502s fired the rule from 16:11, with 42
+        # x 502 and 4 x 499 in 12h. In the 2 days before, every 2xx on these
+        # routes came while the node was Ready and every 502 while it was
+        # not. A T3 server that fails on a running laptop still fires.
         expr: |
           (
-            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|echo-failover-canary-.*|headscale-headscale-derp-.*"}[30m])) >= 5
+            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|echo-failover-canary-.*|headscale-headscale-derp-.*|t3code-t3-precision-.*"}[30m])) >= 5
             unless on(service)
             sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[30m])) > 0
           )
@@ -323,7 +335,17 @@ groups:
           )
           or
           (
-            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|echo-failover-canary-.*|headscale-headscale-derp-.*|meshcentral-meshcentral-80@kubernetes"}[12h])) >= 5
+            (
+              sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service=~"t3code-t3-precision-.*", service!~"t3code-.*-native-ws-.*"}[30m])) >= 5
+              unless on(service)
+              sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[30m])) > 0
+            )
+            and on()
+            max(kube_node_status_condition{node="dell-worker", condition="Ready", status="true"}) == 1
+          )
+          or
+          (
+            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|echo-failover-canary-.*|headscale-headscale-derp-.*|t3code-t3-precision-.*|meshcentral-meshcentral-80@kubernetes"}[12h])) >= 5
             unless on(service)
             sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[12h])) > 0
           )

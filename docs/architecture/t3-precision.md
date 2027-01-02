@@ -125,7 +125,7 @@ In the app, "Add to another machine" with the URL `https://t3-precision.viktorba
 
 | Symptom | Check |
 |---|---|
-| `t3-precision.viktorbarzin.me` answers 502 | the laptop is off or still booting: `homelab precision status`, then `homelab precision on`. `ServiceMostly5xx` skips these routes while node `dell-worker` is not Ready, so a T3 app that keeps polling the switched-off laptop raises no alert |
+| `t3-precision.viktorbarzin.me` answers 502 | the laptop is off or still booting: `homelab precision status`, then `homelab precision on`. `ServiceMostly5xx` and `IngressUpstreamDown` skip these routes while node `dell-worker` is not Ready, so a T3 app that keeps polling the switched-off laptop raises no alert |
 | `on` times out on node Ready | the GRUB default and the Tang unlock (`docs/runbooks/physical-node.md`, "Offline and back") |
 | Node Ready, T3 does not answer | the State volume is closed, so the home is not mounted and `user@1001.service` waits: `findmnt /home/wizard-agent`, `systemctl status user@1001.service`, then `journalctl --user -M wizard-agent@ -u t3code` |
 | `off` refuses with running turns | a thread still runs there; wait for it or stop it in T3. `status` lists them |

@@ -347,7 +347,12 @@ from start to finish, so it also counts:
   (`echo-failover-canary-*`, `stacks/echo`) is left out of both arms: it
   answers 502 on purpose to any request carrying
   `x-set-response-status-code: 502`, which is how the Saved-page and
-  error-page checks fake an outage.
+  error-page checks fake an outage. The Precision's T3 routes
+  (`t3code-t3-precision-*`, `stacks/t3code/precision.tf`) have their own 30m
+  arm that holds only while node `dell-worker` is Ready (2027-01-02): the
+  laptop is off by default, every route answers 502 then, and a T3 app that
+  has it added keeps polling it about once a minute. A T3 server that fails
+  on a running laptop still fires.
 - **No backend at all.** A route whose service has no Ready pod gets its 503
   from Traefik before any service request, so it shows on
   `traefik_router_requests_total` only and none of the service-based rules
