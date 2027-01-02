@@ -169,6 +169,10 @@ class User:
     # provisioner writes the user's Langfuse project keys on; off takes them
     # out again, so nothing is sent.
     session_viewer: bool = False
+    # The person's Forgejo login. The provisioner keeps a PAT for it in
+    # ~/.git-credentials with FORGEJO_PAT_SCOPES (t3-provision-users.sh,
+    # ensure_forgejo_pat), minting a new one when the scopes fall short.
+    forgejo_user: str | None = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +207,7 @@ class Account:
     agents_repo: str | None = None
     dotfiles: str | None = None
     full_name: str | None = None
+    forgejo_user: str | None = None
 
 
 @dataclass(frozen=True)
@@ -275,6 +280,14 @@ def _parse_user(os_user: str, spec: dict) -> User:
         raise RosterError(
             f"user {os_user!r}: agents_repo must be a Forgejo owner/name, "
             f"got {agents_repo!r}"
+        )
+    forgejo_user = spec.get("forgejo_user")
+    if forgejo_user is not None and not (
+        isinstance(forgejo_user, str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,38}", forgejo_user)
+    ):
+        raise RosterError(
+            f"user {os_user!r}: forgejo_user must be a Forgejo login, got {forgejo_user!r}"
         )
     dotfiles = spec.get("dotfiles")
     if dotfiles is not None and not _is_owned_repo(dotfiles):
@@ -381,6 +394,7 @@ def _parse_user(os_user: str, spec: dict) -> User:
         full_name=full_name,
         agent_pool=agent_pool,
         session_viewer=session_viewer,
+        forgejo_user=forgejo_user,
     )
 
 
@@ -642,6 +656,7 @@ def derive_desired_state(
             agents_repo=u.agents_repo,
             dotfiles=u.dotfiles,
             full_name=u.full_name,
+            forgejo_user=u.forgejo_user,
         )
         for u in roster.users.values()
     }
@@ -903,6 +918,7 @@ def _desired_state_to_dict(ds: DesiredState) -> dict:
                 "agents_repo": a.agents_repo,
                 "dotfiles": a.dotfiles,
                 "full_name": a.full_name,
+                "forgejo_user": a.forgejo_user,
             }
             for name, a in ds.accounts.items()
         },
