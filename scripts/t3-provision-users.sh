@@ -633,6 +633,112 @@ restore_user_credentials() {  # restore_user_credentials USER
   fi
 }
 
+# ---- each person's Forgejo PAT (2027-01-02) ---------------------------------
+# A roster row with `forgejo_user` gets a PAT for that login in
+# ~/.git-credentials carrying every scope in FORGEJO_PAT_SCOPES: write:repository
+# for clones and pushes, write:issue for file-issue, write:user for `cloud new`,
+# which creates a repo the person owns. PATs used to be minted by hand with
+# whatever scopes the minter picked, so agents met 403s mid-task (emo had no
+# issue scope, Anca no user scope). On an admin run this looks the PAT up among
+# the login's tokens by its last eight characters; when it is missing, unknown
+# or short of a scope, it mints a new one, writes it in place of the old line,
+# stores the file in Vault (workstation-creds capture) and revokes the old
+# token. The daily run has no admin Vault token and changes nothing.
+#
+# The Forgejo admin API needs an admin token, and none is kept: the first user
+# that needs one mints a write:admin token for FORGEJO_ADMIN_USER through the
+# Forgejo CLI in the pod (the admin kubeconfig), and the EXIT trap revokes it.
+# It never goes on a command line: curl reads it from stdin.
+FORGEJO_PAT_SCOPES="write:issue,write:repository,write:user"
+FORGEJO_ADMIN_USER="${FORGEJO_ADMIN_USER:-viktor}"
+FORGEJO_ADMIN_TOKEN=""
+FORGEJO_ADMIN_TOKEN_NAME=""
+FORGEJO_ADMIN_STATE=""   # "" not tried, ok, or off
+
+forgejo_admin_begin() {  # 0 once FORGEJO_ADMIN_TOKEN holds a live admin token
+  case "$FORGEJO_ADMIN_STATE" in ok) return 0 ;; off) return 1 ;; esac
+  FORGEJO_ADMIN_STATE=off
+  if ! vault_admin token lookup >/dev/null 2>&1; then
+    log "Forgejo PAT check skipped: no admin Vault token (expected on the scheduled run)"
+    return 1
+  fi
+  FORGEJO_ADMIN_TOKEN_NAME="devvm-provisioner-$(date -u +%Y%m%d%H%M%S)-$$"
+  FORGEJO_ADMIN_TOKEN="$(KUBECONFIG="$ADMIN_KUBECONFIG" kubectl --request-timeout=30s -n forgejo \
+    exec deploy/forgejo -- su -s /bin/sh git -c \
+    "forgejo admin user generate-access-token --username $FORGEJO_ADMIN_USER --token-name $FORGEJO_ADMIN_TOKEN_NAME --scopes write:admin --raw" \
+    2>/dev/null | tail -n 1)"
+  if [[ ! "$FORGEJO_ADMIN_TOKEN" =~ ^[0-9a-f]{40}$ ]]; then
+    FORGEJO_ADMIN_TOKEN=""
+    log "WARN: could not mint a Forgejo admin token -> Forgejo PAT check skipped"
+    return 1
+  fi
+  FORGEJO_ADMIN_STATE=ok
+}
+
+forgejo_admin_api() {  # forgejo_admin_api METHOD PATH [JSON]: the response body
+  local args=(-fsS --max-time 30 -X "$1" "$FORGEJO_BASE/api/v1$2" -K -)
+  [[ -n "${3:-}" ]] && args+=(-H 'Content-Type: application/json' --data-binary "$3")
+  curl "${args[@]}" <<<"header = \"Authorization: token $FORGEJO_ADMIN_TOKEN\""
+}
+
+forgejo_admin_end() {  # revoke the run's admin token; called from the EXIT trap
+  [[ "$FORGEJO_ADMIN_STATE" == ok ]] || return 0
+  forgejo_admin_api DELETE "/admin/users/$FORGEJO_ADMIN_USER/tokens/$FORGEJO_ADMIN_TOKEN_NAME" >/dev/null \
+    || log "WARN: could not revoke Forgejo token $FORGEJO_ADMIN_TOKEN_NAME of $FORGEJO_ADMIN_USER; delete it in Forgejo"
+  FORGEJO_ADMIN_STATE="" FORGEJO_ADMIN_TOKEN=""
+}
+
+ensure_forgejo_pat() {  # ensure_forgejo_pat USER
+  local user="$1" login home file host prefix creds="" tok="" tokens cur="" missing name new newtok out
+  login="$(jq -r --arg u "$user" '.accounts[$u].forgejo_user // empty' "$desired_file")"
+  [[ -n "$login" ]] || return 0
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" ]] || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] Forgejo PAT scopes ($FORGEJO_PAT_SCOPES) -> $user as $login"; return 0; fi
+  forgejo_admin_begin || return 0
+  file="$home/.git-credentials" host="${FORGEJO_BASE#https://}" prefix="https://$login:"
+  [[ -f "$file" ]] && creds="$(runuser -u "$user" -- cat "$file" 2>/dev/null)"
+  tok="$(awk -v p="$prefix" -v h="@$host" 'index($0, p) == 1 && (substr($0, length($0) - length(h) + 1) == h || substr($0, length($0) - length(h)) == h "/") {
+    t = substr($0, length(p) + 1); sub(/@[^@]*$/, "", t); print t; exit }' <<<"$creds")"
+  if ! tokens="$(forgejo_admin_api GET "/admin/users/$login/tokens?limit=50")"; then
+    log "WARN: could not list the Forgejo tokens of $login -> PAT check skipped for $user"
+    return 0
+  fi
+  [[ ${#tok} -ge 8 ]] && cur="$(jq -c --arg l8 "${tok: -8}" 'map(select(.token_last_eight == $l8)) | .[0] // empty' <<<"$tokens")"
+  if [[ -n "$cur" ]]; then
+    missing="$(jq -r --arg want "$FORGEJO_PAT_SCOPES" '($want | split(",")) - .scopes | join(",")' <<<"$cur")"
+    [[ -z "$missing" ]] && return 0
+    log "Forgejo PAT of $user ($login) lacks $missing -> minting a new one"
+  else
+    log "Forgejo PAT of $user ($login) is missing or unknown to Forgejo -> minting a new one"
+  fi
+  name="devvm-git-$(date -u +%Y%m%d%H%M%S)"
+  new="$(forgejo_admin_api POST "/admin/users/$login/tokens" \
+    "$(jq -nc --arg n "$name" --arg s "$FORGEJO_PAT_SCOPES" '{name: $n, scopes: ($s | split(","))}')")" || new=""
+  newtok="$(jq -r '.sha1 // empty' <<<"$new" 2>/dev/null)"
+  if [[ ! "$newtok" =~ ^[0-9a-f]{40}$ ]]; then
+    log "WARN: could not mint a Forgejo PAT for $login"
+    return 0
+  fi
+  if ! { awk -v p="$prefix" -v h="@$host" 'NF && !(index($0, p) == 1 && (substr($0, length($0) - length(h) + 1) == h || substr($0, length($0) - length(h)) == h "/"))' <<<"$creds"
+         printf 'https://%s:%s@%s\n' "$login" "$newtok" "$host"; } | write_as "$user" 0600 "$file"; then
+    log "WARN: could not write $user's ~/.git-credentials; revoking the new PAT $name"
+    forgejo_admin_api DELETE "/admin/users/$login/tokens/$name" >/dev/null || true
+    return 0
+  fi
+  log "wrote a Forgejo PAT $name ($FORGEJO_PAT_SCOPES) -> $user:~/.git-credentials"
+  if out="$(VAULT_TOKEN="$ADMIN_VAULT_TOKEN" bash "$CREDS_SRC" capture "$user" .git-credentials 2>&1)"; then
+    log "$(tail -n 1 <<<"$out")"
+  else
+    log "WARN: could not store $user's ~/.git-credentials in Vault: $(tail -n 1 <<<"$out")"
+  fi
+  if [[ -n "$cur" ]]; then
+    forgejo_admin_api DELETE "/admin/users/$login/tokens/$(jq -r .id <<<"$cur")" >/dev/null \
+      && log "revoked the old Forgejo PAT $(jq -r .name <<<"$cur") of $login" \
+      || log "WARN: could not revoke the old Forgejo PAT $(jq -r .name <<<"$cur") of $login"
+  fi
+}
+
 # vault-token-renew for every user it has a token scope for (vtr_resolve_config
 # in the script itself decides that, so the two cannot disagree): the script in
 # ~/.local/bin, its user units, linger so the timer fires logged out, and a
@@ -2592,7 +2698,7 @@ install -d -m 0755 "$ENVDIR"
 
 # 1) current sticky ports from existing .env files -> {os_user: port}
 ports_file="$(mktemp)"; pw_ports_file="$(mktemp)"
-trap 'rm -f "$ports_file" "$pw_ports_file" "${desired_file:-}"' EXIT
+trap 'forgejo_admin_end; rm -f "$ports_file" "$pw_ports_file" "${desired_file:-}"' EXIT
 { echo "{}"; for f in "$ENVDIR"/*.env; do
     [[ -e "$f" ]] || continue
     case "$(basename "$f")" in playwright-*) continue;; esac   # not a t3-serve env (handled below)
@@ -2665,6 +2771,7 @@ while IFS=$'\t' read -r os_user tier shell groups_csv code_layout repos_csv clau
   sync_full_name "$os_user" "$full_name"
   install_user_dotfiles "$os_user" "$dotfiles"
   install_forgejo_known_hosts "$os_user"
+  ensure_forgejo_pat "$os_user"              # before the clones, which authenticate with it
   [[ "$tier" == admin ]] && install_admin_infra_clone "$os_user"
   [[ "$tier" == admin ]] && unlock_admin_infra_clone "$os_user"
   [[ "$tier" == admin ]] && wire_infra_hooks "$os_user" code/infra

@@ -2,7 +2,7 @@
 
 **Feature Branch**: `wizard/maintenance-default-move`
 
-**Created**: 2026-12-21. **Amended**: 2026-12-22 (default move, Island tiers, Authentik and Redis on the Island); 2026-12-27 (Island tiers removed: a **Twin** takes its namespace's restart-group class, ADR-0066; twin.class-from-group replaces tier.classes); 2027-01-01 (**Drill** ladder, database groups, **Stopped writers**, parallel restore, quiet gate; after the first `drill trial`: trial requests, resources the Precision lacks, degraded hosts)
+**Created**: 2026-12-21. **Amended**: 2026-12-22 (default move, Island tiers, Authentik and Redis on the Island); 2026-12-27 (Island tiers removed: a **Twin** takes its namespace's restart-group class, ADR-0066; twin.class-from-group replaces tier.classes); 2027-01-01 (**Drill** ladder, database groups, **Stopped writers**, parallel restore, quiet gate; after the first `drill trial`: trial requests, resources the Precision lacks, degraded hosts); 2027-01-02 (quiet gate counts recorded messages, not changed session files)
 
 **Status**: Approved (amendment of 2027-01-01, approved by Viktor the same day)
 
@@ -82,7 +82,7 @@ Viktor climbs the **Drill** ladder with `homelab maintenance drill`: `trial`, th
 5. **Given** Viktor names a **Protected app** in `drill app`, **When** it runs, **Then** it refuses before any change.
 6. **Given** `drill app basket` runs, **When** it finishes, **Then** basket's hosts reach the **Twin** through Sofia Traefik, the Sofia connectors still run, no island connector exists, and `basket-worker` is stopped as a **Stopped writer**.
 7. **Given** `drill app` or `drill nice-to-have` is open, **When** anyone applies a stack or deploys an app outside the moved namespaces, **Then** the gate lets it through, and a stack or app of a moved namespace is refused. During `drill trial` the gate lets every stack and deploy through.
-8. **Given** another user wrote an agent session file or had tmux activity in the last 30 minutes, **When** Viktor runs `start` or `drill outage`, **Then** it refuses and names the users, unless he passes `--despite-users`.
+8. **Given** another user's agent session recorded a message or the user had tmux activity in the last 30 minutes, **When** Viktor runs `start` or `drill outage`, **Then** it refuses and names the users, unless he passes `--despite-users`.
 9. **Given** `drill outage` runs, **When** `start` finishes, **Then** the Precision is cut off from Sofia for 30 minutes by a rule that removes itself, every host is served from the **Island** or by **Saved pages**, and `end` runs after the cut is gone.
 10. **Given** any **Drill batch**, **When** a moved host does not answer as at the baseline within 60 s of its switch, or after `end`, or a **Protected app** host changes its answer during a batch other than `outage`, **Then** the batch is recorded as failed.
 
@@ -115,7 +115,7 @@ Viktor climbs the **Drill** ladder with `homelab maintenance drill`: `trial`, th
 - A **Twin trial** copies the data while the Sofia app keeps writing. The copy is thrown away, so a torn volume copy only weakens the trial, never the data.
 - stremio's player asks for a GPU, which the Precision does not have, so it stays (**move.rules**); stremio-setup, on its host's `/setup` path, moves and `island-proxy` answers 503 on `/` (**move.partial-host**). cinemeta-proxy resolves through kube-dns, which forwards to CoreDNS in Sofia, so it moves and answers 502 with the R730 off; its host is degraded (**gate.absent-degraded**).
 - A `drill` process that dies during `outage` leaves the Precision cut off for at most 30 minutes; the rule's timer removes it.
-- The quiet gate counts agents too: a user's agent that is running in tmux or writing a session file counts as that user being active.
+- The quiet gate counts agents too: a user's agent that is running in tmux or recording messages counts as that user being active. A session file that changed without a new message, such as an open but idle Claude session re-saving its title and mode, does not.
 - The gate maps a moved namespace to every stack whose Terraform files name it, so a namespace created by a stack of another name, such as `website` in `stacks/blog`, is still covered. A stack that merely mentions the name is refused too.
 - Five callers reach Authentik by its in-cluster name: notify-adapter, Cloud's oauth2-proxy and three Cloud project proxies. They lose it from the Authentik move until the R730 powers off, and from boot until `end`.
 
@@ -163,7 +163,7 @@ Viktor climbs the **Drill** ladder with `homelab maintenance drill`: `trial`, th
 - **drill.no-edge**: No **Drill batch** other than `outage` may start an island connector, stop a Sofia connector or set the Workers KV marker. A moved host MUST reach its **Twin** through Sofia Traefik.
 - **drill.outage**: `drill outage` MUST run the quiet gate and the full `start`, then drop the Precision's traffic to Sofia's networks for 30 minutes with a rule that a timer on the Precision removes even if the CLI dies, probe every host during the cut, and run `end` once the rule is gone.
 - **drill.pass**: Each **Drill batch** MUST probe every moved host before it opens, within 60 s of its switch and after `end`, and every **Protected app** host every 30 s while a `drill` verb or `end` runs and once more after `end`; nothing probes between the return of `drill app` or `drill nice-to-have` and the start of `end`. It passes only when `start` or its batch steps and `end` exit 0 and no probe drifts from the baseline's status class, except the hosts `outage` serves from the **Island** or by **Saved pages**, and a degraded host's 5xx while a **Twin** serves it (**gate.absent-degraded**). After `end` every host MUST answer as at the baseline again.
-- **start.quiet-gate**: `start` and `drill outage` MUST refuse while a user in `/etc/ttyd-user-map` other than the operator wrote a Claude, Codex or Pi session file or had tmux activity in the last 30 minutes. The refusal MUST name them. `--despite-users` overrides.
+- **start.quiet-gate**: `start` and `drill outage` MUST refuse while a user in `/etc/ttyd-user-map` other than the operator had a Claude, Codex or Pi session record a message (a timestamped line) or had tmux activity in the last 30 minutes. The refusal MUST name them. `--despite-users` overrides.
 - **start.order**: `start` MUST run design section 5's steps in order, check each and stop on failure.
 - **start.resumable**: `start`, `end` and `abort` MUST skip steps whose result is already in place.
 - **end.order**: `end` MUST run design section 7's steps in order.

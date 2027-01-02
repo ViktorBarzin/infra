@@ -806,6 +806,27 @@ def test_full_name_rejects_what_breaks_the_gecos_field(bad):
         )
 
 
+def test_forgejo_user_reaches_the_desired_account():
+    # ensure_forgejo_pat in t3-provision-users.sh reads it from the desired
+    # state to keep that login's PAT scoped; dropped here, no PAT is checked.
+    r = _roster(
+        "users: {anca: {authentik_user: a, k8s_user: anca, tier: namespace-owner, "
+        "namespaces: [book], forgejo_user: anca}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["anca"]["forgejo_user"] == "anca"
+
+
+@pytest.mark.parametrize("bad", ['""', '"an ca"', '"-anca"', '"anca/x"', "42"])
+def test_forgejo_user_rejects_what_is_not_a_login(bad):
+    # It goes into a Forgejo API path and a ~/.git-credentials line.
+    with pytest.raises(eng.RosterError, match="forgejo_user"):
+        _roster(
+            "users: {emo: {authentik_user: e, k8s_user: emo, "
+            f"tier: power-user, forgejo_user: {bad}}}}}"
+        )
+
+
 def test_infra_push_defaults_to_false_so_infra_changes_go_through_a_fork():
     r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
     d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))

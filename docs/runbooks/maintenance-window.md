@@ -364,10 +364,10 @@ If the CLI dies during the cut, wait until 30 minutes after the cut began, check
 
 `start` and `drill outage` refuse while another user of the devvm is active (start.quiet-gate). The users come from `/etc/ttyd-user-map`, minus you. A user is active when, in the last 30 minutes, one of these changed:
 
-- a file under `~/.claude/projects`, `~/.codex/sessions` or `~/.pi/agent/sessions`;
+- a message recorded in a session file under `~/.claude/projects`, `~/.codex/sessions` or `~/.pi/agent/sessions` (a file that only changed, as an open but idle Claude session's does about hourly, is not a message);
 - a tmux session, by its `session_activity`.
 
-The CLI reads both as that user with `sudo -n -u <user>`. A user's agent that runs in tmux or writes a session file counts as that user. The refusal names the active users. Ask them, or wait. To go ahead anyway, pass `--despite-users`:
+The CLI reads both as that user with `sudo -n -u <user>`. A user's agent that runs in tmux or records messages counts as that user. The refusal names the active users. Ask them, or wait. To go ahead anyway, pass `--despite-users`:
 
 ```sh
 homelab maintenance drill outage --despite-users
