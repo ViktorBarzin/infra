@@ -1172,6 +1172,31 @@ module "ingress_prep_api" {
 }
 
 
+# /prep-ai/: the page itself, gated like the rest of pages.viktorbarzin.me.
+# The host's own ingress would serve it, but Traefik matches the public /prep
+# carve-out above as a plain text prefix, so without this route /prep-ai/ went
+# to "prep" (auth none, Authentik headers stripped) and Caddy answered 403. A
+# priority above that carve-out's 150 puts the gated route first.
+module "ingress_prep_ai" {
+  source           = "../../modules/kubernetes/ingress_factory"
+  name             = "prep-ai"
+  homepage_group   = "Productivity"
+  host             = "pages"
+  ingress_path     = ["/prep-ai"]
+  service_name     = "learn"
+  port             = 80
+  namespace        = kubernetes_namespace.learn.metadata[0].name
+  tls_secret_name  = var.tls_secret_name
+  auth             = "required"
+  allowed_groups   = ["Home Server Admins", "Home Users"]
+  skip_default_csp = true
+  dns_type         = "none"
+  extra_annotations = {
+    "traefik.ingress.kubernetes.io/router.priority" = "160"
+    "gethomepage.dev/enabled"                       = "false"
+  }
+}
+
 # /prep-ai/api: the same prep-sync service, holding the progress of Viktor's
 # AI-lab interview prep page (2027-01-02) as a separate document (DOCS in
 # app/prep_sync.py). Unlike /prep/api this one sits behind Authentik: the page
