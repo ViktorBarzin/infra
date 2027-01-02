@@ -499,11 +499,19 @@ groups:
         # services' 5xx and so is mostly 5xx by design; and
         # echo-failover-canary, which answers 502 on request for the outage
         # Worker check (stacks/echo). The Precision's T3 routes
-        # (t3code-t3-precision-*, stacks/t3code/precision.tf) are left out
-        # only while node dell-worker is not Ready: the laptop is off by
-        # default and every route answers 502 then, while a T3 app that has
-        # it added keeps polling (2027-01-02: 24 502s and 4 499s in 15m from
-        # one app, node NotReady). While the laptop is up they count as usual.
+        # (t3code-t3-precision-*, stacks/t3code/precision.tf) count only
+        # once node dell-worker has been Ready for the whole 15m window: the
+        # laptop is off by default and every route answers 502 then, while a
+        # T3 app that has it added keeps polling (2027-01-02: 24 502s and 4
+        # 499s in 15m from one app, node NotReady). Around each boot and
+        # shutdown T3 answers 502 while the node still reads Ready: T3
+        # starts about a minute after the kubelet and stops before it. On
+        # 2027-01-02 two `homelab precision on/off` cycles (boots 16:35 and
+        # 16:40, shutdowns 16:38 and 16:47) gave the devvm's link 5 502s, 1
+        # 499 and 2 200s in 15m, all within a minute of a transition, and
+        # the rule fired at 16:47 while the node was Ready. A node series
+        # that is gone (node deleted while off) also counts as not Ready.
+        # A T3 that fails on a laptop up for 15m still alerts.
         expr: |
           (
             (
@@ -515,7 +523,7 @@ groups:
           )
           unless on(service) (
             sum by (service) (increase(traefik_service_requests_total{service=~"t3code-t3-precision-.*"}[15m]))
-            and on() (kube_node_status_condition{node="dell-worker", condition="Ready", status="true"} == 0)
+            unless on() (min_over_time(kube_node_status_condition{node="dell-worker", condition="Ready", status="true"}[15m]) == 1)
           )
         for: 5m
         labels:
