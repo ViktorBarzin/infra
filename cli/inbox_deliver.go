@@ -276,11 +276,25 @@ func (d *inboxDeliverer) startInboxThread(ctx context.Context, l inboxDeliverLin
 	if err != nil {
 		return "", err
 	}
+	dir := filepath.Join(d.home, "code", "infra")
 	args := []string{"thread", "start", "--json",
 		"--title", inboxThreadTitle(l),
 		"--provider", "claudeAgent", "--model", model, "--option", "effort=high",
-		filepath.Join(d.home, "code", "infra"), "-"}
-	r := d.t3(ctx, args, inboxDeliverPrompt(l, l.AutoAnswer))
+		dir, "-"}
+	prompt := inboxDeliverPrompt(l, l.AutoAnswer)
+	r := d.t3(ctx, args, prompt)
+	if t3NoProject(r) {
+		// A member who never opened ~/code/infra in T3 has no project there,
+		// and thread start refuses the path. Register it as the project
+		// "infra" and start once more; a failed add is retried with the
+		// start (AgentInboxUndelivered, 2027-01-02).
+		add := d.t3(ctx, []string{"project", "add", dir, "--title", "infra"}, "")
+		if err := t3Failed("project add", add); err != nil {
+			return "", err
+		}
+		d.logf("message %d: registered %s as T3 project infra", l.ID, dir)
+		r = d.t3(ctx, args, prompt)
+	}
 	if err := t3Failed("thread start", r); err != nil {
 		return "", err
 	}
@@ -291,6 +305,12 @@ func (d *inboxDeliverer) startInboxThread(ctx context.Context, l inboxDeliverLin
 		return "", &errInboxDeliverFatal{fmt.Errorf("message %d: t3 thread start succeeded but %v", l.ID, err)}
 	}
 	return id, nil
+}
+
+// t3NoProject is thread start refusing a path that is in no T3 project
+// (T3 0.1.18: "No T3 Code project matches '<path>'").
+func t3NoProject(r t3Result) bool {
+	return r.err == nil && r.code != 0 && strings.Contains(string(r.stderr), "No T3 Code project matches")
 }
 
 // t3StartedThread reads the new thread's id from `t3 thread start --json`.

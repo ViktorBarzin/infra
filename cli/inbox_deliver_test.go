@@ -283,6 +283,41 @@ func TestInboxDeliverGoneOrMissingOwnerStartsInboxThread(t *testing.T) {
 	}
 }
 
+// A member whose T3 has no project at ~/code/infra: thread start refuses the
+// path, so the watcher adds it as the project "infra" and starts again.
+func TestInboxDeliverAddsMissingInfraProject(t *testing.T) {
+	inbox := newDeliverInbox(t, once(line(43, 7, "", false, true)))
+	noProject := exit(1, "No T3 Code project matches '/home/x/code/infra'. Pass a project id or a path inside a project.")
+	t3 := &fakeT3{respond: func(c t3Call, n int) t3Result {
+		switch c.sub() {
+		case "start":
+			if n == 0 {
+				return noProject
+			}
+			return ok(startedJSON)
+		case "add":
+			return ok("")
+		}
+		return exit(2, "unexpected "+strings.Join(c.args, " "))
+	}}
+	code, log := runDeliver(t, inbox, t3, 1, nil)
+	if code != 0 {
+		t.Fatalf("exit %d, log:\n%s", code, log)
+	}
+	calls := t3.all()
+	if len(calls) != 3 || calls[0].sub() != "start" || calls[1].sub() != "add" || calls[2].sub() != "start" {
+		t.Fatalf("t3 calls %+v, want start, project add, start", calls)
+	}
+	add := calls[1].args
+	if len(add) != 5 || add[0] != "project" || !strings.HasSuffix(add[2], "/code/infra") || add[3] != "--title" || add[4] != "infra" {
+		t.Errorf("project add args %q", add)
+	}
+	got, _ := inbox.got()
+	if len(got) != 1 || got[0] != (inboxDeliveredRequest{Message: 43, Thread: "T-new", Started: true}) {
+		t.Errorf("delivered %+v", got)
+	}
+}
+
 // thread.waits-when-off, owner.sender-asks, auto.read-only-scope: which
 // sentence ends the prompt, by where it goes and the switch.
 func TestInboxDeliverPromptSentenceBySwitchAndOwner(t *testing.T) {

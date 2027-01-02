@@ -55,6 +55,8 @@ on the socket as that member and, for each message with no delivery recorded:
 2. Otherwise, or when the owner is archived or gone, it starts an **Inbox thread** with
    `t3 thread start` in the member's `~/code/infra`, on the newest Claude Opus in
    `/etc/claude-code/managed-settings.json`, titled `<sender>: <topic>`.
+   When T3 answers that no project matches `~/code/infra` (the member never opened it in T3), the
+   watcher registers it with `t3 project add ~/code/infra --title infra` and starts once more.
 3. It records the delivery (`POST /inbox/delivered`). The owner survives any restart.
 
 Prompts carry the sender and the message and conversation ids, never the text or the topic; the
