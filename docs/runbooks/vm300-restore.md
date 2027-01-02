@@ -4,7 +4,7 @@ The shared Windows machine at 192.168.1.230 backs up its app data every night wi
 
 ## Roll back a change with a snapshot
 
-Every change made by code to VM 301 takes a Proxmox snapshot before and after it (`scripts/pve-vm-snapshot`): a `stacks/winsrv` apply that changes something (hooks in its `terragrunt.hcl`) and every run of `playbooks/vm300.yml` that is not `--check`. They are named `auto-before-<UTC time>` and `auto-after-<UTC time>`, the description says which change and commit, and the newest 6 are kept. Snapshots taken by hand are never pruned. A failed snapshot stops the change.
+Every change made by code to VM 301 takes a Proxmox snapshot before and after it (`scripts/pve-vm-snapshot`): a `stacks/winsrv` apply that changes something (hooks in its `terragrunt.hcl`) and every run of `playbooks/vm300.yml` that is not `--check`. They are named `auto-before-<UTC time>` and `auto-after-<UTC time>`, the description says which change and commit (`unknown` when the playbook runs from an export with no `.git`), and the newest 6 are kept. Snapshots taken by hand are never pruned. A failed snapshot stops the change.
 
 A snapshot is on the VM's own disk. It undoes a change that broke the machine in place, such as an update that stops it booting. It does not survive a destroy of the VM, which `destroy = false` in `stacks/winsrv/main.tf` guards against, and it is not a backup: for lost files use the restic backup below.
 

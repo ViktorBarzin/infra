@@ -197,7 +197,7 @@
           - "{{ playbook_dir }}/../scripts/pve-vm-snapshot"
           - "{{ vm300_vmid }}"
           - before
-          - "ansible playbooks/vm300.yml at {{ lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --short HEAD') }}"
+          - "ansible playbooks/vm300.yml at {{ lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --short HEAD 2>/dev/null || echo unknown') }}"
       delegate_to: localhost
       run_once: true
       vars:
@@ -1453,7 +1453,7 @@
           - "{{ playbook_dir }}/../scripts/pve-vm-snapshot"
           - "{{ vm300_vmid }}"
           - after
-          - "ansible playbooks/vm300.yml at {{ lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --short HEAD') }}"
+          - "ansible playbooks/vm300.yml at {{ lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --short HEAD 2>/dev/null || echo unknown') }}"
       delegate_to: localhost
       run_once: true
       vars:
