@@ -24,6 +24,9 @@
 #   e. tether      the timer that closes the volume when Tang is gone
 #   f. kubernetes  containerd and kubeadm at the cluster's versions, then join
 #   g. gpu         a host NVIDIA driver and the container toolkit (gpu_driver)
+#   i. agent       with linked_environment: a T3 Linked environment (ADR-0071):
+#                  the account, its home on the State volume, T3, Agent screens,
+#                  credentials (tasks/physical-node-agent.yml)
 #   h. tuning      playbooks/k8s-node-tuning.yml, imported at the end
 #
 # PER-HOST VARIABLES (playbooks/host_vars/<host>.yml)
@@ -42,6 +45,9 @@
 #   calico_ipv6_link     optional, with wifi: {link_local, router, routes}, the
 #                  Wi-Fi link-local address the site router routes the address
 #                  to, the router's link-local address and the ranges sent to it
+#   linked_environment   optional: {user, uid, t3_port, memory_max, t3os_version,
+#                  t3os_sha256, vnc_ports, vnc_allow, t3_allow}; makes the node a
+#                  T3 Linked environment (docs/architecture/t3-precision.md)
 #
 # SECRETS. Nothing secret is in this repository. The State volume's recovery
 # passphrase is `recovery_passphrase` in Vault secret/physical-node-recovery-<host>, apart from the
@@ -74,7 +80,7 @@
     # Every path that holds a secret or cluster state, bind-mounted from
     # /var/lib/state/<name>. ADR-0045 lists them. A DaemonSet that tolerates
     # the Opportunistic worker taint and writes another hostPath belongs here.
-    state_binds:
+    state_binds_node:
       - {path: /etc/kubernetes, name: etc-kubernetes, mode: "0755"}
       - {path: /var/lib/kubelet, name: kubelet, mode: "0755"}
       - {path: /var/lib/containerd, name: containerd, mode: "0700"}
@@ -83,6 +89,13 @@
       - {path: /var/log/pods, name: pod-logs, mode: "0750"}
       - {path: /var/log/containers, name: container-logs, mode: "0755"}
       - {path: /opt/actions-runner, name: actions-runner, mode: "0755"}
+    # A Linked environment's account keeps its whole home on the State volume
+    # (ADR-0071): its credentials are unreadable while the volume is closed.
+    linked_env_binds: >-
+      {{ [{'path': '/home/' ~ linked_environment.user, 'name': 'home-' ~ linked_environment.user,
+           'mode': '0700', 'owner': linked_environment.user}]
+         if linked_environment is defined else [] }}
+    state_binds: "{{ state_binds_node + linked_env_binds }}"
 
     # The k8s-version-upgrade chain reaches every node in `kubectl get nodes`
     # as wizard with this key (modules/create-template-vm/cloud_init.yaml).
@@ -1019,12 +1032,26 @@
         mode: "0700"
       tags: [state, binds]
 
+    # Before its home directory below, which it owns. The fixed uid names its
+    # user manager in the Tether's unit list.
+    - name: The Linked environment's account, with no sudo
+      ansible.builtin.user:
+        name: "{{ linked_environment.user }}"
+        uid: "{{ linked_environment.uid }}"
+        home: /home/{{ linked_environment.user }}
+        create_home: false
+        shell: /bin/bash
+        groups: [render, video]
+        append: false
+      when: linked_environment is defined
+      tags: [binds, agent]
+
     - name: A directory on the State volume for each secret path
       ansible.builtin.file:
         path: "{{ state_mount }}/{{ item.name }}"
         state: directory
-        owner: root
-        group: root
+        owner: "{{ item.owner | default('root') }}"
+        group: "{{ item.owner | default('root') }}"
         mode: "{{ item.mode }}"
       loop: "{{ state_binds }}"
       loop_control:
@@ -1067,7 +1094,7 @@
         content: |
           # Managed by playbooks/physical-node.yml. Edits here are overwritten.
           [Unit]
-          RequiresMountsFor={{ state_binds | map(attribute='path') | join(' ') }}
+          RequiresMountsFor={{ state_binds_node | map(attribute='path') | join(' ') }}
       loop: [containerd, kubelet]
       notify: Reload systemd
       tags: binds
@@ -1098,7 +1125,7 @@
           STATE_MOUNT={{ state_mount }}
           BIND_TARGETS="{{ state_binds | map(attribute='path') | join(' ') }}"
           # Started in this order, stopped in reverse.
-          TETHER_UNITS="containerd.service kubelet.service"
+          TETHER_UNITS="containerd.service kubelet.service{{ (' user@' ~ linked_environment.uid ~ '.service') if linked_environment is defined else '' }}"
           TETHER_GRACE_SECONDS=600
       tags: tether
 
@@ -1578,6 +1605,14 @@
           when:
             - nvidia_runtime is not skipped
             - nvidia_runtime.stdout | trim == '0'
+
+    # =======================================================================
+    # i. agent: a T3 Linked environment (ADR-0071), only with linked_environment
+    # =======================================================================
+    - name: The Linked environment
+      ansible.builtin.import_tasks: tasks/physical-node-agent.yml
+      when: linked_environment is defined
+      tags: agent
 
     - name: Say what still needs a reboot
       ansible.builtin.debug:

@@ -41,6 +41,8 @@ precision:
   ha_url: https://ha-london.example
   ha_instance: london
   plug_entity: switch.precision
+  agent_user: wizard-agent
+  t3_url: https://t3-precision.example
   resolvers: [1.1.1.1]
   sofia_traefik: 10.0.20.203:443
   unlisted_probe: https://pages.viktorbarzin.me/assets/page.css
@@ -138,6 +140,10 @@ type wfWorld struct {
 	// cutArmed is when the fake Precision armed the outage cut's apply
 	// timer; the cut holds from cutArmed+mtCutDelay for mtCutTTL.
 	cutArmed *time.Time
+	// t3Turns are the T3 threads t3-active-threads lists on the Precision;
+	// t3Err, when set, is what that call fails with instead.
+	t3Turns []string
+	t3Err   error
 }
 
 // cutHolds says the outage cut drops the Precision's traffic to Sofia now.
@@ -731,7 +737,8 @@ type wfNode struct{ w *wfWorld }
 func (n wfNode) Run(_ context.Context, argv ...string) (string, error) {
 	w := n.w
 	joined := strings.Join(argv, " ")
-	write := !(argv[0] == "curl" || argv[0] == "true" || strings.Contains(joined, "is-active") || strings.HasPrefix(joined, "sh -c cat "))
+	t3 := strings.Contains(joined, "t3-active-threads")
+	write := !(argv[0] == "curl" || argv[0] == "true" || t3 || strings.Contains(joined, "is-active") || strings.HasPrefix(joined, "sh -c cat "))
 	if err := w.note("node "+joined, write); err != nil {
 		return "", err
 	}
@@ -739,6 +746,14 @@ func (n wfNode) Run(_ context.Context, argv ...string) (string, error) {
 		return "", &mtNodeUnreachable{errors.New("ssh: connect to host 192.168.8.20 port 22: No route to host")}
 	}
 	switch {
+	case t3:
+		if w.t3Err != nil {
+			return "", w.t3Err
+		}
+		if len(w.t3Turns) == 0 {
+			return "", nil
+		}
+		return strings.Join(w.t3Turns, "\n") + "\n", nil
 	case argv[0] == "nft" && argv[1] == "-c":
 	case argv[0] == "systemd-run" && argv[1] == "--unit="+mtCutApplyUnit:
 		at := w.now

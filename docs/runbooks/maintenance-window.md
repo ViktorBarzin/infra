@@ -24,7 +24,7 @@ Before the first real window, climb the **Drill** ladder: see "Climb the Drill l
    ```
 
    You need it only if the State volume of `dell-worker` closes during the window. `docs/runbooks/physical-node.md`, "Open the volume without Tang", has the steps.
-3. **Name the plug.** `precision.plug_entity` in `maintenance-apps.yaml` names the HA London switch that powers the Precision's dock: `switch.laptop_dock`, a Tapo P100 at 192.168.8.203 (since 2026-12-31). `start` refuses while it is empty or missing in HA. The plug's firmware offers only TP-Link's TPAP login, so HA London runs its `tplink` integration as an override in `custom_components/tplink` (ha-london-config), with python-kasa built from PR #1592; its `TPAP-OVERRIDE.md` says when to remove it and what to check before each HA Core upgrade. If the plug goes unavailable after an upgrade, look there first. Power-cycling the dock plug wakes the Precision (BIOS WakeOnAc), so do not switch it outside a window.
+3. **Name the plug.** `precision.plug_entity` in `maintenance-apps.yaml` names the HA London switch that powers the Precision's dock: `switch.laptop_dock`, a Tapo P100 at 192.168.8.203 (since 2026-12-31). `start` refuses while it is empty or missing in HA. The plug's firmware offers only TP-Link's TPAP login, so HA London runs its `tplink` integration as an override in `custom_components/tplink` (ha-london-config), with python-kasa built from PR #1592; its `TPAP-OVERRIDE.md` says when to remove it and what to check before each HA Core upgrade. If the plug goes unavailable after an upgrade, look there first. Power-cycling the dock plug wakes the Precision (BIOS WakeOnAc). Outside a window only `homelab precision on|off` switches it, for agent work on the Precision's T3 (`docs/architecture/t3-precision.md`); `homelab precision off` refuses while a window is open or closing.
 4. **Log in to Vault:** `vault login -method=oidc`.
 5. **Run the check.**
 
@@ -187,9 +187,9 @@ It prints `Closing the maintenance window opened at <time>.` and uses the moved 
 | `island-down` | window | deletes `island-postgres`, `island-garage`, `island-redis` and `island-proxy`. The Postgres and Garage data stay |
 | `marker-clear` | window | clears the marker in Vault and Workers KV |
 | `tether-resume` | window | starts `physical-node-tether.timer` again |
-| `precision-off` | window | runs `systemctl poweroff` on the Precision, waits up to 5 minutes for it to stop, waits 30 s more, then switches the plug off and reads its state until HA reports it off, for up to 60 s |
+| `precision-off` | window | first asks the Precision which T3 turns run there (`t3-active-threads`). While one runs, it leaves the Precision and its plug on and says so, and its agents switch it off with `homelab precision off`; when it cannot tell, it fails and keeps the Precision on. Otherwise it runs `systemctl poweroff` on the Precision, waits up to 5 minutes for it to stop, waits 30 s more, then switches the plug off and reads its state until HA reports it off, for up to 60 s |
 
-The last line is `Maintenance window closed. The Precision is off.` Island data stays under `/var/lib/state/island` on the Precision until the next `start` or `purge`.
+The last line is `Maintenance window closed. The Precision is off.`, or `Maintenance window closed. The Precision stays on for its T3 agents.` when a T3 turn kept it on. Island data stays under `/var/lib/state/island` on the Precision until the next `start` or `purge`.
 
 ### When `end` fails
 
@@ -223,7 +223,7 @@ Use it when `start` failed and you do not want to finish it, or to close any **D
    - an app already through `cleanup-app` is skipped.
 3. The window-wide steps of `end` run: `island-down`, `marker-clear`, `tether-resume` and `precision-off`.
 
-The last line is `Maintenance window aborted. The Precision is off.` With no window open, it prints `No maintenance window is open.` and exits 0. A marker with no window record is cleared, and it prints `The marker was set with no window record; cleared it.`
+The last line is `Maintenance window aborted. The Precision is off.`, or ends `The Precision stays on for its T3 agents.` as for `end`. With no window open, it prints `No maintenance window is open.` and exits 0. A marker with no window record is cleared, and it prints `The marker was set with no window record; cleared it.`
 
 ## Purge Island data
 

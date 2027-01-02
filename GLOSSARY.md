@@ -489,6 +489,10 @@ _Avoid_: Langfuse (alone), tracing, observability
 A T3 server on another machine that a devvm user's T3 is linked to, so that user's agents can run threads there.
 _Avoid_: native node, T3 node, remote node
 
+**Agent screen**:
+A private virtual display that one agent session on a **Linked environment** gets when it first needs a desktop, and that goes away when the session ends.
+_Avoid_: desktop, VNC session, display
+
 ### VM 300, the shared Windows machine
 
 **Session app**:

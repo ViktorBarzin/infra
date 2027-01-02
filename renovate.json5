@@ -188,6 +188,24 @@
       datasourceTemplate: "docker",
       autoReplaceStringTemplate: ": {{{depName}}}{{#if newValue}}:{{{newValue}}}{{/if}}{{#if newDigest}}@{{{newDigest}}}{{/if}}",
     },
+    {
+      // The t3os release the Precision's Agent screens come from
+      // (linked_environment in playbooks/host_vars/dell-worker.yml,
+      // docs/architecture/t3-precision.md). The tag and the sha256 of its
+      // t3os.tar.gz move together: github-release-attachments finds the
+      // current sha256 in the release's t3os.tar.gz.sha256 asset and reads the
+      // new one from that asset of the newer release. No autoReplaceString
+      // template: Renovate swaps the two captured values inside the match and
+      // keeps the comment lines between them.
+      customType: "regex",
+      description: "t3os release pin and its t3os.tar.gz sha256",
+      managerFilePatterns: ["/^playbooks/host_vars/dell-worker\\.yml$/"],
+      matchStrings: [
+        "t3os_version:[ \\t]*\"?(?<currentValue>v[0-9][^\"\\s]*)\"?[ \\t]*\\n(?:[ \\t]*#.*\\n)*[ \\t]*t3os_sha256:[ \\t]*\"?(?<currentDigest>[a-f0-9]{64})\"?",
+      ],
+      datasourceTemplate: "github-release-attachments",
+      depNameTemplate: "pingdotgg/t3os",
+    },
   ],
 
   packageRules: [
@@ -414,6 +432,16 @@
       description: "Pins inside a shared module (modules/**) re-apply every stack that uses the module, and the rails verify each of those stacks (scripts/renovate-rails commit_stacks maps modules/ to its callers). Land them in a weekly window so a wide re-apply is not mixed into the normal backlog. Prefer pinning in the callers instead, as the anubis tag does.",
       matchFileNames: ["modules/**"],
       schedule: ["* 0-3 * * 2"],
+    },
+    {
+      description: "t3os (the Precision's Agent screens, ADR-0071) is checked once a week, in the Monday 00:00-03:59 window, and a newer release opens a pull request for Viktor instead of landing. Nothing applies playbooks/physical-node.yml on merge, and a new t3os can change the desktop MCP server agents use, so a person reads the release, merges, and runs the playbook's agent section from the devvm",
+      matchDatasources: ["github-release-attachments"],
+      matchPackageNames: ["pingdotgg/t3os"],
+      schedule: ["* 0-3 * * 1"],
+      automerge: false,
+      additionalBranchPrefix: "physical-node-",
+      commitMessagePrefix: "physical-node:",
+      commitBody: "Why: upstream released t3os {{newValue}}. The Precision's Agent screens install desktop_mcp.py and t3os-space from this release (docs/architecture/t3-precision.md). Read the release notes, merge, then run ansible-playbook -i playbooks/inventory.ini playbooks/physical-node.yml --limit dell-worker --tags agent from the devvm with an admin Vault token.\n- pingdotgg/t3os {{currentValue}} -> {{newValue}}, t3os.tar.gz sha256 {{newDigest}}\n\nRenovate-Dep: github-release-attachments pingdotgg/t3os {{newValue}}\n",
     },
     {
       description: "Renovate's own image (stacks/renovate) publishes several releases a day; take at most one bump a week so it does not use up the one-bump-per-run budget",

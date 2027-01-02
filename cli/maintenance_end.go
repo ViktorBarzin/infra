@@ -84,7 +84,7 @@ func mtEnd(ctx context.Context, env mtWindowEnv) error {
 	if err := mtRunSteps(ctx, steps, s.record(ctx), env.Out); err != nil {
 		return err
 	}
-	fmt.Fprintln(env.Out, "Maintenance window closed. The Precision is off.")
+	fmt.Fprintln(env.Out, "Maintenance window closed. "+s.precisionNote())
 	if s.win.Drill != nil {
 		return s.drillVerdict()
 	}
@@ -208,14 +208,14 @@ func mtFinishTail(ctx context.Context, env mtWindowEnv) error {
 	if err := mtRunSteps(ctx, steps, s.record(ctx), env.Out); err != nil {
 		return err
 	}
-	fmt.Fprintln(env.Out, "Maintenance window closed. The Precision is off.")
+	fmt.Fprintln(env.Out, "Maintenance window closed. "+s.precisionNote())
 	if w.Drill != nil {
 		return s.drillVerdict()
 	}
 	return nil
 }
 
-// closingClearStep drops the closing note once the Precision is off.
+// closingClearStep drops the closing note once precision-off is done.
 func (s *mtSession) closingClearStep() mtStep {
 	return mtStep{
 		Name: "closing-clear",
@@ -351,11 +351,7 @@ func (s *mtSession) markerClearStep() mtStep {
 // its plug off (wake.plug). They run after the marker is clear; the closing
 // note lets end run them again.
 func (s *mtSession) tailSteps() []mtStep {
-	p := s.list.Precision
-	plugOff := func(ctx context.Context) (bool, error) {
-		st, err := s.env.HA.State(ctx, p.PlugEntity)
-		return err == nil && st == "off", err
-	}
+	plugOff := s.plugOff
 	return []mtStep{
 		{
 			Name: "tether-resume",
@@ -387,26 +383,68 @@ func (s *mtSession) tailSteps() []mtStep {
 		{
 			Name: "precision-off",
 			Done: plugOff,
+			// A T3 turn running on the Precision keeps it on: its agents
+			// switch it off with `homelab precision off` when they are done.
 			Run: func(ctx context.Context) error {
-				// ssh drops as the box goes down, so the answer is not checked;
-				// the wait below is.
-				_, _ = s.nodeRun(ctx, "systemctl", "poweroff")
-				if err := s.poll(ctx, mtPowerTimeout, p.Node+" to stop", s.precisionDown); err != nil {
-					return fmt.Errorf("%w; the plug stays on: run `homelab maintenance end` again, or shut the Precision down and switch %s off by hand", err, p.PlugEntity)
+				turns, err := mtT3Turns(ctx, s.env.Node, s.env.List.Precision.AgentUser)
+				if err != nil {
+					return fmt.Errorf("could not tell whether a T3 turn is running on the Precision, so it stays on: %w; run `homelab maintenance end` again", err)
 				}
-				s.env.Sleep(mtPowerOffGrace)
-				return s.env.HA.Call(ctx, "switch.turn_off", p.PlugEntity)
+				if len(turns) > 0 {
+					s.keptOn = turns
+					fmt.Fprintf(s.env.Out, "  T3 turns are running on the Precision (%s): it stays on for its agents, who switch it off with `homelab precision off`.\n", strings.Join(turns, ", "))
+					return nil
+				}
+				return s.powerOff(ctx, "`homelab maintenance end`")
 			},
-			// HA reports the switch's new state a few seconds late, so a
-			// single read right after turn_off can still say "on" (wake.plug).
 			Check: func(ctx context.Context) error {
-				if err := s.poll(ctx, mtPlugOffTimeout, p.PlugEntity+" off", plugOff); err != nil {
-					return fmt.Errorf("%w; switch %s off by hand, then run `homelab maintenance end` again", err, p.PlugEntity)
+				if s.keptOn != nil {
+					return nil
 				}
-				return nil
+				return s.plugOffCheck(ctx, "`homelab maintenance end`")
 			},
 		},
 	}
+}
+
+// powerOff shuts the Precision down and only then switches its plug off
+// (wake.plug). again is the command to run again after a failure.
+func (s *mtSession) powerOff(ctx context.Context, again string) error {
+	p := s.list.Precision
+	// ssh drops as the box goes down, so the answer is not checked; the
+	// wait below is.
+	_, _ = s.nodeRun(ctx, "systemctl", "poweroff")
+	if err := s.poll(ctx, mtPowerTimeout, p.Node+" to stop", s.precisionDown); err != nil {
+		return fmt.Errorf("%w; the plug stays on: run %s again, or shut the Precision down and switch %s off by hand", err, again, p.PlugEntity)
+	}
+	s.env.Sleep(mtPowerOffGrace)
+	return s.env.HA.Call(ctx, "switch.turn_off", p.PlugEntity)
+}
+
+// plugOffCheck waits for HA to report the plug off. HA reports the switch's
+// new state a few seconds late, so a single read right after turn_off can
+// still say "on" (wake.plug).
+func (s *mtSession) plugOffCheck(ctx context.Context, again string) error {
+	p := s.list.Precision
+	if err := s.poll(ctx, mtPlugOffTimeout, p.PlugEntity+" off", s.plugOff); err != nil {
+		return fmt.Errorf("%w; switch %s off by hand, then run %s again", err, p.PlugEntity, again)
+	}
+	return nil
+}
+
+// plugOff says whether HA reports the Precision's plug off.
+func (s *mtSession) plugOff(ctx context.Context) (bool, error) {
+	st, err := s.env.HA.State(ctx, s.list.Precision.PlugEntity)
+	return err == nil && st == "off", err
+}
+
+// precisionNote ends a window verb's last line: whether the Precision is
+// off or was kept on for T3 turns.
+func (s *mtSession) precisionNote() string {
+	if s.keptOn != nil {
+		return "The Precision stays on for its T3 agents."
+	}
+	return "The Precision is off."
 }
 
 // mtPlugOffTimeout is how long precision-off waits for HA to report the

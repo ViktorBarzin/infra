@@ -1,0 +1,733 @@
+---
+# playbooks/tasks/physical-node-agent.yml, section "i. agent" of
+# physical-node.yml, for a host with `linked_environment` (ADR-0071,
+# docs/architecture/t3-precision.md).
+#
+# Makes the node a T3 Linked environment on its worker Ubuntu:
+#   1. the account's user manager waits for its home on the State volume
+#      (the account and the bind mount are in the binds section)
+#   2. packages: Node for T3, the vault CLI, the Agent screen packages
+#   3. T3 as upstream's per-user service, as on the devvm
+#      (docs/architecture/t3-user-service.md), on linked_environment.t3_port
+#   4. Agent screens from a pinned t3os release: t3os's ideas, not its
+#      installer, which erases whole disks
+#   5. the firewall: the VNC ports from the devvm only, the T3 port from
+#      Traefik's nodes, the pod pool and the devvm
+#   6. the devvm credential set of linked_environment.credentials_of, from
+#      Vault, the way t3-provision-users restores it (no values in the repo)
+#
+# Runs as root on the node; Vault reads run on the controller with the
+# operator's admin token (`vault login -method=oidc`).
+
+# ---------------------------------------------------------------------------
+# 1. The account's user manager needs its home
+# ---------------------------------------------------------------------------
+- name: Agent | the account's user manager drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/user@{{ linked_environment.uid }}.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# zz-: drop-ins apply in name order across directories. With the State volume
+# closed the manager does not start, so T3 never runs on an empty home on the
+# plain root. The Tether stops it before it closes the volume.
+- name: Agent | the account's user manager requires its home on the State volume
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/user@{{ linked_environment.uid }}.service.d/zz-state-volume.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by playbooks/tasks/physical-node-agent.yml. Edits here are overwritten.
+      [Unit]
+      RequiresMountsFor=/home/{{ linked_environment.user }}
+      [Service]
+      TimeoutStopSec=120
+  notify: Reload systemd
+
+# Linger starts the user manager, and with it T3, at boot without a login.
+- name: Agent | the account's user manager runs without a login
+  ansible.builtin.command: loginctl enable-linger {{ linked_environment.user }}
+  args:
+    creates: /var/lib/systemd/linger/{{ linked_environment.user }}
+
+# ---------------------------------------------------------------------------
+# 2. Packages
+# ---------------------------------------------------------------------------
+# Same key and source as the devvm (playbooks/devvm.yml, "Install the HashiCorp
+# signing key"); the checksum keeps --check quiet and makes a rotated key fail
+# here loudly.
+- name: Agent | the HashiCorp signing key
+  ansible.builtin.get_url:
+    url: https://apt.releases.hashicorp.com/gpg
+    dest: /usr/share/keyrings/hashicorp-archive-keyring.asc
+    checksum: sha256:1df7d66b79352bab45388511079f74987568672a8ed6395053a050b61f6c5430
+    mode: "0644"
+
+- name: Agent | the HashiCorp apt source, for the vault CLI
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/hashicorp.list
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by playbooks/tasks/physical-node-agent.yml. Local edits are overwritten.
+      deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.asc] https://apt.releases.hashicorp.com jammy main
+  register: agent_hashicorp_source
+
+- name: Agent | refresh apt after the source changed
+  ansible.builtin.apt:
+    update_cache: true
+  when: agent_hashicorp_source is changed
+
+# nodejs/npm: `npx t3@latest` stages the first T3 release. sqlite3: the busy
+# query of t3-active-threads. The rest is t3os's screen_packages
+# (stick/root/usr/local/lib/t3os/packages.sh) that the Agent screen uses:
+# Xvnc, openbox, the panel, xdotool and the X tools, ImageMagick's `import`
+# for screenshots.
+- name: Agent | packages
+  ansible.builtin.apt:
+    name:
+      - nodejs
+      - npm
+      - sqlite3
+      - jq
+      - git
+      - python3
+      - "vault={{ linked_environment.vault_version | default('2.0.1-1') }}"
+      - tigervnc-standalone-server
+      - tigervnc-tools
+      - openbox
+      - tint2
+      - feh
+      - xterm
+      - xdotool
+      - x11-utils
+      - x11-xserver-utils
+      - dbus-x11
+      - imagemagick
+      - at-spi2-core
+      - python3-pyatspi
+    state: present
+    install_recommends: false
+
+# t3os's 90-t3os.conf lines that fit a worker node. The node already has higher
+# inotify limits (k8s-node-tuning.yml); these keep browser sandboxes (Chrome,
+# Playwright, bwrap) working for the agents.
+- name: Agent | unprivileged user namespaces for browser sandboxes
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/90-linked-environment.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by playbooks/tasks/physical-node-agent.yml (from t3os 90-t3os.conf).
+      kernel.apparmor_restrict_unprivileged_userns = 0
+      kernel.apparmor_restrict_unprivileged_unconfined = 0
+      vm.max_map_count = 1048576
+  register: agent_sysctl
+
+- name: Agent | apply the sysctls
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/90-linked-environment.conf
+  when: agent_sysctl is changed
+
+# ---------------------------------------------------------------------------
+# 3. T3, as upstream's per-user service
+# ---------------------------------------------------------------------------
+- name: Agent | the T3 helper library and the busy query
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: "{{ playbook_dir }}/../scripts/t3-user-service.sh", dest: /usr/local/lib/t3-user-service.sh, mode: "0644"}
+    - {src: "{{ playbook_dir }}/../scripts/t3-active-threads.sh", dest: /usr/local/bin/t3-active-threads, mode: "0755"}
+  loop_control:
+    label: "{{ item.dest }}"
+
+# As on the devvm, every login and the user manager find Vault.
+- name: Agent | the Vault address for every session
+  ansible.builtin.lineinfile:
+    path: /etc/environment
+    regexp: '^VAULT_ADDR='
+    line: VAULT_ADDR="https://vault.viktorbarzin.me"
+
+- name: Agent | the T3 drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/user/t3code.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Our settings go in a drop-in, never ~/.t3/service.env, which the launcher
+# reads last (docs/architecture/t3-user-service.md, "Drop-ins, not
+# service.env"). The unit exists for this account alone.
+- name: Agent | T3's settings on this node
+  ansible.builtin.copy:
+    dest: /etc/systemd/user/t3code.service.d/40-linked-environment.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by playbooks/tasks/physical-node-agent.yml. Local edits are overwritten.
+      # docs/architecture/t3-precision.md
+      [Unit]
+      # The home is a bind mount from the State volume: never start on the
+      # empty directory of the plain root.
+      AssertPathIsMountPoint=%h
+      [Service]
+      Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+      Environment=NODE_ENV=production
+      # All interfaces: the devvm links through Traefik; the node's firewall
+      # (inet linked_environment) admits only Traefik's nodes, pods and the devvm.
+      Environment=T3CODE_HOST=0.0.0.0
+      Environment=T3CODE_PORT={{ linked_environment.t3_port }}
+      Environment=T3_PORT={{ linked_environment.t3_port }}
+      Environment=T3CODE_TRACE_MIN_LEVEL=Warn
+      Environment=VAULT_ADDR=https://vault.viktorbarzin.me
+      # The node keeps /tmp in memory (hardening); agents' temporary files go
+      # to the encrypted home instead, as t3os puts /tmp on disk.
+      Environment=TMPDIR=%h/.cache/tmp
+      MemoryHigh=infinity
+      MemoryMax={{ linked_environment.memory_max }}
+      MemorySwapMax=0
+      OOMPolicy=continue
+      Delegate=yes
+      DelegateSubgroup=server
+  register: agent_t3_dropin
+
+- name: Agent | directories in the home
+  ansible.builtin.file:
+    path: /home/{{ linked_environment.user }}/{{ item }}
+    state: directory
+    owner: "{{ linked_environment.user }}"
+    group: "{{ linked_environment.user }}"
+    mode: "0700"
+  loop: [.cache, .cache/tmp, .config, .config/t3os, .config/agent-pool, .config/agents, .local, .local/bin]
+
+- name: Agent | is T3 installed
+  ansible.builtin.stat:
+    path: /home/{{ linked_environment.user }}/.config/systemd/user/t3code.service
+  register: agent_t3_unit
+
+# The same steps as t3-provision-users' install_t3_user_service: stage the
+# newest stable release with npx, `t3 install` for ~/.local/bin/t3, then
+# `t3 service install`. From then on T3's launcher updates itself.
+- name: Agent | install T3 for the account
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      . /usr/local/lib/t3-user-service.sh
+      u={{ linked_environment.user | quote }}
+      bin="$(t3u_staged "$u" "")"
+      if [ -z "$bin" ]; then
+        t3u_as "$u" npx --yes t3@latest update --yes --channel stable --base-dir "$(t3u_home "$u")/.t3"
+        bin="$(t3u_staged "$u" "")"
+      fi
+      [ -n "$bin" ] || { echo "no staged t3 release for $u" >&2; exit 1; }
+      t3u_install_cli "$u" "$bin"
+      t3u_as "$u" "$(t3u_cli "$u")" service install --base-dir "$(t3u_home "$u")/.t3"
+    executable: /bin/bash
+  when: not agent_t3_unit.stat.exists
+
+- name: Agent | T3 runs
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      u={{ linked_environment.user | quote }}
+      ctl() { systemctl --user -M "$u@" "$@"; }
+      {% if agent_t3_dropin is changed %}
+      ctl daemon-reload
+      if ctl is-active --quiet t3code.service; then ctl restart t3code.service; echo changed; fi
+      {% endif %}
+      ctl is-enabled --quiet t3code.service || { ctl enable t3code.service; echo changed; }
+      ctl is-active --quiet t3code.service || { ctl start t3code.service; echo changed; }
+    executable: /bin/bash
+  register: agent_t3_runs
+  changed_when: "'changed' in agent_t3_runs.stdout"
+
+# ---------------------------------------------------------------------------
+# 4. Agent screens, from a pinned t3os release
+# ---------------------------------------------------------------------------
+- name: Agent | t3os release directory
+  ansible.builtin.file:
+    path: /opt/t3os/{{ linked_environment.t3os_version }}
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Agent | the pinned t3os release
+  ansible.builtin.get_url:
+    url: https://github.com/pingdotgg/t3os/releases/download/{{ linked_environment.t3os_version }}/t3os.tar.gz
+    dest: /opt/t3os/{{ linked_environment.t3os_version }}.tar.gz
+    checksum: sha256:{{ linked_environment.t3os_sha256 }}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Agent | unpack it
+  ansible.builtin.unarchive:
+    src: /opt/t3os/{{ linked_environment.t3os_version }}.tar.gz
+    dest: /opt/t3os/{{ linked_environment.t3os_version }}
+    remote_src: true
+    owner: root
+    group: root
+    creates: /opt/t3os/{{ linked_environment.t3os_version }}/t3os/stick/root/usr/local/lib/t3os/desktop_mcp.py
+
+- name: Agent | t3os's directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [/usr/local/lib/t3os, /etc/t3os]
+
+# Only the Agent screen's files, in t3os's own places (stick/desktop.sh lists
+# them). Not its installer, its firstboot, its firewall or its updater.
+- name: Agent | the Agent screen files from t3os
+  ansible.builtin.copy:
+    src: /opt/t3os/{{ linked_environment.t3os_version }}/t3os/stick/root/{{ item }}
+    dest: /{{ item }}
+    remote_src: true
+    owner: root
+    group: root
+    mode: u=rwX,go=rX
+  loop:
+    - usr/local/lib/t3os/desktop_mcp.py
+    - usr/local/lib/t3os/agent-shell.sh
+    - usr/local/lib/t3os/panel
+    - usr/local/lib/t3os/clock.py
+    - usr/local/lib/t3os/release
+    - usr/local/bin/t3os-space
+    - usr/local/share/t3os/
+    - usr/local/share/themes/t3os/
+    - usr/local/share/fonts/t3os/
+    - etc/xdg/t3os/
+    - etc/systemd/user/t3os-space-.slice.d/
+    - etc/systemd/user/t3os-spaced.service
+    - etc/tmpfiles.d/t3os-spaces.conf
+
+- name: Agent | the executables stay executable
+  ansible.builtin.file:
+    path: "{{ item }}"
+    mode: "0755"
+  loop:
+    - /usr/local/bin/t3os-space
+    - /usr/local/lib/t3os/panel
+    - /usr/local/lib/t3os/desktop_mcp.py
+
+# t3os-space starts openbox with this file, which t3os's desktop setup derives
+# from the stock one with its theme; the stock configuration works the same
+# for an agent.
+- name: Agent | openbox's configuration for the screens
+  ansible.builtin.file:
+    src: /etc/xdg/openbox/rc.xml
+    dest: /etc/xdg/t3os/openbox-rc.xml
+    state: link
+
+# t3os-spaced.service runs only for T3OS_USER (its ExecCondition).
+- name: Agent | the one account that gets Agent screens
+  ansible.builtin.copy:
+    dest: /etc/t3os/settings
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by playbooks/tasks/physical-node-agent.yml.
+      T3OS_USER={{ linked_environment.user }}
+
+# t3os's managed Claude settings without its `t3os update` hook: an agent's
+# shell commands use its own screen's DISPLAY.
+- name: Agent | Claude Code's managed settings directory
+  ansible.builtin.file:
+    path: /etc/claude-code
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Agent | Claude Code's managed settings
+  ansible.builtin.copy:
+    dest: /etc/claude-code/managed-settings.json
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      {
+        "env": {
+          "BASH_ENV": "/usr/local/lib/t3os/agent-shell.sh",
+          "T3OS_AGENT": "claude"
+        },
+        "hooks": {
+          "SessionStart": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "case \"$CLAUDE_ENV_FILE\" in */session-env/*/sessionstart-hook-*.sh) echo '. /usr/local/lib/t3os/agent-shell.sh' >> \"$CLAUDE_ENV_FILE\" ;; esac"
+                }
+              ]
+            }
+          ]
+        }
+      }
+
+- name: Agent | read the Agent screens' VNC password from Vault
+  ansible.builtin.command: vault kv get -format=json secret/precision-agent-screens
+  delegate_to: localhost
+  become: false
+  register: agent_vnc_secret
+  changed_when: false
+  failed_when: false # the first run makes it
+  check_mode: false
+  no_log: true
+
+- name: Agent | keep the VNC password, or make one
+  ansible.builtin.set_fact:
+    agent_vnc_password: >-
+      {{ ((agent_vnc_secret.stdout | from_json).data.data.vnc_password if agent_vnc_secret.rc == 0 else none)
+         | default(lookup('ansible.builtin.password', '/dev/null', length=8, chars=['ascii_letters', 'digits']), true) }}
+    agent_vnc_password_is_new: "{{ agent_vnc_secret.rc != 0 }}"
+  no_log: true
+
+# VNC's own auth reads 8 characters; the firewall is what keeps others out.
+- name: Agent | store a new VNC password in Vault first
+  ansible.builtin.command:
+    argv: [vault, kv, put, secret/precision-agent-screens, "vnc_password={{ agent_vnc_password }}"]
+  delegate_to: localhost
+  become: false
+  no_log: true
+  when: agent_vnc_password_is_new
+
+- name: Agent | is the VNC password file in place
+  ansible.builtin.stat:
+    path: /home/{{ linked_environment.user }}/.config/t3os/vncpasswd
+  register: agent_vncpasswd
+
+- name: Agent | the VNC password file
+  ansible.builtin.shell:
+    cmd: >-
+      umask 077 && printf '%s\n' "$VNC_PASSWORD" | runuser -u {{ linked_environment.user | quote }} --
+      sh -c 'umask 077; vncpasswd -f > "$HOME/.config/t3os/vncpasswd"'
+    executable: /bin/bash
+  environment:
+    VNC_PASSWORD: "{{ agent_vnc_password }}"
+    HOME: /home/{{ linked_environment.user }}
+  no_log: true
+  when: not agent_vncpasswd.stat.exists
+
+- name: Agent | the Agent screen daemon runs for the account
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      ctl() { systemctl --user -M {{ linked_environment.user | quote }}@ "$@"; }
+      systemd-tmpfiles --create /etc/tmpfiles.d/t3os-spaces.conf >/dev/null 2>&1 || true
+      ctl is-enabled --quiet t3os-spaced.service || { ctl daemon-reload; ctl enable t3os-spaced.service; echo changed; }
+      ctl is-active --quiet t3os-spaced.service || { ctl start t3os-spaced.service; echo changed; }
+    executable: /bin/bash
+  register: agent_spaced
+  changed_when: "'changed' in agent_spaced.stdout"
+
+# ---------------------------------------------------------------------------
+# 5. The firewall and the VNC proxy
+# ---------------------------------------------------------------------------
+# Xvnc listens on loopback only (t3os). One socket proxy per screen port on the
+# node address lets the devvm watch; the firewall below admits the devvm alone.
+- name: Agent | the VNC socket proxy units
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ item.name }}
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: agent-screen-proxy@.socket
+      content: |
+        # Managed by playbooks/tasks/physical-node-agent.yml.
+        # Agent screen VNC port %i on the node address; Xvnc itself listens on loopback.
+        [Unit]
+        Description=Agent screen VNC proxy, port %i
+        [Socket]
+        ListenStream={{ node_ip }}:%i
+        FreeBind=yes
+        [Install]
+        WantedBy=sockets.target
+    - name: agent-screen-proxy@.service
+      content: |
+        # Managed by playbooks/tasks/physical-node-agent.yml.
+        [Unit]
+        Description=Agent screen VNC proxy, port %i
+        [Service]
+        ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:%i
+        DynamicUser=yes
+        PrivateTmp=yes
+  loop_control:
+    label: "{{ item.name }}"
+  register: agent_proxy_units
+
+- name: Agent | the firewall rules
+  ansible.builtin.copy:
+    dest: /etc/nftables-linked-environment.nft
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by playbooks/tasks/physical-node-agent.yml. docs/architecture/t3-precision.md
+      # Only these ports; every other packet is left to the node's other rules.
+      table inet linked_environment
+      delete table inet linked_environment
+      table inet linked_environment {
+        chain input {
+          type filter hook input priority filter - 1; policy accept;
+          iif lo accept
+          tcp dport { {{ linked_environment.vnc_ports }} } ip saddr { {{ linked_environment.vnc_allow | join(', ') }} } accept
+          tcp dport { {{ linked_environment.vnc_ports }} } drop
+          tcp dport {{ linked_environment.t3_port }} ip saddr { {{ linked_environment.t3_allow | join(', ') }} } accept
+          tcp dport {{ linked_environment.t3_port }} drop
+        }
+      }
+  register: agent_nft_rules
+
+- name: Agent | the firewall unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/linked-environment-firewall.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by playbooks/tasks/physical-node-agent.yml.
+      [Unit]
+      Description=Firewall for the Linked environment's T3 and VNC ports
+      DefaultDependencies=no
+      Wants=network-pre.target
+      Before=network-pre.target shutdown.target
+      Conflicts=shutdown.target
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/nft -f /etc/nftables-linked-environment.nft
+      ExecReload=/usr/sbin/nft -f /etc/nftables-linked-environment.nft
+      ExecStop=/usr/sbin/nft delete table inet linked_environment
+      [Install]
+      WantedBy=sysinit.target
+  register: agent_nft_unit
+
+- name: Agent | systemd reads the new units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: agent_proxy_units is changed or agent_nft_unit is changed
+
+- name: Agent | the firewall is on
+  ansible.builtin.systemd_service:
+    name: linked-environment-firewall.service
+    enabled: true
+    state: "{{ 'restarted' if agent_nft_rules is changed else 'started' }}"
+
+- name: Agent | a VNC proxy socket for each screen port
+  ansible.builtin.systemd_service:
+    name: agent-screen-proxy@{{ item }}.socket
+    enabled: true
+    state: started
+  loop: "{{ range(linked_environment.vnc_ports.split('-')[0] | int, linked_environment.vnc_ports.split('-')[1] | int + 1) | list }}"
+
+# ---------------------------------------------------------------------------
+# 6. Credentials: the devvm set of linked_environment.credentials_of
+# ---------------------------------------------------------------------------
+# workstation-creds restores the files Vault keeps for that user
+# (secret/workstation/<user>/files) into a private staging directory in memory
+# on the controller; the copy writes only files the home does not have yet,
+# as the restore does on the devvm.
+- name: Agent | staging directory for the credential files
+  ansible.builtin.tempfile:
+    state: directory
+    path: /dev/shm
+    prefix: linked-env-creds.
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false # scratch space on the controller, gone at the end
+  register: agent_creds_dir
+
+- name: Agent | the credentials, then the staging directory goes
+  block:
+    - name: Agent | restore the credential files from Vault into it
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ playbook_dir }}/../scripts/workstation/workstation-creds.sh"
+          - restore
+          - "{{ linked_environment.credentials_of }}"
+          - --into
+          - "{{ agent_creds_dir.path }}"
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      no_log: true
+
+    - name: Agent | the credential files in the home
+      ansible.builtin.copy:
+        src: "{{ agent_creds_dir.path }}/"
+        dest: /home/{{ linked_environment.user }}/
+        owner: "{{ linked_environment.user }}"
+        group: "{{ linked_environment.user }}"
+        mode: preserve
+        directory_mode: "0700"
+        force: false
+      diff: false
+      no_log: true
+
+    - name: Agent | the Vault scope and agent keys of that user
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          d={{ agent_creds_dir.path | quote }}
+          u={{ linked_environment.credentials_of | quote }}
+          # The Vault policies vault-token-renew mints for that user.
+          bash -c 'source "$1"; vtr_resolve_config "$2" && echo "${VTR_MINT_POLICIES[*]}"' _ \
+            {{ (playbook_dir ~ '/../scripts/vault-token-renew.sh') | quote }} {{ linked_environment.user | quote }} > "$d/.policies"
+          vault kv get -field="client_key_${u//-/_}" secret/agent-pool > "$d/.pool-key"
+          mem="$(vault kv get -field=api_keys secret/claude-memory | jq -r --arg u "$u" '.[$u] // empty | if type == "object" then .key else . end')"
+          pages="$(vault kv get -field=api_keys secret/pages-publish | jq -r --arg u "$u" '.[$u] // empty')"
+          [ -n "$mem" ] && [ -n "$pages" ] && [ -s "$d/.pool-key" ]
+          umask 077
+          printf '%s\n' "# Agent-tool keys for homelab, written by physical-node.yml. Keep it 0600." \
+            "MEMORY_API_KEY=$mem" "MEMORY_API_URL=https://claude-memory.viktorbarzin.me" "PAGES_API_KEY=$pages" > "$d/.keys.env"
+        executable: /bin/bash
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      no_log: true
+
+    - name: Agent | is there a Vault token
+      ansible.builtin.stat:
+        path: /home/{{ linked_environment.user }}/.vault-token
+      register: agent_vault_token
+
+    # A periodic orphan token, as install_vault_token_renew mints on the devvm; the
+    # vault-token-renew timer below keeps it alive.
+    - name: Agent | mint a periodic Vault token
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          d={{ agent_creds_dir.path | quote }}
+          flags=(); for p in $(cat "$d/.policies"); do flags+=("-policy=$p"); done
+          umask 077
+          vault token create -orphan -period=768h "${flags[@]}" \
+            -display-name=devvm-{{ linked_environment.user }} -field=token > "$d/.vault-token"
+        executable: /bin/bash
+      delegate_to: localhost
+      become: false
+      no_log: true
+      when: not agent_vault_token.stat.exists
+
+    - name: Agent | the Vault token, pool key and agent keys in the home
+      ansible.builtin.copy:
+        src: "{{ agent_creds_dir.path }}/{{ item.src }}"
+        dest: /home/{{ linked_environment.user }}/{{ item.dest }}
+        owner: "{{ linked_environment.user }}"
+        group: "{{ linked_environment.user }}"
+        mode: "0600"
+        directory_mode: "0700"
+        force: false
+      loop:
+        - {src: .vault-token, dest: .vault-token}
+        - {src: .pool-key, dest: .config/agent-pool/client-key}
+        - {src: .keys.env, dest: .config/agents/keys.env}
+      loop_control:
+        label: "{{ item.dest }}"
+      when: item.src != '.vault-token' or (not agent_vault_token.stat.exists and not ansible_check_mode)
+      diff: false
+      no_log: true
+
+  always:
+    - name: Agent | drop the staging directory
+      ansible.builtin.file:
+        path: "{{ agent_creds_dir.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+
+- name: Agent | vault-token-renew for the account
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: /home/{{ linked_environment.user }}/{{ item.dest }}
+    owner: "{{ linked_environment.user }}"
+    group: "{{ linked_environment.user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: "{{ playbook_dir }}/../scripts/vault-token-renew.sh", dest: .local/bin/vault-token-renew, mode: "0755"}
+    - {src: "{{ playbook_dir }}/../scripts/vault-token-renew.service", dest: .config/systemd/user/vault-token-renew.service, mode: "0644"}
+    - {src: "{{ playbook_dir }}/../scripts/vault-token-renew.timer", dest: .config/systemd/user/vault-token-renew.timer, mode: "0644"}
+  loop_control:
+    label: "{{ item.dest }}"
+  register: agent_vtr
+
+- name: Agent | the renew timer runs
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      ctl() { systemctl --user -M {{ linked_environment.user | quote }}@ "$@"; }
+      {% if agent_vtr is changed %}ctl daemon-reload{% endif %}
+
+      ctl is-enabled --quiet vault-token-renew.timer || { ctl enable --now vault-token-renew.timer; echo changed; }
+    executable: /bin/bash
+  register: agent_vtr_timer
+  changed_when: "'changed' in agent_vtr_timer.stdout"
+
+# Claude Code, native as on the devvm (install_user_claude_native).
+- name: Agent | Claude Code for the account
+  ansible.builtin.shell:
+    cmd: runuser -u {{ linked_environment.user | quote }} -- bash -lc 'cd ~ && curl -fsSL https://claude.ai/install.sh | bash'
+    executable: /bin/bash
+    creates: /home/{{ linked_environment.user }}/.local/bin/claude
+
+- name: Agent | the Pool client helper
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/workstation/agent_pool_client.py"
+    dest: /usr/local/lib/agent_pool_client.py
+    owner: root
+    group: root
+    mode: "0644"
+
+# Claude Code on the shared key Pool (specs/003-agent-pool): the same helper
+# and Client key as the devvm; straight to the Pool, as this node has no
+# Fallback proxy.
+- name: Agent | Claude Code uses the Pool
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      f=/home/{{ linked_environment.user }}/.claude/settings.json
+      before="$(sha256sum "$f" 2>/dev/null || true)"
+      runuser -u {{ linked_environment.user | quote }} -- python3 /usr/local/lib/agent_pool_client.py apply /home/{{ linked_environment.user }} https://ai.viktorbarzin.me >/dev/null
+      [ "$before" = "$(sha256sum "$f" 2>/dev/null || true)" ] || echo changed
+    executable: /bin/bash
+  register: agent_pool
+  changed_when: "'changed' in agent_pool.stdout"
+  when: not ansible_check_mode
+
+# The desktop MCP server for every Claude session of the account, T3's
+# threads included: T3 starts Claude Code, which reads ~/.claude.json.
+- name: Agent | the desktop MCP server is registered for Claude Code
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      as() { runuser -u {{ linked_environment.user | quote }} -- env HOME=/home/{{ linked_environment.user }} "$@"; }
+      cd /home/{{ linked_environment.user }}
+      if as /home/{{ linked_environment.user }}/.local/bin/claude mcp get desktop 2>/dev/null | grep -q desktop_mcp.py; then exit 0; fi
+      as /home/{{ linked_environment.user }}/.local/bin/claude mcp add --scope user desktop -- /usr/bin/python3 /usr/local/lib/t3os/desktop_mcp.py >/dev/null
+      echo changed
+    executable: /bin/bash
+  register: agent_mcp
+  changed_when: "'changed' in agent_mcp.stdout"
+  when: not ansible_check_mode

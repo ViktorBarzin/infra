@@ -1,6 +1,6 @@
 # Windows linked environments (the shared Windows machine)
 
-Each devvm user's T3 is linked to their own T3 server on the shared Windows machine at `192.168.1.230`, so their agents can build, test and drive Windows apps there like on any other machine. In T3, a delegated task or `t3_thread_launch` with the Windows `environmentId` runs on Windows. Decision and trade-offs: ADR-0054. Plan: `docs/plans/2026-12-22-t3-windows-linked-environments.md`.
+Each devvm user's T3 is linked to their own T3 server on the shared Windows machine at `192.168.1.230`, so their agents can build, test and drive Windows apps there like on any other machine. In T3, a delegated task or `t3_thread_launch` with the Windows `environmentId` runs on Windows. Decision and trade-offs: ADR-0054. Plan: `docs/plans/2026-12-22-t3-windows-linked-environments.md`. The Linux sibling, wizard's Linked environment on the Dell Precision in London, is `docs/architecture/t3-precision.md`.
 
 The machine is VM 301, Windows Server 2025 with RD Session Host (`WINSRV`, `stacks/winsrv`; it was `WINSRV-EVAL` until 2026-12-29), since it took over VM 300's network card on 2026-12-29 (`docs/plans/2026-12-26-vm300-to-server-2025.md`). Names that say `vm300` (the playbook, the alerts, `homelab vm300`) keep that name and mean this machine. VM 300 (Windows 10 Pro) is stopped and kept as the fallback; the plan's Rollback section brings it back.
 

@@ -12,7 +12,7 @@ A Physical node is a Kubernetes node on its own hardware. Its secrets are on an 
 | Wi-Fi network | Vault `secret/wifi-<site>`: `ssid`, `psk` |
 | Tether | `/usr/local/sbin/physical-node-tether`, source `playbooks/files/physical-node/` |
 
-The first Physical node is `dell-worker`, the Dell Precision 5530 in London. It is an Opportunistic worker.
+The first Physical node is `dell-worker`, the Dell Precision 5530 in London. It is an Opportunistic worker and a T3 **Linked environment** (ADR-0071), off by default: `homelab precision on|off|status` switches it ("The Linked environment", below).
 
 ## How the node is built
 
@@ -158,6 +158,15 @@ Check the override on the node:
 ssh wizard@192.168.8.20 'sudo grep -A6 evictionHard /var/lib/kubelet/config.yaml'
 ```
 
+## The Linked environment
+
+A node with `linked_environment` in its host_vars also runs a T3 server for one account, so a devvm user's agents can work there. `dell-worker` does this for wizard as `wizard-agent`. How it works: `docs/architecture/t3-precision.md`.
+
+- **Power.** The node is off by default. `homelab precision on` switches its HA London plug on and waits for the node and T3; `homelab precision off` shuts it down and switches the plug off, and refuses while a T3 turn runs there or a Maintenance window is open or closing. Both hold the presence claim `host:dell-worker`.
+- **Install or repair.** From the devvm, after `vault login -method=oidc` with an admin token: `ansible-playbook -i playbooks/inventory.ini playbooks/physical-node.yml --limit dell-worker --tags agent`. The account and its home bind mount need `--tags binds` too on a first run.
+- **The home is on the State volume.** `/home/wizard-agent` is a bind mount of `/var/lib/state/home-wizard-agent`. The account's user manager, and T3 with it, starts only while it is mounted. The Tether stops `user@1001.service` along with kubelet and containerd before it closes the volume.
+- **A t3os bump** arrives as a Renovate pull request on Monday. Merge it, then run the agent section as above.
+
 ## Rotate the Tang keys
 
 Tang keeps a key whose file name starts with `.` for unlocks, but does not advertise it. Use this to move a node to new keys without downtime.
@@ -195,6 +204,7 @@ Do these steps in this order. Steps 1 and 2 stop the stolen disk from opening.
 5. **Change the Wi-Fi password** of the Site. The plain root holds it.
 6. **Forget the SSH host keys.** The plain root holds them, so a thief can pose as the node. Run `ssh-keygen -R <node_ip>` and `ssh-keygen -R <node>` on the devvm and on every machine that connected to it. Remove the node from `[physical_nodes]` and delete its `host_vars` file.
 7. **Remove any GitHub runner registration** for the node in the repository settings.
+8. **If the node is a Linked environment, revoke what its account held.** The volume protects them only while it is closed. Revoke the account's Vault token (`vault token revoke -accessor <accessor>`; `vault list auth/token/accessors` finds it), rotate the Pool Client key `client_key_<user>` in `secret/agent-pool`, and rotate the SSH, GPG, git and `gh` credentials of the user whose devvm set it got (`docs/runbooks/devvm-credentials.md`).
 
 If the node was stolen while it was running, the volume was open. Then the kubelet client certificate in `/var/lib/kubelet/pki` was readable. Kubernetes cannot revoke a client certificate before it expires. The API server is reachable only from the Site LANs and the tunnel, so the certificate works only from there.
 

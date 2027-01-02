@@ -40,12 +40,18 @@ type mtMarkerConfig struct {
 	CloudflareEmail     string `yaml:"cloudflare_email"`
 }
 type mtPrecision struct {
-	Node          string   `yaml:"node"`
-	NodeIP        string   `yaml:"node_ip"`
-	SSH           string   `yaml:"ssh"`
-	HAURL         string   `yaml:"ha_url"`
-	HAInstance    string   `yaml:"ha_instance"`
-	PlugEntity    string   `yaml:"plug_entity"`
+	Node       string `yaml:"node"`
+	NodeIP     string `yaml:"node_ip"`
+	SSH        string `yaml:"ssh"`
+	HAURL      string `yaml:"ha_url"`
+	HAInstance string `yaml:"ha_instance"`
+	PlugEntity string `yaml:"plug_entity"`
+	// AgentUser is the local account the Precision's T3 server runs as;
+	// window endings and `homelab precision off` leave the Precision on
+	// while one of its turns runs. Empty means no T3 runs there.
+	AgentUser string `yaml:"agent_user"`
+	// T3URL is that T3 server, which `homelab precision on` waits for.
+	T3URL         string   `yaml:"t3_url"`
 	Resolvers     []string `yaml:"resolvers"`
 	SofiaTraefik  string   `yaml:"sofia_traefik"`
 	UnlistedProbe string   `yaml:"unlisted_probe"`

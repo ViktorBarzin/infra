@@ -446,7 +446,7 @@ Each plug's device and entity IDs say what it powers (renamed 2026-12-31, Viktor
 | Livia lights | `switch.livia_lights_plug` (was `livia`) | KP115, living room | 5 V supply of the Livia LED strip (`light.livia`) | polled every 5 s; `scene.night` turns it off |
 | Jinx | `switch.jinx` | KP115, bedroom | bedroom light | used by Alexa |
 | projector plug | `switch.tapo_p100` | Tapo P100, no meter; Tapo app name "pi living room" | not confirmed: the Flint 2 or the Raspberry Pi. Never switch it off: either cuts HA London off | none |
-| Laptop dock | `switch.laptop_dock` | Tapo P100 at 192.168.8.203, living room, Tapo app name "docking station" | the Precision's dock; `precision.plug_entity` for the Maintenance window | switching it on wakes the Precision (BIOS WakeOnAc), so only `homelab maintenance` switches it. Firmware offers only TPAP, which works through the `tplink` override |
+| Laptop dock | `switch.laptop_dock` | Tapo P100 at 192.168.8.203, living room, Tapo app name "docking station" | the Precision's dock; `precision.plug_entity` for the Maintenance window | switching it on wakes the Precision (BIOS WakeOnAc), so only `homelab precision on\|off` and `homelab maintenance` switch it; `precision off` refuses while a T3 turn runs there. Firmware offers only TPAP, which works through the `tplink` override |
 
 Power history: Kasa plugs have power and energy sensors (`sensor.<name>_current_consumption`, `_today_s_consumption`, `_this_month_s_consumption`); four of them are polled once a minute by `packages/plug_polling.yaml`.
 

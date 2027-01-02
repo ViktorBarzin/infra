@@ -164,7 +164,6 @@ func (s *mtSession) dbPreflight(ctx context.Context) error {
 // ---- window-wide steps before the apps -------------------------------------
 
 func (s *mtSession) startWindowSteps() []mtStep {
-	p := s.list.Precision
 	return []mtStep{
 		{
 			// The marker comes first, before any other write (marker.set).
@@ -192,17 +191,7 @@ func (s *mtSession) startWindowSteps() []mtStep {
 				return nil
 			},
 		},
-		{
-			Name: "wake",
-			Done: s.nodeReady,
-			Run:  func(ctx context.Context) error { return s.env.HA.Call(ctx, "switch.turn_on", p.PlugEntity) },
-			Check: func(ctx context.Context) error {
-				if err := s.poll(ctx, mtWakeTimeout, "node Ready", s.nodeReady); err != nil {
-					return fmt.Errorf("%s is not in the cluster: not Ready %s after %s turned on (%w)", p.Node, mtWakeTimeout, p.PlugEntity, err)
-				}
-				return nil
-			},
-		},
+		s.wakeStep(),
 		{
 			Name: "tether-pause",
 			Done: func(ctx context.Context) (bool, error) {
@@ -1462,4 +1451,21 @@ func (s *mtSession) publicGate(ctx context.Context) error {
 		return fmt.Errorf("public gate: %s", strings.Join(bad, "; "))
 	}
 	return nil
+}
+
+// wakeStep switches the Precision's plug on (WakeOnAc boots it) and waits
+// until it is a Ready node. start and `homelab precision on` run it.
+func (s *mtSession) wakeStep() mtStep {
+	p := s.list.Precision
+	return mtStep{
+		Name: "wake",
+		Done: s.nodeReady,
+		Run:  func(ctx context.Context) error { return s.env.HA.Call(ctx, "switch.turn_on", p.PlugEntity) },
+		Check: func(ctx context.Context) error {
+			if err := s.poll(ctx, mtWakeTimeout, "node Ready", s.nodeReady); err != nil {
+				return fmt.Errorf("%s is not in the cluster: not Ready %s after %s turned on (%w)", p.Node, mtWakeTimeout, p.PlugEntity, err)
+			}
+			return nil
+		},
+	}
 }

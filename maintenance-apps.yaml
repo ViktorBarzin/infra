@@ -34,6 +34,12 @@ precision:
   # HA London reaches it only through a python-kasa TPAP build: see
   # docs/runbooks/maintenance-window.md, "Name the plug".
   plug_entity: switch.laptop_dock
+  # The Precision is also a T3 Linked environment: its T3 server runs as
+  # agent_user and answers at t3_url (internal DNS, reached from the devvm).
+  # A window's end and `homelab precision off` leave it on while a T3 turn
+  # of agent_user runs; `homelab precision on` waits for t3_url.
+  agent_user: wizard-agent
+  t3_url: https://t3-precision.viktorbarzin.me
   resolvers:
     - 1.1.1.1
     - 8.8.8.8

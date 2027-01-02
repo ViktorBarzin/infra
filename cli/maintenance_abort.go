@@ -58,7 +58,7 @@ func mtAbort(ctx context.Context, env mtWindowEnv) error {
 	if err := mtRunSteps(ctx, steps, s.record(ctx), env.Out); err != nil {
 		return err
 	}
-	fmt.Fprintln(env.Out, "Maintenance window aborted. The Precision is off.")
+	fmt.Fprintln(env.Out, "Maintenance window aborted. "+s.precisionNote())
 	if s.win.Drill != nil {
 		return s.drillVerdict()
 	}

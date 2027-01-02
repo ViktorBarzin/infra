@@ -47,6 +47,12 @@ vtr_resolve_config() {
       VTR_MINT_POLICIES=(vault-admin sops-admin)  # path "*" sudo + SOPS transit
       REQUIRED_POLICY="vault-admin"
       ;;
+    wizard-agent)
+      # The Precision's Linked environment account (ADR-0071) gets wizard's
+      # devvm credential set, this scope included.
+      VTR_MINT_POLICIES=(vault-admin sops-admin)
+      REQUIRED_POLICY="vault-admin"
+      ;;
     emo)
       VTR_MINT_POLICIES=(default personal-emo projects-emo)  # own tree (secret/emo/*) + projects (secret/tuya-bridge)
       REQUIRED_POLICY="personal-emo"

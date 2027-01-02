@@ -1,0 +1,109 @@
+# The Precision linked environment
+
+wizard's T3 on the devvm is linked to a T3 server on the Dell Precision 5530 in London, so his agents can run threads on a Linux machine of their own, with a GPU and a private desktop per session. In T3 it is the environment "Precision": a delegated task or `t3_thread_launch` with its `environmentId` runs there. The laptop is off by default; `homelab precision on` wakes it and `homelab precision off` switches it off. Decision: ADR-0071. The Windows sibling is `docs/architecture/t3-windows.md`.
+
+The Precision keeps its other roles: it is the Physical node and Opportunistic worker `dell-worker` (ADR-0045, `docs/runbooks/physical-node.md`) and the Island of a Maintenance window (`docs/architecture/maintenance-window.md`). The Linked environment runs on the same worker Ubuntu, and when the laptop is on it joins the cluster as before.
+
+## How it fits together
+
+```
+ devvm (10.0.10.10)                Sofia cluster                   London, Dell Precision 192.168.8.20
+ +--------------------+   https    +---------------------------+   site    +------------------------------------+
+ | wizard's T3        | ---------> | Traefik                   | --------> | nftables inet linked_environment   |
+ | environment        |  internal  | t3-precision.viktorbarzin |  tunnel   |   :3773 from 10.0.20.0/24,         |
+ | "Precision"        |  DNS       | .me, devvm-only allowlist |  (Wi-Fi)  |   10.10.0.0/16, 10.0.10.10         |
+ +--------------------+            | Service + Endpoints       |           | T3 (t3code.service) as wizard-agent|
+          |                        +---------------------------+           |   Claude Code -> Pool, MCP desktop |
+          | VNC 5911-5950, devvm only                                      |   Agent screens: Xvnc :101-:140 on |
+          +--------------------------------------------------------------> |   loopback, socket proxy on node IP|
+                                                                           | /home/wizard-agent on State volume |
+                                                                           +------------------------------------+
+```
+
+| Part | Source | What |
+|---|---|---|
+| Route | `stacks/t3code/precision.tf` | `t3-precision.viktorbarzin.me`: `dns_type = "internal"`, `auth = "app"`, the Middleware `t3-windows-devvm-only` (`10.0.10.10/32`) from `windows.tf`, Service + Endpoints to `192.168.8.20:3773`. T3 links over plain http only to loopback or a Tailscale address, so the devvm links through this https host. It answers 502 while the laptop is off |
+| Settings | `playbooks/host_vars/dell-worker.yml`, `linked_environment` | the account and uid, whose credentials, T3 port, memory limit, t3os pin, VNC ports and the allowed sources |
+| Install | `playbooks/physical-node.yml` section "i. agent", tasks in `playbooks/tasks/physical-node-agent.yml` | everything below. The account and its home bind mount are in the `binds` section |
+| Account | the node | `wizard-agent` (uid 1001), no sudo, groups `render` and `video` for the GPU. Linger starts its user manager at boot |
+| Home | the node | `/home/wizard-agent` is a bind mount of `/var/lib/state/home-wizard-agent`, on the LUKS State volume. `user@1001.service` has `RequiresMountsFor=` on it, and `t3code.service` asserts it is a mount point. The Tether stops `user@1001.service` and unmounts the home before it closes the volume |
+| T3 | the node | upstream's per-user `t3code.service`, as on the devvm (`docs/architecture/t3-user-service.md`). Our settings are in `/etc/systemd/user/t3code.service.d/40-linked-environment.conf`: all interfaces on port 3773, `MemoryMax=24G`, `TMPDIR=~/.cache/tmp` |
+| Busy query | the node | `/usr/local/bin/t3-active-threads wizard-agent` lists the threads with a running turn, the query of `t3-update`'s busy gate (`scripts/t3-user-service.sh`) |
+| Agent screens | the node | files from the pinned t3os release (below) |
+| Firewall | the node | `linked-environment-firewall.service` loads `/etc/nftables-linked-environment.nft`, table `inet linked_environment` |
+
+## Power
+
+The laptop is off by default and nothing switches it off on a timer. The verbs read the `precision` block of `maintenance-apps.yaml` (`plug_entity`, `agent_user`, `t3_url`):
+
+| Command | What it does |
+|---|---|
+| `homelab precision on` | switches `switch.laptop_dock` on in HA London (BIOS WakeOnAc boots the laptop), waits up to 15 minutes for node `dell-worker` to be Ready, then up to 5 minutes for `https://t3-precision.viktorbarzin.me/.well-known/t3/environment` to answer |
+| `homelab precision status` | prints the plug state, node Ready, whether T3 answers and the turns running there. Changes nothing |
+| `homelab precision off` | runs `systemctl poweroff` over SSH, waits until the laptop is down, switches the plug off and waits for HA to report it off. It refuses while a T3 turn runs there, when it cannot tell whether one does, and while a Maintenance window or Drill batch is open or has not finished closing |
+
+`on` and `off` hold the presence claim `host:dell-worker`. The agent that switched the laptop on switches it off when its work is done.
+
+In a Maintenance window, `end`, `abort` and every Drill ending run `precision-off` as before, but skip it while a T3 turn runs on the Precision, or when they cannot tell, and say that it stays on. Its agents then run `homelab precision off`.
+
+## Agent screens
+
+t3os (github.com/pingdotgg/t3os, MIT) is a desktop OS for agents. Its installer erases whole disks, and this disk also holds Fedora, Windows and the State volume, so the playbook installs only the Agent screen parts of one pinned release: `t3os_version` and `t3os_sha256` in `linked_environment`. It downloads the release asset `t3os.tar.gz`, checks its sha256, unpacks it under `/opt/t3os/<version>` and copies from `stick/root`:
+
+- `desktop_mcp.py`, the desktop MCP server, registered as `desktop` in `~/.claude.json` of `wizard-agent`, so every Claude session there, T3's threads included, has it;
+- `t3os-space` and the user service `t3os-spaced.service`, which runs only for the user in `/etc/t3os/settings`;
+- the slice limit `t3os-space-.slice.d/90-limit.conf` (`MemoryMax=6G` per screen), the panel, theme and fonts;
+- `/etc/claude-code/managed-settings.json`: t3os's file without its `t3os update` hook. Its `BASH_ENV` and SessionStart hook give each agent's shell its own screen's `DISPLAY`.
+
+An agent session gets its screen on its first desktop tool call: a private Xvnc display `:100+N` with VNC port `5910+N`, N from 1 to 40. `t3os-spaced` removes it 30 minutes after the session's connection closes. Agents see their screen through the MCP server's screenshot tool. Google Chrome is not installed; agents use Playwright's browser.
+
+Sysctls from t3os, in `/etc/sysctl.d/90-linked-environment.conf`: `vm.max_map_count=1048576`, `kernel.apparmor_restrict_unprivileged_userns=0` and `kernel.apparmor_restrict_unprivileged_unconfined=0` (browser sandboxes need unprivileged user namespaces). The inotify limits are left to the node: the `sysctl-inotify` DaemonSet (`stacks/monitoring/modules/monitoring/loki.tf`) sets them higher than t3os does on every node once its kubelet runs.
+
+The node keeps `/tmp` in memory as hardening, where t3os puts it on disk. We keep the node's choice, and T3 gives agents `TMPDIR=~/.cache/tmp` on the encrypted home.
+
+To watch a screen from the devvm, connect a VNC client to `192.168.8.20:<5910+N>` with the password in Vault `secret/precision-agent-screens`, key `vnc_password`. Xvnc listens on loopback; `agent-screen-proxy@<port>.socket` (`systemd-socket-proxyd`) exposes ports 5911-5950 on the node address. There is no web viewer.
+
+A new t3os release comes as a weekly Renovate pull request that moves `t3os_version` and `t3os_sha256` together (`docs/architecture/automated-upgrades.md`, "Pins outside stacks"). After the merge, run the agent section of the playbook.
+
+## Credentials
+
+`wizard-agent` gets wizard's devvm credential set, restored by the playbook from Vault with the operator's admin token. No value is in the repo.
+
+| What | From |
+|---|---|
+| SSH, GPG, `.gitconfig`, `.git-credentials`, `gh`, admin `.kube/config` and the rest of the files | `workstation-creds.sh restore wizard --into <staging>`, from Vault `secret/workstation/wizard/files/*` (`docs/runbooks/devvm-credentials.md`). It writes only files the home does not have yet |
+| Vault token | a periodic orphan token (`-period=768h`) with the policies `scripts/vault-token-renew.sh` gives wizard, kept alive by the `vault-token-renew` user timer |
+| Claude Code on the Pool | Client key `secret/agent-pool` `client_key_wizard` in `~/.config/agent-pool/client-key`, settings written by `scripts/workstation/agent_pool_client.py`, URL `https://ai.viktorbarzin.me`. No Fallback proxy on this node |
+| Agent keys | wizard's entries of `secret/claude-memory` and `secret/pages-publish` `api_keys`, in `~/.config/agents/keys.env` |
+
+## Security boundaries
+
+- **A taken laptop.** The credentials live only on the State volume, which opens only while the laptop reaches its Tang server in Sofia (ADR-0045). The plain root holds none.
+- **The T3 port.** T3 listens on all interfaces; the firewall admits port 3773 only from Traefik's nodes (`10.0.20.0/24`), the pod network (`10.10.0.0/16`) and the devvm. Traefik admits only the devvm, and a client still needs T3's own pairing.
+- **Agent screens.** The firewall admits ports 5911-5950 only from the devvm. The VNC password guards them too, but VNC auth reads only 8 characters, so the firewall is the real boundary.
+- **The account.** No sudo. It holds wizard's admin credentials, so a thread there can do what wizard's agents do on the devvm. Only wizard gets an account.
+- **Admins of the node.** Anyone with root on the laptop can read the open home.
+
+## Link again
+
+A link lasts 30 days from its last use. To link again, mint a pairing code as `wizard-agent` on the laptop and use it as wizard on the devvm:
+
+```sh
+ssh wizard@192.168.8.20 'sudo -iu wizard-agent ~wizard-agent/.local/bin/t3 auth pairing create --ttl 5m'
+~/.local/bin/t3 environment link https://t3-precision.viktorbarzin.me --pairing-code <code>
+```
+
+It shows as "Precision" in wizard's T3. Unlink it in T3's Settings, Sharing & access.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `t3-precision.viktorbarzin.me` answers 502 | the laptop is off or still booting: `homelab precision status`, then `homelab precision on` |
+| `on` times out on node Ready | the GRUB default and the Tang unlock (`docs/runbooks/physical-node.md`, "Offline and back") |
+| Node Ready, T3 does not answer | the State volume is closed, so the home is not mounted and `user@1001.service` waits: `findmnt /home/wizard-agent`, `systemctl status user@1001.service`, then `journalctl --user -M wizard-agent@ -u t3code` |
+| `off` refuses with running turns | a thread still runs there; wait for it or stop it in T3. `status` lists them |
+| `off` cannot tell whether a turn runs | `t3-active-threads` failed on the laptop; run it by hand over SSH |
+| An agent's desktop tool fails | `systemctl --user -M wizard-agent@ status t3os-spaced`, and the slice's memory (6G per screen) |
+| No VNC connection from the devvm | `systemctl status agent-screen-proxy@<port>.socket` and `nft list table inet linked_environment` on the laptop |
+| The link is down during the outage Drill | expected: the cut drops the devvm's traffic until it ends |

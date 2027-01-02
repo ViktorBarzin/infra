@@ -187,6 +187,9 @@ type mtSession struct {
 	armed     bool
 	drillLast time.Time
 	drifted   map[string]bool
+	// keptOn are the T3 threads precision-off found running on the
+	// Precision, so it left the Precision on (see tailSteps).
+	keptOn []string
 }
 
 // windowID is the window's start time, which names its copies and stamps.

@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-21
+- Amended by: ADR-0055 (what moves), ADR-0071 (the Precision is switched outside windows, and a window's end keeps it on while a T3 turn runs there)
 - Related: `docs/plans/2026-12-21-planned-maintenance-failover.md` (plan page), `docs/plans/2026-12-21-planned-maintenance-failover-design.md` (build details), ADR-0045 (Physical nodes), `docs/research/2026-12-21-degraded-mode-offload-targets.md`, `docs/research/2026-12-21-multi-site-kubernetes.md`, `GLOSSARY.md` (Maintenance window, Listed app, Island, Twin, Saved page)
 
 ## Context
@@ -35,3 +36,7 @@ One Dell R730 in Sofia runs every Kubernetes node, the control plane, OPNsense, 
 - From `start` to `end` a marker in Vault and Workers KV makes `scripts/tg` and the first-party deploy workflow refuse listed stacks and images. They fail closed when the marker cannot be read.
 - Each listed app is down for about a minute at `start` and at `end`.
 - A new app joins by a list entry. An app whose state does not fit the rules stays in Sofia and gets saved pages.
+
+## Amendment, 2027-01-01: the Precision is also switched outside windows
+
+"Off by default" still holds, but the plug is no longer a window's alone. The Precision is a T3 Linked environment (ADR-0071): `homelab precision on` and `off` switch it for agent work, and `off` refuses while a window is open or closing. `end`, `abort` and every Drill ending skip the power-off while a T3 turn runs on the Precision, or when they cannot tell, and say that it stays on; its agents switch it off when their work is done.

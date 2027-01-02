@@ -65,3 +65,27 @@ kubelet_node_overrides:
     nodefs.inodesFree: 1%
     imagefs.available: 1%
     imagefs.inodesFree: 1%
+
+# The Precision is also a T3 Linked environment (ADR-0071,
+# docs/architecture/t3-precision.md): wizard-agent's T3 server, reached from the
+# devvm at https://t3-precision.viktorbarzin.me (stacks/t3code/precision.tf).
+# Read by playbooks/tasks/physical-node-agent.yml.
+linked_environment:
+  user: wizard-agent
+  uid: 1001
+  # Whose devvm credential set the account gets (docs/runbooks/devvm-credentials.md).
+  credentials_of: wizard
+  t3_port: 3773
+  # T3 and its agents, below the node's 46 GiB so kubelet and the Island keep room.
+  memory_max: 24G
+  # Agent screens come from this t3os release: its t3os.tar.gz asset and the
+  # sha256 from t3os.tar.gz.sha256. The weekly t3os check proposes a bump.
+  t3os_version: v0.0.9
+  t3os_sha256: 63e9c5e9b88e728c9fe035f71e848f36e03e580a5d42b3c0cc5e0dc1bbd74627
+  # VNC of Agent screens 1-40 (t3os: port 5910+N), proxied off loopback, and
+  # the one address that may open them: the devvm.
+  vnc_ports: "5911-5950"
+  vnc_allow: [10.0.10.10]
+  # Who may open the T3 port: Traefik's nodes (calico masquerades pod traffic
+  # to the node address), the pod pool, and the devvm.
+  t3_allow: [10.0.20.0/24, 10.10.0.0/16, 10.0.10.10]

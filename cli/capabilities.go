@@ -467,6 +467,28 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// 2027-01-01: the Precision is a T3 Linked environment (ADR-0071),
+			// off by default, so the answer has to carry the power verbs.
+			Intent:  "use the Precision laptop (London) for agent work: a Linux machine of its own with a GPU, a desktop per session, or room for a heavy build",
+			Use:     "homelab precision on, then the T3 environment \"Precision\" (a delegated task or t3_thread_launch with its environmentId), then homelab precision off",
+			Instead: "heavy builds and desktops on the shared devvm, or leaving the laptop on after the work is done",
+			Synonyms: []string{"precision", "dell precision", "laptop", "precision laptop", "london laptop",
+				"dell-worker", "linked environment", "agent screen", "agent screens", "gpu",
+				"linux desktop", "own machine", "t3-precision"},
+			Detail: []string{
+				"Off by default. homelab precision on switches its HA London plug on",
+				"        (WakeOnAc boots it) and waits for node dell-worker and for T3 at",
+				"        https://t3-precision.viktorbarzin.me; homelab precision status shows",
+				"        plug, node, T3 and running turns.",
+				"Threads there run as wizard-agent with wizard's devvm credentials.",
+				"        The first desktop tool call of a session gets it a private Xvnc",
+				"        display (MCP server desktop, screenshot tool to see it).",
+				"Switch it off when done: homelab precision off. It refuses while a T3",
+				"        turn runs on it or a maintenance window is open. Nothing switches",
+				"        it off on a timer. Docs: docs/architecture/t3-precision.md.",
+			},
+		},
+		{
 			Intent:  "read an SMS sent to Viktor's phone, such as a 2FA code during a login",
 			Use:     "homelab sms wait [--from <text>] prints the code; homelab sms recent lists texts",
 			Instead: "asking Viktor to read the code off his phone, or spending a 2FA recovery code",

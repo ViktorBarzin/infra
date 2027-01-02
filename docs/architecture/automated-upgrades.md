@@ -51,6 +51,7 @@ Status on 2026-12-29: the pod runs Renovate every 3 hours (every hour from 2026-
 | First-party images (`viktorbarzin/*`, `ghcr.io/viktorbarzin/*`, Forgejo registry) | The app's own CI | Renovate does not bump a deployed first-party tag (package rule "Our own images") |
 | `job-runtime` and `infra-ci` pins (built by this repo's GitHub workflows) | Renovate | Pinned as `:latest@sha256:<digest>`; a new `:latest` digest lands as one commit across every stack or pipeline file (rule "One commit per image", which also groups bitnami/kubectl) |
 | FROM lines of first-party Dockerfiles | Renovate: the infra job for this repo's built Dockerfiles, `renovate-apps` for app repos | Digest-pinned; digest and patch bumps land, minors and majors open a pull request ("First-party Dockerfiles") |
+| The t3os release of the Precision's Agent screens (`linked_environment.t3os_version` and `t3os_sha256` in `playbooks/host_vars/dell-worker.yml`) | Renovate, as a pull request | Checked on Mondays; see "Pins outside stacks" |
 | CoreDNS | The K8s version chain | Postflight (`coredns-sync.py`, since 2026-10-19) sets the image kubeadm ships for the target release only when the live CoreDNS is older. It never downgrades: a newer live CoreDNS is logged and left as is (v1.13.2 live against kubeadm v1.35.9's v1.13.1 on 2026-10-19). kubeadm's addon phase stays skipped because of the custom Corefile. Not in Terraform; Keel rolled it before 2026-10 |
 
 Components held for a supervised session are disabled `packageRules` with a `HELD:` description in `renovate.json5`: metallb, the CNPG operator chart, Nextcloud, Calico/tigera-operator, MySQL majors (9.x and 26.x), Woodpecker, Postgres majors, the NVIDIA driver major, the Loki chart repository switch, Kyverno 1.20 (chart 3.10), Forgejo, and Technitium 14 to 15.
@@ -77,6 +78,10 @@ These stayed on their previous strings during the cutover, each with its ignore 
 - Floating tags whose pods run digests that match no version tag (`# FLOATING_TAG_DEFERRED`): crowdsec firewall-bouncer, immich-frame, immich-postgresql, kured-sentinel-gate, lean-proxy, tor-proxy, auth-proxy, bot-block-proxy. authfix (`python:3.13-alpine`) and sysctl-inotify (`busybox:1.37`) are Terraform-owned with no ignore and the same multi-digest situation, so Renovate may propose bumps for them through the rails.
 - Digest-only pins: anisette, llama-swap, gluetun, and headscale-ui (`# DIGEST_PIN_DEFERRED`).
 - changedetection, whose two images run in each other's containers (`# IMAGE_SWAP_DEFERRED`).
+
+### Pins outside stacks
+
+The Precision's Agent screens come from one t3os release (ADR-0071, `docs/architecture/t3-precision.md`), pinned by tag and by the sha256 of its `t3os.tar.gz` in `linked_environment` of `playbooks/host_vars/dell-worker.yml`. A regex custom manager in `renovate.json5` reads the two lines as one dependency, `pingdotgg/t3os` on the `github-release-attachments` datasource: it finds the current sha256 in the release's `t3os.tar.gz.sha256` asset and reads the new one from that asset of the newer release, so a bump moves both values in one commit. Its packageRule looks only in the Monday 00:00-03:59 UTC window and opens a pull request (`physical-node: bump pingdotgg/t3os <old> -> <new>`) instead of landing: nothing applies `playbooks/physical-node.yml` on a merge, and a new t3os can change the desktop MCP server agents use. After the merge, run `ansible-playbook -i playbooks/inventory.ini playbooks/physical-node.yml --limit dell-worker --tags agent` from the devvm with an admin Vault token. The rails map a `playbooks/` commit to no stack.
 
 ## First-party Dockerfiles
 

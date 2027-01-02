@@ -1247,7 +1247,7 @@ func (s *mtSession) closeTrial(ctx context.Context) error {
 	if err := mtRunSteps(ctx, s.trialCloseSteps(), s.record(ctx), s.env.Out); err != nil {
 		return fmt.Errorf("%w; run `homelab maintenance abort` to finish closing the Twin trial", err)
 	}
-	fmt.Fprintln(s.env.Out, "Twin trial closed. The Precision is off.")
+	fmt.Fprintln(s.env.Out, "Twin trial closed. "+s.precisionNote())
 	return s.drillVerdict()
 }
 

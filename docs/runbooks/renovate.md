@@ -36,6 +36,8 @@ Branches that `prCommitsPerRunLimit` holds back log `Reached commits per run lim
 
 Commit subjects read `<stack>: bump <dep> <old> -> <new>`. The body lists each pin and ends with `Renovate-Dep: <datasource> <package> <version>` trailers, which the rails use to write an ignore entry.
 
+The t3os pin of the Precision (`playbooks/host_vars/dell-worker.yml`) is one more custom manager: a newer release opens a pull request on a Monday, and the playbook is run by hand after the merge (`docs/architecture/automated-upgrades.md`, "Pins outside stacks").
+
 ## Rails
 
 Two pipelines run `scripts/renovate-rails` (since 2026-12-26). The infra apply pipeline (`.woodpecker/default.yml`, apply step: the hourly Scheduled run or a Run now, ADR-0064) prepares the bump around its usual apply loop, pushes its state, and hands the verify off to its own manual-event pipeline, `.woodpecker/renovate-verify.yml`, on Woodpecker repo 1 (the GitHub registration of this repo; the CI token cannot start pipelines on the Forgejo one, repo 82). Until 2026-12-27 the apply pipeline ran on every push and the next push cancelled it; the split kept a human push from cancelling a bump's 10-minute alert watch or inheriting it (about 39 times in 30 days before the split, about 11 minutes each). The rails act on commits whose git author is `renovate-bot@viktorbarzin.me`. A human commit that sits in the same range is never one of them: before infra#197 the rails counted every commit since the last pipeline, and reverted a human commit for an unrelated apply failure. A run with no Renovate commit finds nothing to do and returns within a second.

@@ -193,7 +193,7 @@ The Island uses the existing `sof` and `com` tunnels. It needs no new tunnel and
 
 ### The Precision
 
-- Off by default. The HA London plug named in `precision.plug_entity` wakes it through BIOS WakeOnAc. `end` shuts it down over SSH, then switches the plug off.
+- Off by default. The HA London plug named in `precision.plug_entity` wakes it through BIOS WakeOnAc. `end` shuts it down over SSH, then switches the plug off, unless a T3 turn runs on it: the Precision is also a T3 Linked environment (ADR-0071, `docs/architecture/t3-precision.md`), and `homelab precision on|off` switch it outside windows.
 - 48 GB of RAM. The 36 approved Deployments reserve about 24.9 GiB with Authentik. `check` prints the moved set's total.
 - `start` stops the Tether, so the State volume stays open while Tang in Sofia is off. `end` starts it again.
 - Twin volume copies live under `/var/lib/state/local-path`, on the State volume.
