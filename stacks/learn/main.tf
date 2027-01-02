@@ -177,6 +177,10 @@ resource "kubernetes_config_map" "caddyfile" {
       	path /2026-09-24-text-composer-redesign.html /wizard/2026-09-24-text-composer-redesign.html
       	path /2026-09-27-text-view-t3-pass.html /wizard/2026-09-27-text-view-t3-pass.html
       	path /paladin-sources.html /wizard/paladin-sources.html /paladin-video.html /wizard/paladin-video.html
+      	# Viktor's AI-lab interview prep (2027-01-02): the Citadel prep page's
+      	# shape, which keeps progress in localStorage, registers a service worker
+      	# and syncs to /prep-ai/api. The sandbox forbids the first two.
+      	path /prep-ai /prep-ai/*
       	# Trip clips (97 MB): kept off the no-login Bundle URLs on purpose.
       	path /reels /reels/* /wizard/reels /wizard/reels/*
       }
@@ -490,6 +494,8 @@ resource "kubernetes_config_map" "caddyfile" {
       		header_regexp X-Authentik-Username ^vbarzin(@.*)?$
       	}
       	handle @pages_wizard {
+      		# The prep page loads sw.js and its API by relative path.
+      		redir /prep-ai /prep-ai/ 308
       		@pages_wizard_legacy {
       			import pages_legacy_paths
       		}
@@ -1165,6 +1171,30 @@ module "ingress_prep_api" {
   }
 }
 
+
+# /prep-ai/api: the same prep-sync service, holding the progress of Viktor's
+# AI-lab interview prep page (2027-01-02) as a separate document (DOCS in
+# app/prep_sync.py). Unlike /prep/api this one sits behind Authentik: the page
+# is private, and it is only ever called from a signed-in browser.
+module "ingress_prep_ai_api" {
+  source           = "../../modules/kubernetes/ingress_factory"
+  name             = "prep-ai-api"
+  homepage_group   = "Productivity"
+  host             = "pages"
+  ingress_path     = ["/prep-ai/api"]
+  service_name     = kubernetes_service.prep_sync.metadata[0].name
+  port             = 80
+  namespace        = kubernetes_namespace.learn.metadata[0].name
+  tls_secret_name  = var.tls_secret_name
+  auth             = "required"
+  dns_type         = "none"
+  anti_ai_scraping = false
+  max_body_size    = "512k"
+  extra_annotations = {
+    "traefik.ingress.kubernetes.io/router.priority" = "200"
+    "gethomepage.dev/enabled"                       = "false"
+  }
+}
 
 # === pages rich content (2026-11-12, ADR-0042) ===
 # docs/plans/2026-11-12-pages-rich-content-design.md. Three public carve-outs

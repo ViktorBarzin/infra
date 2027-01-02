@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Last-write-wins sync for the public prep page at pages.viktorbarzin.me/prep/.
+"""Last-write-wins sync for the prep pages at pages.viktorbarzin.me/prep/ (public)
+and /prep-ai/ (behind Authentik), one document each; see DOCS.
 
 The page keeps every piece of state (confidence ratings, free-text notes, plan
 ticks) in one flat map of key -> {"v": value, "t": epoch_ms}. That shape is the
@@ -33,8 +34,16 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
-STATE_PATH = os.path.join(DATA_DIR, "state.json")
-VERSIONS_DIR = os.path.join(DATA_DIR, "versions")
+# One document per page, chosen by the path prefix in front of /api. /prep keeps
+# the top of DATA_DIR so Anca's existing state and versions stay where they are.
+# /prep-ai is Viktor's AI-lab interview prep (2027-01-02). Its ingress requires
+# an Authentik login, so that document is private even though this service is
+# shared; the prefix is the only thing that tells them apart.
+DOCS = {
+    "/prep": DATA_DIR,
+    "/prep-ai": os.path.join(DATA_DIR, "prep-ai"),
+}
+_DOC_RE = re.compile(r"^(/[a-z0-9-]+)/api(?:/|$)")
 PORT = int(os.environ.get("PORT", "8080"))
 
 MAX_BODY = 256 * 1024          # bytes on the wire
@@ -58,9 +67,22 @@ def _empty():
     return {"rev": 0, "updatedAt": 0, "keys": {}}
 
 
-def _load():
+def _state_path(d):
+    return os.path.join(d, "state.json")
+
+
+def _versions_dir(d):
+    return os.path.join(d, "versions")
+
+
+def _doc_dir(route):
+    m = _DOC_RE.match(route)
+    return DOCS.get(m.group(1)) if m else None
+
+
+def _load(d):
     try:
-        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+        with open(_state_path(d), "r", encoding="utf-8") as fh:
             doc = json.load(fh)
     except (OSError, ValueError):
         return _empty()
@@ -71,28 +93,29 @@ def _load():
     return doc
 
 
-def _save(doc):
-    os.makedirs(VERSIONS_DIR, exist_ok=True)
-    tmp = STATE_PATH + ".tmp"
+def _save(d, doc):
+    os.makedirs(_versions_dir(d), exist_ok=True)
+    tmp = _state_path(d) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, separators=(",", ":"))
-    os.replace(tmp, STATE_PATH)      # a reader sees old or new, never half
+    os.replace(tmp, _state_path(d))      # a reader sees old or new, never half
 
 
-def _snapshot(doc):
+def _snapshot(d, doc):
     """Keep the document as it was BEFORE this write, so a wipe is recoverable."""
     if doc.get("rev", 0) <= 0:
         return
-    os.makedirs(VERSIONS_DIR, exist_ok=True)
-    path = os.path.join(VERSIONS_DIR, "%06d.json" % doc["rev"])
+    versions = _versions_dir(d)
+    os.makedirs(versions, exist_ok=True)
+    path = os.path.join(versions, "%06d.json" % doc["rev"])
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, separators=(",", ":"))
     os.replace(tmp, path)
-    kept = sorted(f for f in os.listdir(VERSIONS_DIR) if f.endswith(".json"))
+    kept = sorted(f for f in os.listdir(versions) if f.endswith(".json"))
     for stale in kept[:-VERSIONS_KEPT]:
         try:
-            os.remove(os.path.join(VERSIONS_DIR, stale))
+            os.remove(os.path.join(versions, stale))
         except OSError:
             pass
 
@@ -199,14 +222,18 @@ class Handler(BaseHTTPRequestHandler):
         if route.endswith("/healthz"):
             self._send(200, {"ok": True})
             return
+        d = _doc_dir(route)
+        if d is None:
+            self._send(404, {"error": "not found"})
+            return
         if route.endswith("/state"):
             with _lock:
-                self._send(200, _load())
+                self._send(200, _load(d))
             return
         if route.endswith("/versions"):
             try:
                 names = sorted(
-                    f for f in os.listdir(VERSIONS_DIR) if f.endswith(".json")
+                    f for f in os.listdir(_versions_dir(d)) if f.endswith(".json")
                 )
             except OSError:
                 names = []
@@ -214,7 +241,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         m = re.search(r"/versions/(\d{1,6})$", route)
         if m:
-            path = os.path.join(VERSIONS_DIR, "%06d.json" % int(m.group(1)))
+            path = os.path.join(_versions_dir(d), "%06d.json" % int(m.group(1)))
             try:
                 with open(path, "r", encoding="utf-8") as fh:
                     self._send(200, json.load(fh))
@@ -224,7 +251,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_PUT(self):
-        if not self._route().endswith("/state"):
+        route = self._route()
+        d = _doc_dir(route)
+        if d is None or not route.endswith("/state"):
             self._send(404, {"error": "not found"})
             return
         try:
@@ -245,19 +274,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         incoming = _clean_incoming((payload or {}).get("keys"))
         with _lock:
-            doc = _load()
+            doc = _load(d)
             merged, changed = _merge(doc.get("keys", {}), incoming)
             if changed:
-                _snapshot(doc)
+                _snapshot(d, doc)
                 doc = {"rev": doc.get("rev", 0) + 1, "updatedAt": _now_ms(), "keys": merged}
-                _save(doc)
+                _save(d, doc)
             self._send(200, doc)
 
 
 def main():
-    os.makedirs(VERSIONS_DIR, exist_ok=True)
-    if not os.path.exists(STATE_PATH):
-        _save(_empty())
+    for d in DOCS.values():
+        os.makedirs(_versions_dir(d), exist_ok=True)
+        if not os.path.exists(_state_path(d)):
+            _save(d, _empty())
     print("prep-sync listening on %d, data in %s" % (PORT, DATA_DIR), flush=True)
     ThreadingHTTPServer(("", PORT), Handler).serve_forever()
 
