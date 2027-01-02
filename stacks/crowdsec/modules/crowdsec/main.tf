@@ -1862,7 +1862,9 @@ resource "kubernetes_cron_job_v1" "crowdsec_blocklist_import" {
                 set -e
 
                 echo "Finding CrowdSec agent pod..."
-                AGENT_POD=$(kubectl get pods -n crowdsec -l k8s-app=crowdsec,type=agent -o jsonpath='{.items[0].metadata.name}')
+                # Running pods only: a Deployment pod left Completed by a node shutdown
+                # still carries the labels, and exec into it fails.
+                AGENT_POD=$(kubectl get pods -n crowdsec -l k8s-app=crowdsec,type=agent --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
 
                 if [ -z "$AGENT_POD" ]; then
                   echo "ERROR: Could not find CrowdSec agent pod"
