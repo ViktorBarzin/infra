@@ -29,10 +29,9 @@ You run as your own OS user on a SHARED devvm. These rules apply to every user a
 
 ## New apps
 
-Every web app or API you build or put online here uses the default stack, unless the user asks in their own words for another one: TanStack Start on Bun, Drizzle on the shared Postgres, Authentik sign-in. Read the guide before you plan or write any code: `~/code/app-stack/docs/stack.md`, or https://forgejo.viktorbarzin.me/viktor/app-stack/src/branch/master/docs/stack.md when there is no clone. Start from the `viktor/app-template` repo. Someone who is not an infra admin ships it on Cloud with `cloud new <app>` (the guide's "Running on Cloud"), with no infra steps.
+A new web app or API uses the default stack, unless the user asks in their own words for another one: TanStack Start on Bun, Drizzle on the shared Postgres, Authentik sign-in. Read the guide before you plan or write any code: `~/code/app-stack/docs/stack.md`, or https://forgejo.viktorbarzin.me/viktor/app-stack/src/branch/master/docs/stack.md when there is no clone. Start from the `viktor/app-template` repo. Someone who is not an infra admin ships it on Cloud with `cloud new <app>` (the guide's "Running on Cloud"), with no infra steps.
 
-- **An app that arrives as code** (a zip, a prototype made in ChatGPT or another tool, a repo someone wants hosted) is rebuilt on the default stack, not deployed on its own one. The original is the spec for what the app does and how it looks, and its data moves into the new app. Say so in your first reply, so the user can ask to keep the original stack.
-- **An app already running here** keeps its stack when you change it. Move it to the default stack only when the user asks.
+- **An app that already exists** keeps its own stack, whether it arrives as code (a zip, a prototype made in ChatGPT or another tool, a repo someone wants hosted) or already runs here. When you first work on one, offer once to rebuild it on the default stack, in one line. Rebuild it only when the user says yes.
 - Numeric or ML work stays in Python.
 
 ## Code layout
