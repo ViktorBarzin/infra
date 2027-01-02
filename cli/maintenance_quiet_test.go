@@ -160,7 +160,8 @@ func mtQuietEpoch(ago time.Duration) string {
 }
 
 // start.quiet-gate: both reads run as the user with sudo -n, the find is
-// bounded by -mmin -30 and -quit over the three session trees.
+// bounded by -mmin -30 over the three session trees, and each file is read
+// from its end.
 func TestQuietGate_ProbeRunsBoundedReadsAsTheUser(t *testing.T) {
 	r := &mtQuietFakeRun{tmuxStderr: "no server running on /tmp/tmux-1001/default", tmuxErr: errors.New("exit status 1")}
 	probe := mtQuietProbeWith(r.run, mtQuietHome, func() time.Time { return mtQuietNow })
@@ -179,7 +180,7 @@ func TestQuietGate_ProbeRunsBoundedReadsAsTheUser(t *testing.T) {
 	find := strings.Join(r.calls[0].argv, " ")
 	for _, want := range []string{
 		"/home/emo/.claude/projects", "/home/emo/.codex/sessions", "/home/emo/.pi/agent/sessions",
-		"-mmin -30", "-print -quit",
+		"-mmin -30", "tac --",
 	} {
 		if !strings.Contains(find, want) {
 			t.Errorf("find argv %q lacks %q", find, want)
@@ -237,9 +238,12 @@ func TestQuietGate_FindScriptIsDepthBounded(t *testing.T) {
 	}
 }
 
-// start.quiet-gate: a recent session file makes the user active.
+// start.quiet-gate: a recent message makes the user active; a file with no
+// message inside the window does not.
 func TestQuietGate_ProbeSessionFileIsActivity(t *testing.T) {
-	r := &mtQuietFakeRun{findOut: "/home/emo/.codex/sessions/2027/01/01/x.jsonl\n", tmuxErr: errors.New("exit status 1"),
+	r := &mtQuietFakeRun{findOut: "2027-01-01T22:10:00Z\t/home/emo/.claude/projects/p/idle.jsonl\n" +
+		"\t/home/emo/.claude/projects/p/meta-only.jsonl\n" +
+		"2027-01-01T22:55:00.123Z\t/home/emo/.codex/sessions/2027/01/01/x.jsonl\n", tmuxErr: errors.New("exit status 1"),
 		tmuxStderr: "error connecting to /tmp/tmux-1001/default (No such file or directory)"}
 	probe := mtQuietProbeWith(r.run, mtQuietHome, func() time.Time { return mtQuietNow })
 	active, why, err := probe(context.Background(), "emo")
@@ -282,6 +286,7 @@ func TestQuietGate_ProbeFailedReadIsAnError(t *testing.T) {
 		{"find", &mtQuietFakeRun{findErr: errors.New("sudo: a password is required")}},
 		{"tmux", &mtQuietFakeRun{tmuxErr: errors.New("exit status 1"), tmuxStderr: "sudo: a password is required"}},
 		{"tmux output", &mtQuietFakeRun{tmuxOut: "yesterday\n"}},
+		{"session timestamp", &mtQuietFakeRun{findOut: "yesterday\t/home/emo/.claude/projects/p/s.jsonl\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := mtQuietProbeWith(tc.r.run, mtQuietHome, func() time.Time { return mtQuietNow })
@@ -295,5 +300,70 @@ func TestQuietGate_ProbeFailedReadIsAnError(t *testing.T) {
 	}, func() time.Time { return mtQuietNow })
 	if _, _, err := probe(context.Background(), "ghost"); err == nil {
 		t.Fatal("probe returned no error for an unknown user")
+	}
+}
+
+// start.quiet-gate: the probe run for real over a home on disk, with sudo
+// stripped. An open but idle Claude session appends lines without a
+// timestamp (title, mode, permission mode) about hourly, so its file is
+// fresh while nobody works in it; that is quiet. A message inside the
+// window is activity, whatever the harness.
+func TestQuietGate_ProbeJudgesByMessageTimeNotFileTime(t *testing.T) {
+	now := time.Now().UTC()
+	msg := func(ago time.Duration) string {
+		return fmt.Sprintf(`{"type":"user","timestamp":%q}`, now.Add(-ago).Format(time.RFC3339Nano))
+	}
+	const meta = `{"type":"custom-title","customTitle":"ha-updates","sessionId":"s"}
+{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s"}`
+	probeHome := func(t *testing.T, files map[string]string) (bool, string) {
+		t.Helper()
+		home := t.TempDir()
+		for rel, body := range files {
+			p := filepath.Join(home, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		local := func(ctx context.Context, argv ...string) (string, string, error) {
+			argv = argv[5:] // sudo -n -u <user> --
+			if argv[0] == "tmux" {
+				return "", "no server running on /tmp/tmux-1/default", errors.New("exit status 1")
+			}
+			return mtQuietExec(ctx, argv...)
+		}
+		probe := mtQuietProbeWith(local, func(string) (string, error) { return home, nil }, func() time.Time { return now })
+		active, why, err := probe(context.Background(), "emo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return active, why
+	}
+
+	if active, why := probeHome(t, map[string]string{
+		".claude/projects/-home-emo/idle.jsonl": msg(2*time.Hour) + "\n" + meta + "\n" + meta,
+	}); active {
+		t.Fatalf("idle session whose file only got metadata reads as active: %q", why)
+	}
+	if active, why := probeHome(t, map[string]string{
+		".claude/projects/-home-emo/idle.jsonl":         msg(2*time.Hour) + "\n" + meta,
+		".claude/projects/p/s1/subagents/agent-a.jsonl": msg(time.Minute),
+	}); active {
+		t.Fatalf("a subagent transcript below the session depth was read: %q", why)
+	}
+	for name, rel := range map[string]string{
+		"claude": ".claude/projects/-home-emo/busy.jsonl",
+		"codex":  ".codex/sessions/2027/01/01/rollout.jsonl",
+		"pi":     ".pi/agent/sessions/--home--/s.jsonl",
+	} {
+		active, why := probeHome(t, map[string]string{
+			".claude/projects/-home-emo/idle.jsonl": msg(2*time.Hour) + "\n" + meta,
+			rel:                                     msg(time.Hour) + "\n" + msg(4*time.Minute) + "\n" + meta,
+		})
+		if !active || !strings.Contains(why, rel) || !strings.Contains(why, "recorded a message 4m0s ago") {
+			t.Errorf("%s: a message 4 min ago gives active=%v %q, want active naming %s and 4m0s ago", name, active, why, rel)
+		}
 	}
 }

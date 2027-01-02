@@ -17,9 +17,12 @@ import (
 
 // The quiet gate (spec 005 start.quiet-gate): start and drill outage refuse
 // while a user of the devvm other than the operator was active in the last
-// mtQuietWindow. Activity is a Claude, Codex or Pi session file written, or
-// tmux activity. The reads run as each user with sudo -n, because homes
-// are private.
+// mtQuietWindow. Activity is a message a Claude, Codex or Pi session
+// recorded, or tmux activity. A session file's mtime alone is not: an open
+// but idle Claude session appends lines without a timestamp (title, mode,
+// permission mode) about hourly, which kept the gate refusing all night on
+// 2027-01-02 while nobody worked. The reads run as each user with sudo -n,
+// because homes are private.
 
 // mtQuietWindow is how recent activity must be to count.
 const mtQuietWindow = 30 * time.Minute
@@ -130,14 +133,44 @@ func newMtQuietProbe() mtQuietProbe {
 
 // mtQuietFindScript runs as the user. Each argument is "<depth>:<tree>";
 // it skips a tree that does not exist, because a user who never ran Codex
-// has no ~/.codex, and prints the first session file changed inside the
-// window. -H follows a tree that is a symlink. No argument is interpolated.
-var mtQuietFindScript = `for a do
+// has no ~/.codex. For each session file changed inside the window it
+// prints "<newest timestamp>\t<path>", the timestamp taken from the last
+// line that has one (empty when none does). tac reads from the end, so
+// grep stops at the last message without reading the whole file. -H
+// follows a tree that is a symlink. No argument is interpolated.
+var mtQuietFindScript = `files=$(for a do
   d=${a#*:}
   [ -d "$d" ] || continue
-  f=$(find -H "$d" -maxdepth "${a%%:*}" -type f -name '*.jsonl' -mmin -` + strconv.Itoa(int(mtQuietWindow.Minutes())) + ` -print -quit) || exit 1
-  [ -z "$f" ] || { printf '%s\n' "$f"; exit 0; }
+  find -H "$d" -maxdepth "${a%%:*}" -type f -name '*.jsonl' -mmin -` + strconv.Itoa(int(mtQuietWindow.Minutes())) + ` -print || exit 1
+done) || exit 1
+printf '%s\n' "$files" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  [ -r "$f" ] || { echo "cannot read $f" >&2; exit 1; }
+  t=$(tac -- "$f" | grep -m1 -o '"timestamp":"[^"]*"' | sort | tail -n 1)
+  t=${t#'"timestamp":"'}
+  printf '%s\t%s\n' "${t%'"'}" "$f"
 done`
+
+// mtQuietLastMessage reads mtQuietFindScript's output and returns the
+// newest message and its file, or the zero time when no file holds one.
+func mtQuietLastMessage(out string) (time.Time, string, error) {
+	var last time.Time
+	var file string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		ts, path, ok := strings.Cut(line, "\t")
+		if !ok || ts == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			return time.Time{}, "", fmt.Errorf("reading session files: %s has timestamp %q", path, ts)
+		}
+		if t.After(last) {
+			last, file = t, path
+		}
+	}
+	return last, file, nil
+}
 
 // mtQuietProbeWith builds the probe from its effects, for tests.
 func mtQuietProbeWith(run mtQuietRun, home func(string) (string, error), now func() time.Time) mtQuietProbe {
@@ -157,8 +190,12 @@ func mtQuietProbeWith(run mtQuietRun, home func(string) (string, error), now fun
 		if err != nil {
 			return false, "", fmt.Errorf("reading session files: %w", err)
 		}
-		if path := strings.TrimSpace(out); path != "" {
-			why = append(why, fmt.Sprintf("session file %s changed in the last %d min", path, int(mtQuietWindow.Minutes())))
+		last, path, err := mtQuietLastMessage(out)
+		if err != nil {
+			return false, "", err
+		}
+		if ago := now().Sub(last); !last.IsZero() && ago < mtQuietWindow {
+			why = append(why, fmt.Sprintf("session %s recorded a message %s ago", path, ago.Round(time.Minute)))
 		}
 
 		out, stderr, err := run(ctx, append(slices.Clone(as), "tmux", "list-sessions", "-F", "#{session_activity}")...)
