@@ -160,10 +160,6 @@ resource "kubernetes_deployment" "frigate" {
             mount_path = "/config"
           }
           volume_mount {
-            name       = "dri"
-            mount_path = "/dev/dri"
-          }
-          volume_mount {
             name       = "dshm"
             mount_path = "/dev/shm"
           }
@@ -254,13 +250,6 @@ for name, det in stats.get('detectors', {}).items():
           empty_dir {
             medium     = "Memory"
             size_limit = "512Mi"
-          }
-        }
-        volume {
-          name = "dri"
-          host_path {
-            path = "/dev/dri"
-            type = "Directory"
           }
         }
       }

@@ -102,4 +102,4 @@ groups:
           subsystem: gpu
         annotations:
           summary: "T4 video decoder idle for 1h while Frigate runs: cameras are decoded on the CPU or not at all"
-          description: "Check in the frigate pod: nvidia-smi should list one ffmpeg per camera, and the frigate container should use under 1 core. 'Cannot load libnvcuvid.so.1' from ffmpeg -hwaccel cuda means k8s-node1 lacks libnvidia-decode: run the gpu-driver play in playbooks/k8s-node-tuning.yml, restart the nvidia toolkit and device-plugin pods, then the GPU pods. See docs/architecture/compute.md (GPU Passthrough)."
+          description: "Check in the frigate pod: nvidia-smi should list one ffmpeg per camera, and the frigate container should use under 1 core. 'Cannot load libnvcuvid.so.1' from ffmpeg -hwaccel cuda means the pod lacks the host's decode library: on k8s-node1 check that `systemd-sysext list` shows the NVIDIA extension and `systemctl status nvidia` is active, then restart the nvidia toolkit and device-plugin pods, then the GPU pods. See docs/architecture/compute.md (GPU Passthrough) and docs/runbooks/flatcar-workers.md (The GPU node)."
