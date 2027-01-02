@@ -169,8 +169,7 @@ resource "kubernetes_deployment" "plotting-book" {
           # X-Authentik-* headers Traefik sets into its own session, so there
           # is no second login. Traefik strips client-sent X-Authentik-*
           # headers (traefik stack, strip-client-identity), which is what
-          # makes them safe to trust. This replaced direct Google sign-in
-          # on 2027-01-01.
+          # makes them safe to trust.
           env {
             name  = "TRUST_AUTH_PROXY"
             value = "true"
