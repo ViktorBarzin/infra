@@ -199,7 +199,7 @@ locals {
       memory_mb       = 40960
       roles           = ["gpu"]
       runtime         = "crio"
-      generation      = 1
+      generation      = 2
       flatcar_version = "4890.1.0"
       nvidia_sysext   = "nvidia-drivers-580-open"
       hostpci         = "0000:06:00.0"
@@ -769,12 +769,15 @@ locals {
         # A worker built from a Beta or Alpha image would follow that channel,
         # which the image names in /usr/share/flatcar/update.conf. This keeps
         # it on Stable: update-engine never downgrades, so it takes the first
-        # Stable release newer than the one it was built from.
+        # Stable release newer than the one it was built from. The image ships
+        # an empty /etc/flatcar/update.conf, so the file must overwrite it, or
+        # Ignition fails the first boot.
         [for f in [
           {
-            path     = "/etc/flatcar/update.conf"
-            mode     = 420
-            contents = { inline = "GROUP=stable\n" }
+            path      = "/etc/flatcar/update.conf"
+            mode      = 420
+            overwrite = true
+            contents  = { inline = "GROUP=stable\n" }
           },
         ] : f if local.flatcar_images[local.worker_flatcar[name]].channel != "stable"],
         [
