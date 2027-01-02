@@ -34,14 +34,17 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
-# One document per page, chosen by the path prefix in front of /api. /prep keeps
-# the top of DATA_DIR so Anca's existing state and versions stay where they are.
+# One document per page, chosen by the path prefix in front of /api:
+# prefix -> (directory, owner). /prep keeps the top of DATA_DIR so Anca's
+# existing state and versions stay where they are; it is public, so no owner.
 # /prep-ai is Viktor's AI-lab interview prep (2027-01-02). Its ingress requires
-# an Authentik login, so that document is private even though this service is
-# shared; the prefix is the only thing that tells them apart.
+# an Authentik login, but Authentik grants the pages host to every Home User,
+# so the owner check here is what keeps the document his alone. The header is
+# set by Traefik from Authentik's answer, which overwrites any client copy;
+# the pattern matches the one Caddy uses for his pages.
 DOCS = {
-    "/prep": DATA_DIR,
-    "/prep-ai": os.path.join(DATA_DIR, "prep-ai"),
+    "/prep": (DATA_DIR, None),
+    "/prep-ai": (os.path.join(DATA_DIR, "prep-ai"), re.compile(r"^vbarzin(@.*)?$")),
 }
 _DOC_RE = re.compile(r"^(/[a-z0-9-]+)/api(?:/|$)")
 PORT = int(os.environ.get("PORT", "8080"))
@@ -75,9 +78,9 @@ def _versions_dir(d):
     return os.path.join(d, "versions")
 
 
-def _doc_dir(route):
+def _doc(route):
     m = _DOC_RE.match(route)
-    return DOCS.get(m.group(1)) if m else None
+    return DOCS.get(m.group(1), (None, None)) if m else (None, None)
 
 
 def _load(d):
@@ -203,6 +206,18 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self):
         return self.path.split("?", 1)[0].rstrip("/") or "/"
 
+    def _doc_for(self, route):
+        """The document's directory, or None after sending the 404 or 403."""
+        d, owner = _doc(route)
+        if d is None:
+            self._send(404, {"error": "not found"})
+            return None
+        user = self.headers.get("X-Authentik-Username") or ""
+        if owner is not None and not owner.match(user):
+            self._send(403, {"error": "not yours"})
+            return None
+        return d
+
     def do_OPTIONS(self):
         # 204 means NO body, and on a keep-alive connection a body here desyncs
         # the framing: the first preflight looks fine and every later request on
@@ -222,9 +237,8 @@ class Handler(BaseHTTPRequestHandler):
         if route.endswith("/healthz"):
             self._send(200, {"ok": True})
             return
-        d = _doc_dir(route)
+        d = self._doc_for(route)
         if d is None:
-            self._send(404, {"error": "not found"})
             return
         if route.endswith("/state"):
             with _lock:
@@ -252,8 +266,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         route = self._route()
-        d = _doc_dir(route)
-        if d is None or not route.endswith("/state"):
+        d = self._doc_for(route)
+        if d is None:
+            return
+        if not route.endswith("/state"):
             self._send(404, {"error": "not found"})
             return
         try:
@@ -284,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    for d in DOCS.values():
+    for d, _ in DOCS.values():
         os.makedirs(_versions_dir(d), exist_ok=True)
         if not os.path.exists(_state_path(d)):
             _save(d, _empty())

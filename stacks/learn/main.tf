@@ -1177,16 +1177,20 @@ module "ingress_prep_api" {
 # app/prep_sync.py). Unlike /prep/api this one sits behind Authentik: the page
 # is private, and it is only ever called from a signed-in browser.
 module "ingress_prep_ai_api" {
-  source           = "../../modules/kubernetes/ingress_factory"
-  name             = "prep-ai-api"
-  homepage_group   = "Productivity"
-  host             = "pages"
-  ingress_path     = ["/prep-ai/api"]
-  service_name     = kubernetes_service.prep_sync.metadata[0].name
-  port             = 80
-  namespace        = kubernetes_namespace.learn.metadata[0].name
-  tls_secret_name  = var.tls_secret_name
-  auth             = "required"
+  source          = "../../modules/kubernetes/ingress_factory"
+  name            = "prep-ai-api"
+  homepage_group  = "Productivity"
+  host            = "pages"
+  ingress_path    = ["/prep-ai/api"]
+  service_name    = kubernetes_service.prep_sync.metadata[0].name
+  port            = 80
+  namespace       = kubernetes_namespace.learn.metadata[0].name
+  tls_secret_name = var.tls_secret_name
+  auth            = "required"
+  # Authentik grants this host per host, not per path, so the groups must match
+  # the pages ingress (forward-auth-apps.json). prep_sync.py then admits only
+  # Viktor's username to this document.
+  allowed_groups   = ["Home Server Admins", "Home Users"]
   dns_type         = "none"
   anti_ai_scraping = false
   max_body_size    = "512k"
