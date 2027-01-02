@@ -111,7 +111,15 @@
 #     oauth2-proxy Cloud renders (local.cloud_edge, local.cloud_oauth2_proxy):
 #     one container, the pinned image, fixed args and env, no command, hook or
 #     exec probe, fixed ports and mounts, and for the edge its readiness
-#     probe. App, worker and cron pods are free, within the rules above.
+#     probe. App, worker and cron pods are free, within the rules above:
+#     any image (a published one with no pull secret and imagePullPolicy
+#     Always, the cloud repo's spec 003-app-sources), and a worker or cron
+#     with no command runs its image's own. No App code container (app,
+#     worker, cron, migrate, job) runs an image under ghcr.io/viktorbarzin/
+#     but its own Project's builds (cloud-<project>_), nor one from
+#     forgejo.viktorbarzin.me, registry.viktorbarzin.me or 10.0.20.10, nor
+#     one of Docker Hub's viktorbarzin/ (local.cloud_image_owner, BD19): the
+#     nodes' pull-through cache would sign in for it.
 #     Only an App or a worker Deployment may run 0 replicas (a suspended
 #     App, a stopped worker), and no Deployment more than 3 (an App's
 #     `instances`, the cloud repo's B21). A worker Service is Deployment worker-<name>,
@@ -215,10 +223,11 @@
 # narrows that to the App's own pods. An internal App has no edge, no
 # oauth2-proxy and no Ingress, so nothing outside the cluster reaches it:
 # the floor also passes App pods to an internal App's pods (label
-# cloud.viktorbarzin.me/access=internal) on the App port
-# (local.cloud_app_port), and Cloud's Project policy admits there only the
-# App pods of its own namespace whose App lists the internal App in
-# connects. Cloud's edge.test.ts runs the
+# cloud.viktorbarzin.me/access=internal) on any TCP port, since each App
+# listens on its own port (the cloud repo's spec 003-app-sources, `port`),
+# and Cloud's Project policy admits there only the App pods of its own
+# namespace whose App lists the internal App in connects, on that internal
+# App's own port (modules/project internal_ports). Cloud's edge.test.ts runs the
 # Caddyfile in the pinned image against a stand-in oauth2-proxy; M4's live
 # cookie test checks it end to end.
 #
@@ -634,12 +643,6 @@ locals {
   cloud_job_max_deadline_seconds = 43200
   cloud_job_max_ttl_seconds      = 86400
 
-  # The port App containers listen on: the cloud repo's APP_PORT, 3000 by
-  # default (appPort in its src/app.config.ts). An internal App (access:
-  # internal) has no edge; the Apps of its Project that connect to it call
-  # its pods on this port, and the ingress floor passes App to App on this
-  # port only. tests/cloud-access.test.sh compares it with Cloud's.
-  cloud_app_port = 3000
   # The pod label that marks an internal App's pods (the cloud repo's
   # modules/app, app_pod_labels).
   cloud_access_label = "cloud.viktorbarzin.me/access"
@@ -1119,6 +1122,39 @@ locals {
   # migrations and a one-off job. Grants reach these only, never the edge,
   # the oauth2-proxy or a psql toolbox.
   cloud_app_code_components = ["app", "worker", "cron", "migrate", "job"]
+
+  # Which images App code may run (the cloud repo's spec 003-app-sources,
+  # BD19, outcome.no-foreign-image). A Project File may name a published
+  # image, and Cloud gives only the Project's own builds its pull secret,
+  # but a node pulls through the homelab's cache (playbooks/files/
+  # registry-cache/nginx.conf), which signs in to ghcr with Cloud's own
+  # token for every ghcr.io/viktorbarzin/cloud-<project>_<app> image and to
+  # the homelab's registries with the homelab's. So an App code container
+  # may run an image under Cloud's registry owner only when it is its own
+  # Project's build (<owner_prefix>cloud-<namespace without p->_; the
+  # placeholder image is docker.io's Caddy, outside the owner), and nothing
+  # from the private registries. The host is compared in lower case and
+  # with any port or trailing dot, so another spelling of the same registry
+  # is refused too. The cache's Docker Hub proxy signs in as the homelab's
+  # Docker Hub account (playbooks/files/registry-cache/config-dockerhub.yml.j2,
+  # Vault secret/registry-cache), which publishes under viktorbarzin/, so an
+  # image of that namespace is refused too, under any Docker Hub host
+  # spelling or none (Kubernetes reads `viktorbarzin/x` as docker.io's). The
+  # list assumes the account belongs to no Docker Hub organization: add any
+  # organization it joins to dockerhub_namespaces, and to the cloud repo's
+  # IMAGE_RESERVED_PREFIXES. Cloud's Plan refuses the same names earlier
+  # (image.reserved-prefix, IMAGE_RESERVED_PREFIXES).
+  cloud_image_owner = {
+    owner_prefix         = "ghcr.io/viktorbarzin/"
+    owner_re             = "^ghcr[.]io[.]?(:[0-9]*)?/viktorbarzin/"
+    private_hosts        = ["forgejo.viktorbarzin.me", "registry.viktorbarzin.me", "10.0.20.10"]
+    dockerhub_hosts      = ["docker.io", "index.docker.io", "registry-1.docker.io"]
+    dockerhub_namespaces = ["viktorbarzin"]
+  }
+  cloud_image_private_re = join("|", [
+    "^(${join("|", [for h in local.cloud_image_owner.private_hosts : replace(h, ".", "[.]")])})[.]?([:/]|$)",
+    "^((${join("|", [for h in local.cloud_image_owner.dockerhub_hosts : replace(h, ".", "[.]")])})[.]?(:[0-9]*)?/)?(${join("|", local.cloud_image_owner.dockerhub_namespaces)})/",
+  ])
   # A Service that holds clusterRead, vaultRole or a tailnet Homelab Service
   # runs as ServiceAccount grant-<service> (BD4) with no automounted token;
   # its tokens are projected volumes. A projected token has the API
@@ -1561,8 +1597,8 @@ locals {
 
   # Who may connect to a Project pod (M2 contract, Addendum v2 point 8;
   # app-kit K1). The edge is the only way to App code from outside, so App
-  # pods accept connections only from edge pods, and from App pods on the
-  # App port (an internal App's callers), edge pods only from Traefik, and
+  # pods accept connections only from edge pods, and from App pods (an
+  # internal App's callers, any TCP port), edge pods only from Traefik, and
   # oauth2-proxy pods only from edge pods on 4180. Everything else is denied
   # here, before the default tier, so a Project policy cannot let Traefik,
   # another namespace or the LAN reach App pods directly. A GlobalNetworkPolicy
@@ -1601,8 +1637,10 @@ locals {
         },
         # An internal App's callers: App pods to the pods of an internal
         # App (label access=internal, which the cloud repo's modules/app
-        # sets on those pods only), on the App port only, inside managed
-        # namespaces. A public or private App's pods never match, so they
+        # sets on those pods only), on any TCP port, inside managed
+        # namespaces. Each App listens on its own port (spec
+        # 003-app-sources); Cloud's Project policy admits only the internal
+        # App's own port (modules/project internal_ports). A public or private App's pods never match, so they
         # stay reachable through their edge only, even in a Project whose
         # policy is not there yet. A GlobalNetworkPolicy cannot say "the
         # same namespace": Cloud's Project policy admits only its own
@@ -1613,7 +1651,7 @@ locals {
           action      = "Pass"
           protocol    = "TCP"
           source      = { namespaceSelector = "${local.cloud_managed_label} == 'true'", selector = "${local.cloud_component_label} == 'app'" }
-          destination = { selector = "${local.cloud_component_label} == 'app' && ${local.cloud_access_label} == 'internal'", ports = [local.cloud_app_port] }
+          destination = { selector = "${local.cloud_component_label} == 'app' && ${local.cloud_access_label} == 'internal'" }
         },
         ],
         # LAN inbound (I9): the Site LANs to pods that carry the lan-inbound
@@ -1907,6 +1945,13 @@ locals {
       # public App's access).
       expression = "variables.component != 'app' || !('${local.cloud_sign_in_mode.label}' in variables.podLabels) || variables.podLabels['${local.cloud_sign_in_mode.label}'] != 'oidc' || @S.containers.exists(c, c.name == 'app' && has(c.env) && c.env.exists(e, has(e.value) && e.value.matches(${local.cloud_sign_in_issuer_re} + '$')) && c.env.exists(e, has(e.value) && e.value == '${local.cloud_sign_in_mode.public_secret}' && !e.name.startsWith('CLOUD_')))"
       message    = "in a Cloud namespace, an App pod labelled ${local.cloud_sign_in_mode.label} oidc gets its own client's issuer (${local.cloud_oauth2_proxy_app_client.issuer_base}${local.cloud_app_client_prefix}<its App>-<6 hex>/) and the secret ${local.cloud_sign_in_mode.public_secret} in its container app"
+    },
+    {
+      # BD19 (local.cloud_image_owner): no other Project's build and no
+      # private registry's image in App code, init containers included.
+      # Last, so a pod another rule refuses names that rule first.
+      each_container = "!(variables.component in ${jsonencode(local.cloud_app_code_components)}) || (!c.image.lowerAscii().matches('${local.cloud_image_private_re}') && (!c.image.lowerAscii().matches('${local.cloud_image_owner.owner_re}') || (request.namespace.startsWith('p-') && c.image.lowerAscii().startsWith('${local.cloud_image_owner.owner_prefix}cloud-' + request.namespace.substring(2) + '_'))))"
+      message        = "in a Cloud namespace, an App, worker, cron, migrate or job container runs an image of ${local.cloud_image_owner.owner_prefix} only when it is its own Project's build (${local.cloud_image_owner.owner_prefix}cloud-<project>_), and no image of ${join(", ", local.cloud_image_owner.private_hosts)} or of Docker Hub's ${join(", ", [for n in local.cloud_image_owner.dockerhub_namespaces : "${n}/"])}"
     },
     ] : {
     expression = replace(replace(replace(replace(replace(replace(replace(replace(replace(

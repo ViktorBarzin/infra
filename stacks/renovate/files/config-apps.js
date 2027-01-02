@@ -19,6 +19,28 @@
 // (gitea platform initRepo: REPOSITORY_ACCESS_FORBIDDEN / REPOSITORY_BLOCKED).
 'use strict';
 
+// The `image:` lines of a Cloud Project File (cloud.yaml, Cloud spec
+// 003-app-sources), the same shape as infra's renovate.json5 HCL manager.
+// Only a line pinned by digest matches, quoted or not: Cloud refuses an
+// image without one. The recursive second regex re-matches only the
+// reference, so the template rewrites it whole and keeps the tag and the
+// digest. Cloud checks the moved digest before the merge (the
+// cloud/project-file status) and makes a Deploy at the sync after it.
+// config-cloud-apps.js carries the same; keep the two equal.
+const CLOUD_YAML_IMAGES = {
+  customType: 'regex',
+  description: 'image: lines of a Cloud Project File, pinned by digest',
+  managerFilePatterns: ['/(^|/)cloud\\.ya?ml$/'],
+  matchStringsStrategy: 'recursive',
+  matchStrings: [
+    '(?:^|\\n)[ \\t]*image:[ \\t]*["\']?[a-z0-9][^"\'\\s#]*@sha256:[a-f0-9]{64}["\']?',
+    '(?<depName>[a-z0-9][a-z0-9._/-]*(?::[0-9]+/[a-z0-9._/-]+)?)(?::(?<currentValue>[A-Za-z0-9_][A-Za-z0-9._-]{0,127}))?@(?<currentDigest>sha256:[a-f0-9]{64})',
+  ],
+  datasourceTemplate: 'docker',
+  autoReplaceStringTemplate:
+    '{{{depName}}}{{#if newValue}}:{{{newValue}}}{{/if}}{{#if newDigest}}@{{{newDigest}}}{{/if}}',
+};
+
 module.exports = {
   platform: 'forgejo',
   endpoint: 'http://forgejo.forgejo.svc.cluster.local/api/v1/',
@@ -162,7 +184,11 @@ module.exports = {
   // Viktor). github-actions: only the Bun runtime pin (a packageRule below
   // disables the rest). Gradle (portal-immich-frame, tv's Android app) stays
   // off.
-  enabledManagers: ['bun', 'npm', 'pep621', 'poetry', 'pip_requirements', 'gomod', 'dockerfile', 'github-actions'],
+  // custom.regex: the image: lines of a synced cloud.yaml (CLOUD_YAML_IMAGES,
+  // Cloud spec 003-app-sources BD20), gated by a pull request (below).
+  enabledManagers: ['bun', 'npm', 'pep621', 'poetry', 'pip_requirements', 'gomod', 'dockerfile', 'github-actions', 'custom.regex'],
+
+  customManagers: [CLOUD_YAML_IMAGES],
 
   // Landing: straight to master, no PR and no review, like viktor/infra
   // (Viktor's call, ADR-0001; no exceptions from 2026-10-18 until 2026-12-08,
@@ -252,6 +278,19 @@ module.exports = {
       matchPackageNames: ['!oven/bun'],
       matchUpdateTypes: ['minor', 'major'],
       automerge: false,
+    },
+    {
+      description:
+        "Image digests in a Cloud Project File (cloud.yaml) that Cloud syncs from the repo (Cloud spec 003-app-sources, BD20). A merge to the synced branch is a Deploy of the new image, so these open a pull request that Renovate merges only when every commit status of its head is success, Cloud's cloud/project-file among them (the file at that commit parses, plans with no errors and every image it changes exists). platformAutomerge false: Forgejo's merge-when-checks-succeed merges at once on a branch with no required checks. A commit with no status reads pending, so nothing merges before Cloud posts one",
+      matchManagers: ['custom.regex'],
+      matchFileNames: ['**/cloud.{yaml,yml}', 'cloud.{yaml,yml}'],
+      automerge: true,
+      automergeType: 'pr',
+      platformAutomerge: false,
+      ignoreTests: false,
+      internalChecksAsSuccess: false,
+      commitBody:
+        'Why: upstream published {{depName}} {{newValue}} ({{updateType}}). Cloud checks the moved image (the cloud/project-file status), Renovate merges once it is success, and the next sync deploys it.',
     },
   ],
 

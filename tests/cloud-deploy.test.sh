@@ -55,11 +55,18 @@
 #      cloud-inviter each App's group rights. The role's name is the one
 #      Cloud's reconciler looks up (INVITER_ROLE in
 #      src/reconciler/app-sign-in.ts).
+#   7. App sources (the cloud repo's spec 003-app-sources): the console and
+#      the reconciler get the same IMAGE_REGISTRIES from one local
+#      (cloud_image_registries), the cloud code reads it, and every host in
+#      it is an explicit host of Kyverno's require-trusted-registries
+#      (stacks/kyverno/modules/kyverno/image-conditions.tf), so the Plan
+#      never accepts an image the cluster refuses.
 #
 # The cloud code is read from CLOUD_ENV_SERVER (a path to env.server.ts, with
 # app.config.ts one directory up and reconciler/app-sign-in.ts beside it), or
 # else from origin/master of ~/code/cloud.
 # Needs tofu, python3, git and docker with the prom/prometheus image.
+# stacks/kyverno/modules/kyverno/image-conditions.tf is read for check 7.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${CLOUD_DEPLOY_PROM_IMAGE:-prom/prometheus:v3.5.0}"
@@ -98,10 +105,13 @@ variable "postgresql_host" {
 }
 locals {
   cloud_taken_hosts = {}
+  # The root terragrunt.hcl generates this into every stack.
+  restart_groups = { nice_to_have = { group = "3-nice-to-have" } }
 }
 EOF
-if ! (cd "$TMP/locals" && echo 'jsonencode({console_rules = local.cloud_console_cluster_rules, console_env = local.cloud_console_env, reconciler_env = local.cloud_reconciler_env, reconciler_files = local.cloud_reconciler_files, reconciler_reload = local.cloud_reconciler_reload, secretstore_vault = local.cloud_secretstore_vault_server, console_secret_env = local.cloud_console_secret_env, reconciler_system_template = local.cloud_reconciler_system_template, console_system_template = local.cloud_console_system_template, reconciler_system_keys = local.cloud_reconciler_system_keys, console_system_keys = local.cloud_console_system_keys, reconciler_system_secret = local.cloud_reconciler_system_secret, console_system_secret = local.cloud_console_system_secret, pins = {EDGE_IMAGE = local.cloud_edge.image, OAUTH2_PROXY_IMAGE = local.cloud_oauth2_proxy.image, TOOLBOX_POSTGRES_IMAGE = local.cloud_toolbox.images.postgres, PG_TASK_IMAGE = local.cloud_pg_task.image, BUCKET_TASK_IMAGE = local.cloud_bucket_task.image, TAILNET_IMAGE = local.cloud_tailnet.image}, bucket_uid = local.cloud_bucket_task.uid, garage = local.cloud_garage, console_vault_role = local.cloud_console_vault_role, vault_mount = local.cloud_secretstore_project_mount})' \
-    | tofu console >"$TMP/locals.json" 2>"$TMP/locals.err"); then
+# tofu console exits 0 even when an expression fails, so its errors count too.
+if ! (cd "$TMP/locals" && echo 'jsonencode({console_rules = local.cloud_console_cluster_rules, console_env = local.cloud_console_env, reconciler_env = local.cloud_reconciler_env, reconciler_files = local.cloud_reconciler_files, reconciler_reload = local.cloud_reconciler_reload, secretstore_vault = local.cloud_secretstore_vault_server, console_secret_env = local.cloud_console_secret_env, reconciler_system_template = local.cloud_reconciler_system_template, console_system_template = local.cloud_console_system_template, reconciler_system_keys = local.cloud_reconciler_system_keys, console_system_keys = local.cloud_console_system_keys, reconciler_system_secret = local.cloud_reconciler_system_secret, console_system_secret = local.cloud_console_system_secret, image_registries = local.cloud_image_registries, pins = {EDGE_IMAGE = local.cloud_edge.image, OAUTH2_PROXY_IMAGE = local.cloud_oauth2_proxy.image, TOOLBOX_POSTGRES_IMAGE = local.cloud_toolbox.images.postgres, PG_TASK_IMAGE = local.cloud_pg_task.image, BUCKET_TASK_IMAGE = local.cloud_bucket_task.image, TAILNET_IMAGE = local.cloud_tailnet.image}, bucket_uid = local.cloud_bucket_task.uid, garage = local.cloud_garage, console_vault_role = local.cloud_console_vault_role, vault_mount = local.cloud_secretstore_project_mount})' \
+    | tofu console >"$TMP/locals.json" 2>"$TMP/locals.err") || grep -q 'Error:' "$TMP/locals.err"; then
   echo "FAIL: tofu console could not evaluate stacks/cloud/deploy_rules.tf (it must hold only locals)"
   cat "$TMP/locals.err"
   exit 1
@@ -126,6 +136,16 @@ cp "$HERE/stacks/authentik/modules/authentik/sign-in-address.tf" "$TMP/sign-in-a
 mkdir -p "$TMP/authentik-names"
 cp "$HERE/stacks/authentik/app-signup.tf" "$HERE/stacks/authentik/cloud-app-profile.tf" "$HERE/stacks/cloud/cli_sign_in.tf" "$HERE/stacks/cloud/email_claim.tf" "$TMP/authentik-names/" \
   || { echo "FAIL: stacks/authentik/app-signup.tf, stacks/authentik/cloud-app-profile.tf, stacks/cloud/cli_sign_in.tf or stacks/cloud/email_claim.tf is missing"; exit 1; }
+
+# Kyverno's require-trusted-registries allowlist (locals only).
+mkdir -p "$TMP/kyverno"
+cp "$HERE/stacks/kyverno/modules/kyverno/image-conditions.tf" "$TMP/kyverno/" \
+  || { echo "FAIL: stacks/kyverno/modules/kyverno/image-conditions.tf is missing"; exit 1; }
+if ! (cd "$TMP/kyverno" && echo 'jsonencode(local.trusted_registry_prefixes)' | tofu console >"$TMP/trusted.json" 2>"$TMP/trusted.err"); then
+  echo "FAIL: tofu console could not evaluate image-conditions.tf (it must hold only locals)"
+  cat "$TMP/trusted.err"
+  exit 1
+fi
 
 FAILS=0
 python3 - "$TMP" <<'PY' || FAILS=$((FAILS + 1))
@@ -153,7 +173,7 @@ if got != want:
 # 2. Env contract. Names the code reads: env("X"), list("X"), the number
 # helpers, and secret("X") / required("X"), which also read X_FILE.
 # A call may break its line before the name (positiveNumber(\n "NAME", ...)).
-read = set(re.findall(r'\b(?:env|list|wholeNumber|positiveNumber|pinnedImage|ipv4)\(\s*"([A-Z0-9_]+)"', src))
+read = set(re.findall(r'\b(?:env|list|lowercaseList|wholeNumber|positiveNumber|pinnedImage|ipv4)\(\s*"([A-Z0-9_]+)"', src))
 secrets = set(re.findall(r'\b(?:secret|required)\("([A-Z0-9_]+)"', src))
 required = set(re.findall(r'\brequired\("([A-Z0-9_]+)"', src))
 # systemSecretsFromEnv() reads its names from a table: ["key", "NAME"].
@@ -364,6 +384,24 @@ for n in ("VAULT_TOKEN", "VAULT_TOKEN_FILE"):
     if n in renv:
         bad.append(f"the reconciler gets {n}; it must log in to Vault with its service account")
 
+# 7. App sources: IMAGE_REGISTRIES, one list for both processes, read by
+# the cloud code, and a subset of Kyverno's explicit registry hosts.
+want_registries = ",".join(loc["image_registries"])
+for who, env in (("console", cenv_all), ("reconciler", renv)):
+    if env.get("IMAGE_REGISTRIES") != want_registries:
+        bad.append(f"the {who}'s IMAGE_REGISTRIES is {env.get('IMAGE_REGISTRIES')!r}, want local.cloud_image_registries ({want_registries!r})")
+if "IMAGE_REGISTRIES" not in read:
+    bad.append("the cloud code does not read IMAGE_REGISTRIES")
+trusted = json.loads(json.loads((d / "trusted.json").read_text()))
+for host in loc["image_registries"]:
+    if host != host.lower() or "/" in host or "*" in host:
+        bad.append(f"IMAGE_REGISTRIES entry {host!r} is not a lower-case host")
+    if f"{host}/" not in trusted:
+        bad.append(f"IMAGE_REGISTRIES names {host}, which Kyverno's require-trusted-registries does not admit (add {host}/* to trusted_registry_patterns, or drop it)")
+for host in ("forgejo.viktorbarzin.me", "registry.viktorbarzin.me", "10.0.20.10"):
+    if host in loc["image_registries"]:
+        bad.append(f"IMAGE_REGISTRIES names the homelab's own registry {host}")
+
 # 4. Every cloud_ metric the alerts read is kept at scrape time.
 rules = (d / "cloud.rules.yml").read_text()
 # Prometheus joins the source_labels' values with ";" and matches the whole
@@ -568,8 +606,11 @@ if len(re.findall(r'authentik_group\.cloud_inviters\.id', inviter)) != 1:
 # exception (cloud spec 002-app-sign-in, infra item 2): the reconciler's role
 # holds assign_role_permissions and unassign_role_permissions on
 # cloud-inviter's role, as an object permission, so it can give that role
-# each App's group rights at run time (stacks/authentik cloud-reconciler.tf).
-# That one resource may name the role, and nothing else there may.
+# each App's group rights at run time (stacks/authentik cloud-reconciler.tf),
+# plus add_role and change_role on that same role, which Authentik 2026.11.1
+# also asks of the assign and unassign calls (commit ca3a3ddbc; the reason is
+# in cloud_reconciler_role_assign_permissions). That one resource may name
+# the role, and nothing else there may.
 reconciler_tf = root / "stacks/authentik/cloud-reconciler.tf"
 for tf in (root / "stacks").rglob("*.tf"):
     text = tf.read_text()
@@ -580,8 +621,8 @@ for tf in (root / "stacks").rglob("*.tf"):
                   or attr(body, "object_id") != "authentik_rbac_role.cloud_inviter.id" or attr(body, "permission") != '"authentik_rbac.${each.value}"'):
             bad.append("cloud-reconciler.tf: cloud_reconciler_assign_to_inviter must give the reconciler's role a permission on cloud-inviter's role object, nothing else")
         mm = re.search(r'cloud_reconciler_role_assign_permissions\s*=\s*toset\(\[(.*?)\]\)', text, re.S)
-        if m and (not mm or set(re.findall(r'"([a-z_]+)"', mm.group(1))) != {"assign_role_permissions", "unassign_role_permissions"}):
-            bad.append("cloud-reconciler.tf: the reconciler may hold only assign_role_permissions and unassign_role_permissions on cloud-inviter's role")
+        if m and (not mm or set(re.findall(r'"([a-z_]+)"', mm.group(1))) != {"assign_role_permissions", "unassign_role_permissions", "add_role", "change_role"}):
+            bad.append("cloud-reconciler.tf: the reconciler may hold only assign_role_permissions, unassign_role_permissions, add_role and change_role on cloud-inviter's role")
         text = text.replace(m.group(0), "") if m else text
     if tf.name != "cloud-inviter.tf" and ("authentik_rbac_role.cloud_inviter" in text or "authentik_group.cloud_inviters" in text or "authentik_user.cloud_inviter" in text and "invite-flow" not in tf.name):
         bad.append(f"{tf.relative_to(root)} refers to cloud-inviter's role, group or account; keep them in cloud-inviter.tf")
@@ -643,4 +684,4 @@ if ! docker run --rm --entrypoint promtool -v "$TMP/t:/w:ro" -w /w "$PROM_IMAGE"
   echo "FAIL: promtool test rules"; cat "$TMP/test.log"; FAILS=$((FAILS + 1))
 fi
 
-if [ "$FAILS" -eq 0 ]; then echo "PASS: cloud deploy (console RBAC, env contract, alerts, metric allowlist, email claim, cloud-inviter grants, carried system keys)"; else echo "FAIL: $FAILS check group(s)"; exit 1; fi
+if [ "$FAILS" -eq 0 ]; then echo "PASS: cloud deploy (console RBAC, env contract, image registries, alerts, metric allowlist, email claim, cloud-inviter grants, carried system keys)"; else echo "FAIL: $FAILS check group(s)"; exit 1; fi

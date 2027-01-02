@@ -343,9 +343,16 @@ Dependency updates (cloud B13): the `renovate-cloud-apps` CronJob
 (`stacks/renovate`) opens one weekly pull request on each App repo with the
 Forgejo topic `cloud-app`, as its own restricted account `cloud-renovate`.
 The reconciler builds each `renovate/*` commit as a check build that never
-deploys and posts the commit status `cloud/build` to Forgejo in-cluster as
-`cloud-bot`, with `forgejo_status_token` from `secret/cloud/system`;
-Renovate merges only when every status of the commit is success.
+deploys and posts the commit status `cloud/build/<app>` (one per App of
+the repo since Cloud spec 003-app-sources; `cloud/build` before) to
+Forgejo in-cluster as `cloud-bot`, with `forgejo_status_token` from
+`secret/cloud/system`; Renovate merges only when every status of the
+commit is success. On a repo whose `cloud.yaml` Cloud syncs, Renovate's
+custom regex manager (`CLOUD_YAML_IMAGES` in
+`stacks/renovate/files/config-cloud-apps.js` and `config-apps.js`) moves
+the digests of its `image:` lines, and Cloud posts `cloud/project-file`
+after it checks the file at that commit; the merge reaches Cloud at the
+next sync as a Deploy with trigger `file`.
 The push webhook's branch filter includes `renovate/*`, so those pushes
 reach Cloud at once. Runbook: `docs/runbooks/cloud.md`, "Renovate on App
 repos".
@@ -575,13 +582,42 @@ like any unknown host, and on the LAN the wildcard gives the same Traefik
 404. Cloud keeps its name held. The Apps of its Project that list it
 in `connects` call `http://app-<app>.p-<project>.svc.cluster.local` from
 their `CLOUD_URL_<NAME>`. The ingress floor passes App pods to internal App
-pods (label `cloud.viktorbarzin.me/access=internal`) on TCP 3000
-(`cloud_app_port`, Cloud's App port) inside managed namespaces only, and
-Cloud's Project policy admits only its own namespace's callers. The floor
+pods (label `cloud.viktorbarzin.me/access=internal`) on any TCP port
+inside managed namespaces only (on TCP 3000 alone before Cloud spec
+003-app-sources, when every App listened there), and Cloud's Project
+policy admits only its own namespace's callers, on the App's own `port`. The floor
 cannot say "the same namespace"; Cloud starts App pods only after the
 Project policy exists.
 Admission needs no new rule: an App Deployment never needed an edge
 sibling, and `tests/cloud-access.test.sh` applies one through every policy.
+
+## App images (Cloud spec 003-app-sources)
+
+An App runs either an image Cloud built from its repo
+(`ghcr.io/viktorbarzin/cloud-<project>_<app>`, by digest) or a published
+image the Project File names by digest, from a registry in
+`IMAGE_REGISTRIES`. A Worker or Cron may run its own image too. Cloud
+gives the pull secret `cloud-registry` (the `read:packages` token) only to
+its own Project's builds and the placeholder; any other image gets no
+`imagePullSecrets` and `imagePullPolicy: Always`.
+
+```mermaid
+flowchart LR
+  P["App, worker, cron,<br/>migrate, job pod<br/>p-&lt;project&gt;"] -->|"own build<br/>cloud-registry secret"| G["ghcr.io/viktorbarzin/<br/>cloud-&lt;project&gt;_*"]
+  P -->|"published image<br/>no secret, Always"| R["docker.io, ghcr.io, quay.io, ...<br/>(IMAGE_REGISTRIES)"]
+  P -. "refused at admission" .-> X["another Project's build,<br/>ghcr.io/viktorbarzin/*,<br/>forgejo, registry, 10.0.20.10,<br/>docker.io/viktorbarzin/*"]
+```
+
+Three infra pieces hold this:
+
+| Piece | Where | What it does |
+|---|---|---|
+| Pull policy | Kyverno `set-image-pull-policy`, `pull_policy_namespace_selector` in `stacks/kyverno/modules/kyverno/image-conditions.tf` | skips namespaces labelled `cloud.viktorbarzin.me/managed=true`, so the `Always` Cloud renders stays. With `IfNotPresent` a published image could start from a private image another workload left on the node, without any credential |
+| Foreign images | the last `cloud-managed-pod` rule in `stacks/cloud/access_rules.tf` (`cloud_image_owner`) | in app, worker, cron, migrate and job containers, an image under `ghcr.io/viktorbarzin/` is admitted only when it starts with `ghcr.io/viktorbarzin/cloud-<namespace without p->_`; images of `forgejo.viktorbarzin.me`, `registry.viktorbarzin.me` and `10.0.20.10`, and Docker Hub's `viktorbarzin/` under any Docker Hub host or none, are refused. The node cache at 10.0.20.10 signs in to ghcr with Cloud's pull token and to Docker Hub as the homelab's account (`secret/registry-cache`), so without this rule a Project could pull another Project's private build, or a private image of that account, through it. The list assumes the account is in no Docker Hub organization (`dockerhub_namespaces`) |
+| Registry list | `cloud_image_registries` in `stacks/cloud/deploy_rules.tf`, env `IMAGE_REGISTRIES` on the console and the reconciler | the registries a Project File may name. `tests/cloud-deploy.test.sh` checks that each host is one Kyverno's `require-trusted-registries` admits (`trusted_registry_prefixes`) and that it names no homelab host |
+
+The cloud repo's `docs/build/app-sources-infra.md` has the apply order
+and the live checks.
 
 ## Buckets
 

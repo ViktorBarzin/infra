@@ -50,6 +50,25 @@ SERVICE = "cloud.viktorbarzin.me/service"
 cases = []
 
 
+def pod_specs(o):
+    """The pod specs of a Pod, Deployment, Job or CronJob."""
+    return {"Pod": lambda: [o["spec"]], "Deployment": lambda: [o["spec"]["template"]["spec"]],
+            "Job": lambda: [o["spec"]["template"]["spec"]],
+            "CronJob": lambda: [o["spec"]["jobTemplate"]["spec"]["template"]["spec"]]}.get(o["kind"], lambda: [])()
+
+
+def follow_images(o, src, dst):
+    """A Project's own build follows its objects to another namespace.
+
+    Cloud builds a Project's images as ghcr.io/viktorbarzin/cloud-<project>_<app>,
+    and cloud_pod_rules admits that prefix only in p-<project> (BD19 of the
+    cloud repo's spec 003-app-sources), so a move renames the Project.
+    """
+    for s in pod_specs(o):
+        for c in s.get("containers", []) + s.get("initContainers", []):
+            c["image"] = c["image"].replace(f"/cloud-{src[2:]}_", f"/cloud-{dst[2:]}_", 1)
+
+
 def clean(obj):
     o = copy.deepcopy(obj)
     o.pop("status", None)
@@ -75,6 +94,7 @@ def clean(obj):
                 c["args"] = [a.replace(f".{SOURCE_NS}.svc.", f".{target}.svc.") for a in c["args"]]
     if o["kind"] != "Namespace":
         md["namespace"] = target
+        follow_images(o, SOURCE_NS, target)
     return o
 
 
@@ -400,6 +420,7 @@ BASELINE_NS = os.environ.get("BASELINE_NS", "p-base")
 
 def in_baseline(o):
     o["metadata"]["namespace"] = BASELINE_NS
+    follow_images(o, target, BASELINE_NS)
 
 
 def root_app(s):
@@ -1304,6 +1325,7 @@ job_file = dump / "migrate-job.json"
 if job_file.exists():
     job = json.loads(job_file.read_text())
     job["metadata"]["namespace"] = target
+    follow_images(job, SOURCE_NS, target)
     MIG = "a migrate pod has one container"
     case("job-migrate", "kr", "ok", "the migrate Job Cloud builds for a Deploy of menu", job)
 
@@ -1383,6 +1405,7 @@ run_file = dump / "one-off-job.json"
 if run_file.exists():
     run = json.loads(run_file.read_text())
     run["metadata"]["namespace"] = target
+    follow_images(run, SOURCE_NS, target)
     ONE = "a one-off job pod has one container"
 
     def rc(o):
@@ -1495,6 +1518,7 @@ tb_file = dump / "toolbox-job.json"
 if tb_file.exists():
     tb = json.loads(tb_file.read_text())
     tb["metadata"]["namespace"] = target
+    follow_images(tb, SOURCE_NS, target)
     TONE = "a toolbox pod has one container"
     TRUN = "a toolbox pod runs once"
 
@@ -1742,5 +1766,94 @@ case("cron-job-init", "kr", "only an App pod may have an init container|a cron J
      variant(manual, lambda o: job_spec(o).update({"initContainers": [migrate_container(job_spec(o))]})))
 case("cron-job-hostpath", "kr", "may use only emptyDir", "cron Job with a hostPath volume",
      variant(manual, lambda o: job_spec(o)["volumes"].append({"name": "x", "hostPath": {"path": "/"}})))
+
+# --- Foreign images (the cloud repo's spec 003-app-sources, BD19) ---------------------------
+# outcome.no-foreign-image: App code (app, worker, cron, migrate and one-off
+# job containers, init containers too) runs no other Project's build and no
+# image of the homelab's private registries or of Docker Hub's viktorbarzin/,
+# which the nodes' pull-through cache would sign in for. A published image, another owner's ghcr image,
+# the placeholder and the Project's own builds are admitted.
+FOREIGN = "runs an image of ghcr.io/viktorbarzin/ only when it is its own Project's build"
+DIGEST = "@sha256:" + "b" * 64
+OWN_PREFIX = f"ghcr.io/viktorbarzin/cloud-{target[2:]}_"
+PUBLISHED = "docker.io/library/nginx:1.27.3" + DIGEST
+FOREIGN_IMAGES = [
+    ("other-project", f"ghcr.io/viktorbarzin/cloud-other_web{DIGEST}"),
+    ("other-project-upper", f"GHCR.IO/ViktorBarzin/cloud-other_web{DIGEST}"),
+    ("other-project-port", f"ghcr.io:443/viktorbarzin/cloud-other_web{DIGEST}"),
+    ("other-project-dot", f"ghcr.io./viktorbarzin/cloud-other_web{DIGEST}"),
+    ("project-sharing-the-prefix", f"ghcr.io/viktorbarzin/cloud-{target[2:]}-x_web{DIGEST}"),
+    ("owner-image", f"ghcr.io/viktorbarzin/infra-ci:latest{DIGEST}"),
+    ("forgejo", f"forgejo.viktorbarzin.me/viktor/wealth:1.0{DIGEST}"),
+    ("forgejo-port", f"Forgejo.ViktorBarzin.me:443/viktor/wealth:1.0{DIGEST}"),
+    ("legacy-registry", f"registry.viktorbarzin.me/wealthfolio-sync:1.0{DIGEST}"),
+    ("node-cache", f"10.0.20.10:5000/library/busybox:1.37{DIGEST}"),
+    ("node-cache-ghcr", f"10.0.20.10:5010/viktorbarzin/cloud-other_web{DIGEST}"),
+    # The cache's Docker Hub proxy signs in as the homelab's account, which
+    # publishes under viktorbarzin/: every spelling of that namespace.
+    ("dockerhub-owner", f"docker.io/viktorbarzin/private-tool:1.0{DIGEST}"),
+    ("dockerhub-owner-bare", f"viktorbarzin/private-tool:1.0{DIGEST}"),
+    ("dockerhub-owner-index", f"Index.Docker.io/ViktorBarzin/private-tool:1.0{DIGEST}"),
+    ("dockerhub-owner-registry-1", f"registry-1.docker.io:443/viktorbarzin/private-tool:1.0{DIGEST}"),
+]
+ADMITTED_IMAGES = [
+    ("published", PUBLISHED),
+    ("other-owner", "ghcr.io/someone/tool:2.1" + DIGEST),
+    ("dockerhub-other-owner", "docker.io/viktorbarzinx/tool:2.1" + DIGEST),
+    ("own-other-app", OWN_PREFIX + "recipes" + DIGEST),
+]
+
+
+def set_app_image(image, init=False):
+    def f(o):
+        s_ = spec_of(o)
+        app_c(s_)["image"] = image
+        if init:
+            for c in s_.get("initContainers", []):
+                c["image"] = image
+    return f
+
+
+for name, image in ADMITTED_IMAGES:
+    case(f"deploy-image-{name}", "kr", "ok", f"App Deployment running {image}", variant(app, set_app_image(image, init=True)))
+# The App's migrate init container must run the App's image (an earlier
+# rule), so each variant moves both, and the refusal is this rule's.
+for name, image in FOREIGN_IMAGES:
+    case(f"deploy-image-{name}", "kr", FOREIGN, f"App Deployment running {image}", variant(app, set_app_image(image, init=True)))
+    case(f"pod-image-{name}", "ka", FOREIGN, f"App pod running {image}", variant(pod, set_app_image(image, init=True)))
+
+
+# A worker or cron with its own published image runs its image's own
+# command, so it has none (process.command-optional).
+def own_image_no_command(image):
+    def f(s_):
+        c = app_c(s_)
+        c["image"] = image
+        c.pop("command", None)
+    return f
+
+
+case("worker-image-published", "kr", "ok", "worker Deployment running a published image with no command",
+     variant(worker, lambda o: own_image_no_command(PUBLISHED)(spec_of(o))))
+case("cron-image-published", "kr", "ok", "CronJob running a published image with no command",
+     variant(cron, lambda o: own_image_no_command(PUBLISHED)(cron_spec(o))))
+case("cron-run-image-published", "kr", "ok", "manual cron Job running a published image with no command",
+     variant(manual, lambda o: own_image_no_command(PUBLISHED)(job_spec(o))))
+for name, image in [FOREIGN_IMAGES[0], FOREIGN_IMAGES[6], FOREIGN_IMAGES[9]]:
+    case(f"worker-image-{name}", "kr", FOREIGN, f"worker Deployment running {image}", variant(worker, lambda o, i=image: own_image_no_command(i)(spec_of(o))))
+    case(f"cron-image-{name}", "kr", FOREIGN, f"CronJob running {image}", variant(cron, lambda o, i=image: own_image_no_command(i)(cron_spec(o))))
+    case(f"cron-run-image-{name}", "kr", FOREIGN, f"manual cron Job running {image}", variant(manual, lambda o, i=image: own_image_no_command(i)(job_spec(o))))
+    if job_file.exists():
+        case(f"job-migrate-image-{name}", "kr", FOREIGN, f"migrate Job running {image}",
+             variant(job, lambda o, i=image: o["spec"]["template"]["spec"]["containers"][0].update({"image": i})))
+    if run_file.exists():
+        case(f"run-image-{name}", "kr", FOREIGN, f"one-off job running {image}",
+             variant(run, lambda o, i=image: o["spec"]["template"]["spec"]["containers"][0].update({"image": i})))
+if job_file.exists():
+    case("job-migrate-image-published", "kr", "ok", "migrate Job of an App running a published image",
+         variant(job, lambda o: o["spec"]["template"]["spec"]["containers"][0].update({"image": PUBLISHED})))
+if run_file.exists():
+    case("run-image-published", "kr", "ok", "one-off job of an App running a published image",
+         variant(run, lambda o: o["spec"]["template"]["spec"]["containers"][0].update({"image": PUBLISHED})))
 
 finish()

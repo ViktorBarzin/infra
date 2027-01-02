@@ -31,9 +31,11 @@
  *                          (src/reconciler/bucket-task-jobs.ts, B26c), and
  *                          the image it pins
  *   fixtures/<n>/          the same two files for each of Cloud's snapshot
- *                          fixtures (render.fixtures.ts FIXTURES), with
- *                          first-run.txt, the run block of its first apply,
- *                          when that renders other variables (firstRun), and
+ *                          fixtures (render.fixtures.ts FIXTURES), then for
+ *                          this file's own (SOURCE_FIXTURES, spec
+ *                          003-app-sources), with first-run.txt, the run
+ *                          block of its first apply, when that renders
+ *                          other variables (firstRun), and
  *   fixtures.json          [{dir, name, namespace}] listing them in order
  *
  * The combined Project holds a private App, a public App connected to a
@@ -42,7 +44,9 @@
  * PodDisruptionBudget), the internal App (no edge,
  * oauth2-proxy or Ingress) and
  * the Postgres Service, so every object kind Cloud renders appears at least
- * once; the forbidden variants are built from it.
+ * once; the forbidden variants are built from it. With spec 003-app-sources
+ * the internal App listens on port 7745 (port.per-app), so the ingress
+ * floor's internal-App Pass must hold for a port other than 3000.
  * The fixtures are the shapes Cloud's own tests render (a Postgres-only
  * Project, a single App, a Service removed, hostile env values), so each one
  * is applied as well and its objects must be admitted as they are.
@@ -61,6 +65,18 @@ const out = resolve(outArg);
 const renderer = await import(join(repo, "src/reconciler/render.ts"));
 const fixtures = await import(join(repo, "src/reconciler/render.fixtures.ts"));
 const appConfig = await import(join(repo, "src/app.config.ts"));
+const projectFileLib = await import(join(repo, "src/lib/project-file.ts"));
+// Spec 003-app-sources, each absent in a cloud checkout from before it:
+// an App's own port, Apps from published images (and Workers and Crons
+// with their own), and rollout: recreate.
+const hasPort = typeof projectFileLib.portOf === "function";
+const hasImages =
+	typeof projectFileLib.appSourceOf === "function" &&
+	typeof renderer.pullSettingsOf === "function";
+const hasProcessImages = typeof projectFileLib.processSourceOf === "function";
+const hasRecreate = typeof projectFileLib.rolloutOf === "function";
+/** The internal App's port when Apps choose their own (port.per-app). */
+const INTERNAL_PORT = 7745;
 // App sign-in (spec 002-app-sign-in): absent in a cloud checkout from
 // before it.
 const signInFile = join(repo, "src/lib/sign-in.ts");
@@ -89,8 +105,12 @@ const spec = {
 			// Two App pods and the PodDisruptionBudget that keeps one.
 			instances: 2,
 		}),
-		// Internal: only menu reaches it, on the App port.
-		pricing: fixtures.app({ access: "internal", size: "nano" }),
+		// Internal: only menu reaches it, on its own port.
+		pricing: fixtures.app({
+			access: "internal",
+			size: "nano",
+			...(hasPort ? { port: INTERNAL_PORT } : {}),
+		}),
 		db: { kind: "postgres", size: "small" },
 	},
 };
@@ -126,10 +146,12 @@ function rootOf(projectFile: unknown, ctx: Record<string, unknown>) {
 	return { r, main, tfvars: tfvars as Record<string, unknown> };
 }
 
-async function writeRoot(dir: string, projectFile: unknown, images = {}) {
-	const { r, main, tfvars } = rootOf(projectFile, {
-		images: { ...fixtures.CTX.images, ...images },
-	});
+async function writeRoot(
+	dir: string,
+	projectFile: unknown,
+	ctx: Record<string, unknown> = {},
+) {
+	const { r, main, tfvars } = rootOf(projectFile, ctx);
 	await mkdir(dir, { recursive: true });
 	await writeFile(join(dir, "main.tf.json"), JSON.stringify(main, null, 2));
 	await writeFile(
@@ -152,8 +174,12 @@ async function writeRoot(dir: string, projectFile: unknown, images = {}) {
  * the fixture. Values are JSON, which HCL reads as an expression once `${`
  * and `%{` are escaped.
  */
-function firstRun(projectFile: unknown, tfvars: Record<string, unknown>) {
-	const first = rootOf(projectFile, { podSignIns: {} }).tfvars;
+function firstRun(
+	projectFile: unknown,
+	tfvars: Record<string, unknown>,
+	ctx: Record<string, unknown> = {},
+) {
+	const first = rootOf(projectFile, { ...ctx, podSignIns: {} }).tfvars;
 	const changed = Object.keys(first).filter(
 		(k) => JSON.stringify(first[k]) !== JSON.stringify(tfvars[k]),
 	);
@@ -171,7 +197,11 @@ function firstRun(projectFile: unknown, tfvars: Record<string, unknown>) {
 	].join("\n");
 }
 
-const rendered = (await writeRoot(out, spec, { menu: MENU_IMAGE })).r;
+const rendered = (
+	await writeRoot(out, spec, {
+		images: { ...fixtures.CTX.images, menu: MENU_IMAGE },
+	})
+).r;
 
 // A Job's sign-in as the reconciler passes it (migrate-job.ts JobSignIn):
 // Authentik's public URL and sign-in address, and menu's client. Undefined
@@ -341,13 +371,109 @@ if (await Bun.file(bucketTaskFile).exists()) {
 	);
 }
 
+// This file's own fixtures (spec 003-app-sources), applied after Cloud's.
+// cloud-access.test.sh finds them by name (SOURCES_FIXTURE, STOPPED_FIXTURE).
+const PUBLISHED_APP =
+	"docker.io/library/nginx:1.27.3@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PUBLISHED_WORKER =
+	"docker.io/library/busybox:1.37.0@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const PUBLISHED_CRON =
+	"ghcr.io/someone/tick:2.1@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const SHOP_IMAGE = `ghcr.io/viktorbarzin/cloud-${fixtures.CTX.project}_shop@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd`;
+/** An App with no repo: what a Project File with `image` parses to. */
+function imageApp(image: string, patch: Record<string, unknown>) {
+	const { repo: _repo, branch: _branch, ...rest } = fixtures.app(patch);
+	return { ...rest, image };
+}
+const SOURCE_FIXTURES: [
+	string,
+	unknown,
+	Record<string, unknown>,
+][] = [];
+if (hasImages && hasPort && hasProcessImages)
+	SOURCE_FIXTURES.push([
+		"infra: an image App, a Worker with its own image and a Cron with an image",
+		{
+			project: fixtures.CTX.project,
+			services: {
+				// A published image on its own port: no pull secret, Always
+				// (image.no-pull-credential). The apply recorded its Deploy,
+				// so the render runs it (BD8).
+				web: imageApp(PUBLISHED_APP, {
+					access: "public",
+					size: "nano",
+					port: INTERNAL_PORT,
+				}),
+				// Its own image and no command: the image's own runs
+				// (process.command-optional).
+				feed: {
+					kind: "worker",
+					from: "web",
+					image: PUBLISHED_WORKER,
+					size: "nano",
+				},
+				tick: {
+					kind: "cron",
+					from: "web",
+					schedule: "*/5 * * * *",
+					image: PUBLISHED_CRON,
+					command: ["tick", "--once"],
+					size: "nano",
+				},
+			},
+		},
+		{ images: { ...fixtures.CTX.images, web: PUBLISHED_APP } },
+	]);
+if (hasRecreate)
+	SOURCE_FIXTURES.push([
+		"infra: a recreate App stopped for its Deploy",
+		{
+			project: fixtures.CTX.project,
+			services: {
+				shop: fixtures.app({
+					rollout: "recreate",
+					access: "private",
+					size: "nano",
+					migrate: ["entrypoints/migrate.js"],
+				}),
+				jobs: {
+					kind: "worker",
+					from: "shop",
+					command: ["bun", "entrypoints/worker.js"],
+					size: "nano",
+				},
+				nightly: {
+					kind: "cron",
+					from: "shop",
+					schedule: "0 3 * * *",
+					command: ["bun", "entrypoints/nightly.js"],
+					size: "nano",
+				},
+			},
+		},
+		// Step 1 of recreate.order: 0 App replicas, the maintenance edge,
+		// the Worker at 0 and the Cron suspended (BD14).
+		{
+			images: { ...fixtures.CTX.images, shop: SHOP_IMAGE },
+			stoppedApps: new Set(["shop"]),
+		},
+	]);
+
 const list: { dir: string; name: string; namespace: string }[] = [];
-for (const [i, [name, projectFile]] of Object.entries(
-	fixtures.FIXTURES as Record<string, unknown>,
-).entries()) {
+const allFixtures: [string, unknown, Record<string, unknown>][] = [
+	...Object.entries(fixtures.FIXTURES as Record<string, unknown>).map(
+		([name, file]): [string, unknown, Record<string, unknown>] => [
+			name,
+			file,
+			{},
+		],
+	),
+	...SOURCE_FIXTURES,
+];
+for (const [i, [name, projectFile, ctx]] of allFixtures.entries()) {
 	const dir = join("fixtures", String(i));
-	const { r, tfvars } = await writeRoot(join(out, dir), projectFile);
-	const first = firstRun(projectFile, tfvars);
+	const { r, tfvars } = await writeRoot(join(out, dir), projectFile, ctx);
+	const first = firstRun(projectFile, tfvars, ctx);
 	if (first) await writeFile(join(out, dir, "first-run.txt"), first);
 	list.push({ dir, name, namespace: r.namespace });
 }
@@ -363,7 +489,6 @@ await writeFile(
 			egressExcluded: renderer.EGRESS_EXCLUDED,
 			egressDeniedTcpPorts: renderer.EGRESS_DENIED_TCP_PORTS ?? null,
 			stripCookies: fixtures.INSTANCE.stripCookies,
-			appPort: fixtures.INSTANCE.appPort,
 			authentik: fixtures.INSTANCE.authentik,
 			// What every edge Service names unless an Operator sets
 			// EDGE_SERVERS_TRANSPORT; null before Cloud had it.
@@ -379,6 +504,10 @@ await writeFile(
 					}
 				: null,
 			postgres: Object.keys(rendered.tfvarsJson.postgres),
+			// Spec 003-app-sources: the internal App's own port, null before
+			// Apps chose one; and this file's own fixtures, by name.
+			internalPort: hasPort ? INTERNAL_PORT : null,
+			sourceFixtures: SOURCE_FIXTURES.map(([name]) => name),
 		},
 		null,
 		2,

@@ -812,7 +812,7 @@ hours old.
 
 Apply `stacks/cloud` from the main checkout before the Cloud release that
 carries B17: the ingress floor gains the Pass of App pods to internal App
-pods (label `cloud.viktorbarzin.me/access=internal`) on TCP 3000. Until it is applied, an internal App's callers time out. Check
+pods (label `cloud.viktorbarzin.me/access=internal`). Until it is applied, an internal App's callers time out. Since Cloud spec 003-app-sources the Pass admits any TCP port: an App names its own `port`, and Cloud's Project policy narrows the Allow to it (`modules/project`, `internal_callers`). Check
 it with two fixture Apps in one Project, `a` with `access: internal` and
 `b` with `connects: [a]`: `https://a.viktorbarzin.me` answers 404, b's
 `/fetch?url=http://app-a.p-<project>.svc.cluster.local/info` answers 200,
@@ -823,7 +823,8 @@ Rollback: revert the commit that added the App-to-App Pass to
 `cloud_project_ingress_floor` and apply `stacks/cloud`. Internal Apps then
 stop answering their callers; public and private Apps are unaffected.
 
-If Cloud's `APP_PORT` changes, change `cloud_app_port` in the same release.
+The floor no longer names a port, so a change of an App's `port` needs no
+infra change.
 
 ## CrowdSec and the home address
 
@@ -2065,7 +2066,11 @@ as an admin. Their passwords are random and not stored; nobody signs in as them.
 
 ## Renovate on App repos
 
-Cloud backlog B13. Renovate (`renovate-cloud-apps`, `docs/runbooks/renovate.md`) opens one pull request a week on each App repo with the topic `cloud-app`, as the Forgejo account `cloud-renovate`. Cloud builds each commit of a `renovate/*` branch as a check build that never deploys and posts the Forgejo commit status `cloud/build`. Renovate merges once every status of the commit is success, `cloud/build` among them. The merge is a push, so it deploys like any other and goes live only past its health check.
+Cloud backlog B13. Renovate (`renovate-cloud-apps`, `docs/runbooks/renovate.md`) opens one pull request a week on each App repo with the topic `cloud-app`, as the Forgejo account `cloud-renovate`. Cloud builds each commit of a `renovate/*` branch as a check build that never deploys and posts the Forgejo commit status `cloud/build/<app>`, one per App of the repo (`cloud/build` before Cloud spec 003-app-sources). Renovate merges once every status of the commit is success, each `cloud/build/<app>` among them. The merge is a push, so it deploys like any other and goes live only past its health check.
+
+Since Cloud spec 003-app-sources Renovate also moves the `image:` digests of a Project File that Cloud syncs from a repo (`cloud.yaml` or `cloud.yml`, at the root or in a folder): a custom regex manager (`CLOUD_YAML_IMAGES` in `stacks/renovate/files/config-cloud-apps.js`, a copy in `config-apps.js`) matches only `image:` lines pinned by digest. On each `renovate/*` head of such a repo Cloud posts `cloud/project-file`: success when the file at that commit parses, names its Project, plans with no errors and every image it changes exists with a linux/amd64 variant, else failure with the first reason. The merge reaches Cloud at the next sync, which makes a Deploy with trigger `file`. A User turns it on with `cloud renovate enable <project> --file`, which puts the topic and the two accounts on the sync repo; the sync loop then records Renovate as on, and the Plan warning `image_not_tracked` goes away. A sync file with another name is not tracked.
+
+Viktor's own repos (`viktor/*`) are left out of `renovate-cloud-apps` (`autodiscoverFilter`) and stay with `renovate-apps` (renovate-bot). A `viktor/*` sync repo gets the same manager there, and a packageRule makes its `cloud.yaml` updates pull requests that wait for every status (`automergeType: 'pr'`, `ignoreTests: false`, `platformAutomerge: false`), `cloud/project-file` among them, instead of landing on master. Such a repo is listed in `config-apps.js` `repositories` and needs the topic `cloud-app` and `cloud-bot` as a Write collaborator, or Cloud posts no status and the pull request waits.
 
 Operator steps, before the job is unsuspended. Each token is held in a shell variable, checked to be non-empty, then piped to Vault, so it is never printed and an empty answer writes nothing:
 
@@ -2137,6 +2142,13 @@ apply `cloud`, and run a live build of a public repo.
 Since cloud B05 the builder also needs `--job-key secret/cloud/builder#job_key`
 and Cloud needs `build_log_key`; "Builder v2 keys and the public builder"
 below has the order.
+
+Since Cloud spec 003-app-sources the reconciler sends every build as a
+sealed job `v: 2` (a list of up to 4 builds, each with its `dockerfile`,
+`context` and tag). A builder that takes only `v: 1` refuses it as
+`invalid_input` and every Deploy fails. So publish the builder that takes
+both, with the same keys, before the Cloud release reaches the reconciler:
+"Publish a new builder version" below.
 
 ## Builder v2 keys and the public builder
 
@@ -2274,3 +2286,32 @@ order; each needs the one before.
 To rotate a key, repeat its step: for the job key, steps 2, 4 (the new
 recipient) and 6; for the log key, step 5. A build in flight during a log
 key rotation keeps no log; its Deploy result is not affected.
+
+### Publish a new builder version
+
+A builder change in the cloud repo (`builder/`) reaches GitHub only when an
+Operator publishes it; CI does not. Cloud spec 003-app-sources is one: its
+builder takes the sealed job `v: 1` and `v: 2`, builds each entry of a
+`v: 2` job's `builds` in turn, refuses a missing Dockerfile as
+`dockerfile_missing`, and its `build` job may run 60 minutes, each build
+15. Its reconciler sends only `v: 2`. Order:
+
+1. Publish the builder from the cloud release's commit, before that
+   release deploys, with the flags of step 6 above (the keys do not
+   change):
+
+   ```sh
+   scripts/publish-builder.sh \
+     --forgejo-token secret/cloud/system#forgejo_read_token \
+     --owner-token secret/cloud/system#github_owner_read_token \
+     --job-key secret/cloud/builder#job_key
+   ```
+
+   The reconciler still sends `v: 1` until its release, which the new
+   builder takes, so builds keep working in between.
+2. Land the Cloud release and wait for the reconciler's rollout.
+3. Push a commit to a test App; its Deploy goes live. Run step 9 above on
+   its run: `no findings`.
+
+Rollback: roll the Cloud release back; the new builder still takes `v: 1`.
+Publish the old builder only after the reconciler no longer sends `v: 2`.

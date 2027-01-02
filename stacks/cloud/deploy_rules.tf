@@ -77,6 +77,22 @@ locals {
   cloud_cli_client_id = "cloud-cli"
   cloud_authentik_url = "https://authentik.viktorbarzin.me"
 
+  # The registry hosts a Project File may name for a published image (the
+  # cloud repo's spec 003-app-sources, image.registry-allowed;
+  # IMAGE_REGISTRIES). Cloud's Plan refuses any other host. Each must be an
+  # explicit host of Kyverno's require-trusted-registries
+  # (stacks/kyverno/modules/kyverno/image-conditions.tf,
+  # trusted_registry_patterns), or the Plan would accept an image the
+  # cluster refuses at admission; tests/cloud-deploy.test.sh checks it. The
+  # homelab's own registries are left out: Cloud refuses them as reserved
+  # (IMAGE_RESERVED_PREFIXES), and admission too (access_rules.tf,
+  # cloud_image_owner). One list for the console, which plans, and the
+  # reconciler, which shares the instance config.
+  cloud_image_registries = [
+    "docker.io", "ghcr.io", "quay.io", "lscr.io", "registry.k8s.io", "gcr.io",
+    "mcr.microsoft.com", "codeberg.org", "registry.gitlab.com", "nvcr.io",
+  ]
+
   # TakenHosts in the console (src/server/taken-hosts.server.ts in the cloud
   # repo) lists namespaces with Cloud's label, and every Ingress and
   # IngressRoute, cluster-wide, so a Plan refuses a host the homelab already
@@ -133,6 +149,9 @@ locals {
     # Grants (cloud spec 001-grants): the Homelab Service list Plans check
     # requests against (local.cloud_homelab_services_file).
     { name = "HOMELAB_SERVICES_FILE", value = local.cloud_homelab_services_file },
+    # Spec 003-app-sources: the hosts a published image may come from
+    # (local.cloud_image_registries above).
+    { name = "IMAGE_REGISTRIES", value = join(",", local.cloud_image_registries) },
     ], var.renovate_account == "" ? [] : [
     { name = "RENOVATE_ACCOUNT", value = var.renovate_account },
   ])
@@ -422,6 +441,9 @@ locals {
       # equal Cloud's defaults; tests/cloud-deploy.test.sh checks all four
       # against the Authentik objects infra declares.
       { name = "AUTHENTIK_AUTHORIZATION_FLOW", value = "cloud-app-authorization" },
+      # Spec 003-app-sources: the same list as the console's
+      # (local.cloud_image_registries).
+      { name = "IMAGE_REGISTRIES", value = join(",", local.cloud_image_registries) },
     ],
     [for name, f in local.cloud_reconciler_files : { name = "${name}_FILE", value = "${f.mount}/${f.key}" }],
   )

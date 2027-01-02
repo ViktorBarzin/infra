@@ -18,6 +18,10 @@ spec:
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
         resources: [pods]
+    # Not Cloud's Project namespaces (image-conditions.tf,
+    # pull_policy_namespace_selector): they keep the imagePullPolicy Cloud
+    # renders.
+    namespaceSelector: ${namespace_selector}
   mutations:
     - patchType: ApplyConfiguration
       applyConfiguration:

@@ -12,7 +12,9 @@
 #                                   files above read (copied beside them, BD14)
 #   stacks/kyverno/modules/kyverno/generate-conditions.tf  which namespaces get
 #                                   Kyverno's tls-secret and registry copies
-# All three hold only locals, so `tofu console` reads them offline.
+#   stacks/kyverno/modules/kyverno/image-conditions.tf  which namespaces
+#                                   Kyverno sets imagePullPolicy in
+# All of them hold only locals, so `tofu console` reads them offline.
 #
 # It also renders a Project with Cloud's own renderer and applies Cloud's real
 # OpenTofu modules (the cloud repo's modules/) into that API server as the
@@ -43,8 +45,10 @@
 #     on 8200 to the default tier, never as an Allow; the
 #     ingress floor lets Traefik reach only edge pods, App pods only
 #     edge pods, internal App pods (access=internal) also App pods of
-#     managed namespaces on TCP 3000 (Cloud's App port, an internal App's
-#     callers), oauth2-proxy pods only edge
+#     managed namespaces on any TCP port (an internal App's callers; each
+#     App listens on its own port, the cloud repo's spec 003-app-sources,
+#     and Cloud's Project policy admits the callers on the internal App's
+#     own port, 7745 here), oauth2-proxy pods only edge
 #     pods on TCP 4180, passes nothing
 #     from Traefik to oauth2-proxy pods or from oauth2-proxy pods to edge
 #     pods, passes the Site LANs of the lists to pods labelled lan-inbound,
@@ -241,7 +245,24 @@
 #     were never written in (the marker left in place);
 #   - it can bind the project role, only to itself, and no stronger role;
 #   - every Vault auth method in the ESO CRD is refused except Kubernetes;
-#   - Kyverno's copy condition skips managed namespaces;
+#   - Kyverno's copy condition skips managed namespaces, and so does its
+#     imagePullPolicy mutation (set-image-pull-policy), so the Always Cloud
+#     renders for a published image stays (the cloud repo's spec
+#     003-app-sources);
+#   - apps from published images (spec 003-app-sources): an image App on
+#     its own port, a Worker with its own image and no command and a Cron
+#     with an image are applied as the reconciler with no imagePullSecrets
+#     and imagePullPolicy Always, and a recreate App rendered stopped for
+#     its Deploy (0 App replicas, the maintenance edge, its Worker at 0 and
+#     its Cron suspended) is admitted with no policy change; no App code
+#     container (App, worker, cron, migrate or one-off job, init containers
+#     too) runs another Project's ghcr.io/viktorbarzin/cloud-<project>_
+#     build or any other image of that owner, in any spelling of the host,
+#     or an image of forgejo.viktorbarzin.me, registry.viktorbarzin.me,
+#     the nodes' cache at 10.0.20.10 or Docker Hub's viktorbarzin/, which
+#     the cache signs in for (BD19, outcome.no-foreign-image), and
+#     a published image, another owner's ghcr image and the Project's own
+#     builds are admitted;
 #   - Vault's cloud-project role admits only service account cloud-secrets in a
 #     labelled namespace, only once Vault may read namespaces, and its token
 #     reads only secret/cloud/<its namespace>/*, Services and _cloud/ alike,
@@ -319,7 +340,8 @@ render() { # <src file> <expression> <out> [extra files...]
   shift 3
   cp "$src" "$d/" || { echo "FAIL: cannot copy $src"; exit 1; }
   for f in "$@"; do cp "$f" "$d/" || { echo "FAIL: cannot copy $f"; exit 1; }; done
-  if ! (cd "$d" && echo "$expr" | tofu console >"$out" 2>"$d/err"); then
+  # tofu console exits 0 even when an expression fails, so its errors count too.
+  if ! (cd "$d" && echo "$expr" | tofu console >"$out" 2>"$d/err") || grep -q 'Error:' "$d/err"; then
     echo "FAIL: tofu console could not evaluate $src (it must hold only locals)"; cat "$d/err"; exit 1
   fi
 }
@@ -364,10 +386,12 @@ python3 - "$TMP/taken_hosts_stub.tf" <<'PY'
 import json, sys
 hosts = {"nextcloud.viktorbarzin.me": "ingress nextcloud/nextcloud", "t3.viktorbarzin.me": "ingressroute t3code/t3-native"}
 hosts.update({f"homelab-host-{i:03d}.viktorbarzin.me": f"ingress ns-{i:03d}/web-{i:03d}" for i in range(600)})
-open(sys.argv[1], "w").write("locals {\n  cloud_taken_hosts = " + json.dumps(hosts) + "\n}\n")
+# The root terragrunt.hcl generates restart_groups into every stack.
+open(sys.argv[1], "w").write("locals {\n  cloud_taken_hosts = " + json.dumps(hosts) + "\n"
+                             "  restart_groups = { nice_to_have = { group = \"3-nice-to-have\" } }\n}\n")
 PY
 render "$HERE/stacks/cloud/access_rules.tf" \
-  'jsonencode({homelab = local.cloud_homelab_services, cluster_roles = local.cloud_grantable_cluster_roles, vault_dest = local.cloud_vault.destination, lan = local.cloud_lan, tailnet = local.cloud_tailnet, cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, policies = local.cloud_admission_policies_applied, raw_policies = local.cloud_admission_policies, marker = local.cloud_taken_hosts_marker, project_role = local.cloud_project_role_name, auth_refused = local.cloud_secretstore_auth_refused, tier = local.cloud_tier, floor = local.cloud_project_egress_floor, ingress_floor = local.cloud_project_ingress_floor, app_port = local.cloud_app_port, egress = local.cloud_egress_excluded, denied_ports = local.cloud_egress_denied_tcp_ports, edge = local.cloud_edge, oauth2_proxy = local.cloud_oauth2_proxy, oauth2_app_client = local.cloud_oauth2_proxy_app_client, app_client_prefix = local.cloud_app_client_prefix, sign_in = local.cloud_authentik_sign_in, client_id = local.cloud_apps_client_id, strip_required = local.cloud_strip_cookies_required, live_guard_role = local.cloud_live_host_guard_kyverno_role, edge_transport = local.cloud_edge_transport, edge_transport_manifest = local.cloud_edge_transport_manifest, console_exec = local.cloud_console_exec, toolbox = local.cloud_toolbox, cloud_rules = local.cloud_reconciler_cloud_rules, pg_task = local.cloud_pg_task, bucket_task = local.cloud_bucket_task, garage = local.cloud_garage})' \
+  'jsonencode({homelab = local.cloud_homelab_services, cluster_roles = local.cloud_grantable_cluster_roles, vault_dest = local.cloud_vault.destination, lan = local.cloud_lan, tailnet = local.cloud_tailnet, cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, policies = local.cloud_admission_policies_applied, raw_policies = local.cloud_admission_policies, marker = local.cloud_taken_hosts_marker, project_role = local.cloud_project_role_name, auth_refused = local.cloud_secretstore_auth_refused, tier = local.cloud_tier, floor = local.cloud_project_egress_floor, ingress_floor = local.cloud_project_ingress_floor, egress = local.cloud_egress_excluded, denied_ports = local.cloud_egress_denied_tcp_ports, edge = local.cloud_edge, oauth2_proxy = local.cloud_oauth2_proxy, oauth2_app_client = local.cloud_oauth2_proxy_app_client, app_client_prefix = local.cloud_app_client_prefix, sign_in = local.cloud_authentik_sign_in, client_id = local.cloud_apps_client_id, strip_required = local.cloud_strip_cookies_required, live_guard_role = local.cloud_live_host_guard_kyverno_role, edge_transport = local.cloud_edge_transport, edge_transport_manifest = local.cloud_edge_transport_manifest, console_exec = local.cloud_console_exec, toolbox = local.cloud_toolbox, cloud_rules = local.cloud_reconciler_cloud_rules, pg_task = local.cloud_pg_task, bucket_task = local.cloud_bucket_task, garage = local.cloud_garage})' \
   "$TMP/k8s.raw" "$TMP/taken_hosts_stub.tf" "$LISTS"
 render "$HERE/stacks/cloud/access_rules.tf" \
   'jsonencode({homelab = local.cloud_homelab_services, floor = local.cloud_project_egress_floor, policies = local.cloud_admission_policies_applied})' \
@@ -381,6 +405,9 @@ render "$HERE/stacks/vault/cloud_policies.tf" \
 render "$HERE/stacks/kyverno/modules/kyverno/generate-conditions.tf" \
   'jsonencode({condition = local.generate_skip_system_namespaces})' \
   "$TMP/kyverno.raw"
+render "$HERE/stacks/kyverno/modules/kyverno/image-conditions.tf" \
+  'jsonencode({selector = local.pull_policy_namespace_selector})' \
+  "$TMP/kyverno-pull.raw"
 
 # Cloud's renderer, run from its own checkout.
 (cd "$CLOUD_REPO" && HOME="$TMP/home" "$BUN" "$HERE/tests/cloud-access/render.ts" "$CLOUD_REPO" "$TMP/tofu") >"$TMP/render.log" 2>&1 \
@@ -394,6 +421,7 @@ fx = json.loads(json.loads((d / "k8s-fixture.raw").read_text()))
 v = json.loads(json.loads((d / "vault.raw").read_text()))
 vfx = json.loads(json.loads((d / "vault-fixture.raw").read_text()))
 kc = json.loads(json.loads((d / "kyverno.raw").read_text()))["condition"]
+kpull = json.loads(json.loads((d / "kyverno-pull.raw").read_text()))["selector"]
 contract = json.loads((d / "tofu" / "contract.json").read_text())
 
 def rules(rs):
@@ -466,6 +494,17 @@ for name in k["cluster_roles"]:
               "validations": [{"expression": "false", "message": "kyverno would copy tls-secret and registry-credentials here"}]}},
     {"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding", "metadata": {"name": "probe-kyverno-copy"},
      "spec": {"policyName": "probe-kyverno-copy", "validationActions": ["Deny"]}},
+    # set-image-pull-policy's namespaceSelector (image-conditions.tf), the
+    # same matchConstraints field the Kyverno policy carries: a probe
+    # ConfigMap is refused exactly where Kyverno would set imagePullPolicy.
+    {"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy", "metadata": {"name": "probe-kyverno-pull"},
+     "spec": {"failurePolicy": "Fail",
+              "matchConstraints": {"resourceRules": [{"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE"], "resources": ["configmaps"]}],
+                                   "namespaceSelector": kpull},
+              "matchConditions": [{"name": "probe", "expression": "has(object.metadata.labels) && 'kyverno-pull-probe' in object.metadata.labels"}],
+              "validations": [{"expression": "false", "message": "kyverno would set imagePullPolicy here"}]}},
+    {"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding", "metadata": {"name": "probe-kyverno-pull"},
+     "spec": {"policyName": "probe-kyverno-pull", "validationActions": ["Deny"]}},
 ]))
 (d / "project_role").write_text(k["project_role"])
 (d / "console_exec.json").write_text(json.dumps(k["console_exec"]))
@@ -728,18 +767,16 @@ if not any(r["destination"].get("nets") == ["10.96.0.10/32"] for r in dns) or no
 if any(r.get("action") == "Allow" and r.get("destination", {}).get("nets", [None])[0] in ("0.0.0.0/0", "::/0") for r in egress):
     problems.append("floor: an Allow to the internet would stop the Project policy narrowing it")
 # The ingress floor: Traefik reaches only edge pods, App pods accept only edge
-# pods and, on Cloud's App port only, App pods of managed namespaces (an
-# internal App's callers), oauth2-proxy pods only edge pods, and everything
-# else is denied.
+# pods and, on any TCP port, App pods of managed namespaces (an internal
+# App's callers; Cloud's Project policy narrows each to its own port),
+# oauth2-proxy pods only edge pods, and everything else is denied.
 ing = k["ingress_floor"]["spec"]
 managed = "cloud.viktorbarzin.me/managed == 'true'"
-if contract.get("appPort") != k["app_port"]:
-    problems.append(f"App port: Cloud renders {contract.get('appPort')}, infra's floor passes {k['app_port']}")
 app_to_app = {"action": "Pass", "protocol": "TCP",
               "source": {"namespaceSelector": managed, "selector": "cloud.viktorbarzin.me/component == 'app'"},
-              "destination": {"selector": "cloud.viktorbarzin.me/component == 'app' && cloud.viktorbarzin.me/access == 'internal'", "ports": [k["app_port"]]}}
+              "destination": {"selector": "cloud.viktorbarzin.me/component == 'app' && cloud.viktorbarzin.me/access == 'internal'"}}
 if [r for r in ing["ingress"] if r == app_to_app] != [app_to_app]:
-    problems.append(f"ingress floor: no single Pass of App pods to internal App pods (access=internal) on TCP {k['app_port']} inside managed namespaces")
+    problems.append("ingress floor: no single Pass of App pods to internal App pods (access=internal) on TCP inside managed namespaces")
 # LAN inbound (I9): the Site LANs of the lists, one rule per IP family, to
 # pods labelled lan-inbound only.
 lan_in = [r for r in ing["ingress"] if "lan-inbound" in r.get("destination", {}).get("selector", "")]
@@ -759,7 +796,7 @@ for r in ing["ingress"][:-1]:
     dst = r.get("destination", {}).get("selector", "")
     src = r.get("source", {})
     if "'app'" in dst and src.get("selector") != f"{comp} == 'edge'" and r != app_to_app:
-        problems.append(f"ingress floor: App pods reachable from something other than edge pods and the App port's callers: {r}")
+        problems.append(f"ingress floor: App pods reachable from something other than edge pods and an internal App's callers: {r}")
     if "traefik" in src.get("namespaceSelector", "") and ("'app'" in dst or not dst):
         problems.append(f"ingress floor: Traefik reaches App pods: {r}")
     if "traefik" in src.get("namespaceSelector", "") and "'oauth2-proxy'" in dst:
@@ -1010,6 +1047,14 @@ for _ in $(seq 1 30); do ! apply_as ka --dry-run=server < <(probe_ns probe-wait 
 expect_fail "Kyverno copies the wildcard key and registry token into an ordinary namespace" "kyverno would copy" \
   apply_as ka --dry-run=server < <(probe_ns homelab-probe "" 4-aux)
 expect_ok   "Kyverno copies neither into a new managed p-* namespace" apply_as ka --dry-run=server < <(probe_ns p-probe true 4-aux)
+# The probe for set-image-pull-policy's namespaceSelector: a labelled
+# ConfigMap is refused exactly where Kyverno would set imagePullPolicy.
+pull_cm() { printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: pull-probe\n  namespace: %s\n  labels:\n    kyverno-pull-probe: "1"\ndata:\n  a: b\n' "$1"; }
+for _ in $(seq 1 30); do ! ka create --dry-run=server -f - < <(pull_cm homelab-app) >/dev/null 2>&1 && break; sleep 1; done
+expect_fail "Kyverno sets imagePullPolicy in an ordinary namespace" "kyverno would set imagePullPolicy" \
+  ka create --dry-run=server -f - < <(pull_cm homelab-app)
+expect_ok   "Kyverno leaves imagePullPolicy alone in a managed p-* namespace (Cloud's Always stays)" \
+  ka create --dry-run=server -f - < <(pull_cm p-demo)
 
 # --- RoleBindings and writes inside namespaces -------------------------------
 expect_ok   "reconciler binds the project role in p-demo" apply_as kr < <(rb_doc p-demo "$PROJECT_ROLE")
@@ -1448,6 +1493,78 @@ print("; ".join(problems) if problems else f"{len(s['pods'])} pods for Deploymen
 sys.exit(1 if problems else 0)
 PY2
 }
+# What render.ts's own fixtures (spec 003-app-sources) must show once
+# applied: the published images with no pull secret and Always, the
+# recreate App stopped for its Deploy. The namespace is managed, so
+# Kyverno's set-image-pull-policy leaves the pods' Always alone (the probe
+# under "Kyverno copies").
+sources_check() { # <dump dir> <fixture name>
+  python3 - "$1" "$2" <<'PY2'
+import json, sys, pathlib
+dump, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+items = json.loads((dump / "objects.json").read_text())["items"]
+ns = json.loads((dump / "namespace.json").read_text())
+problems = []
+def obj(kind, n):
+    found = [o for o in items if o["kind"] == kind and o["metadata"]["name"] == n]
+    if len(found) != 1:
+        problems.append(f"{kind} {n}: found {len(found)}")
+        return None
+    return found[0]
+def pod_spec(o):
+    return o["spec"]["jobTemplate"]["spec"]["template"]["spec"] if o["kind"] == "CronJob" else o["spec"]["template"]["spec"]
+def published(o, image, command):
+    if o is None:
+        return
+    s = pod_spec(o)
+    c = [c for c in s["containers"] if c["name"] == "app"]
+    what = f"{o['kind']} {o['metadata']['name']}"
+    if s.get("imagePullSecrets"):
+        problems.append(f"{what} carries imagePullSecrets {s['imagePullSecrets']}")
+    if len(c) != 1 or c[0]["image"] != image or c[0].get("imagePullPolicy") != "Always":
+        problems.append(f"{what}: want container app running {image} with imagePullPolicy Always, got {[(x['name'], x['image'], x.get('imagePullPolicy')) for x in s['containers']]}")
+    elif (c[0].get("command") or None) != command:
+        problems.append(f"{what}: want command {command}, got {c[0].get('command')}")
+if ns["metadata"].get("labels", {}).get("cloud.viktorbarzin.me/managed") != "true":
+    problems.append("the namespace is not managed, so Kyverno would set IfNotPresent")
+if name.startswith("infra: an image App"):
+    web = obj("Deployment", "app-web")
+    published(web, "docker.io/library/nginx:1.27.3@sha256:" + "a" * 64, None)
+    if web is not None:
+        c = [c for c in web["spec"]["template"]["spec"]["containers"] if c["name"] == "app"][0]
+        if [p["containerPort"] for p in c.get("ports", [])] != [7745] or {"name": "PORT", "value": "7745"} not in c.get("env", []):
+            problems.append(f"app-web does not listen on its own port 7745: ports {c.get('ports')}")
+    published(obj("Deployment", "worker-feed"), "docker.io/library/busybox:1.37.0@sha256:" + "b" * 64, None)
+    published(obj("CronJob", "cron-tick"), "ghcr.io/someone/tick:2.1@sha256:" + "c" * 64, ["tick", "--once"])
+    # The App's and the Worker's own pods; the edge and the oauth2-proxy
+    # carry the App's service label too and are Cloud's own images.
+    pods = [o for o in items if o["kind"] == "Pod" and o["metadata"]["labels"].get("cloud.viktorbarzin.me/service") in ("web", "feed")
+            and o["metadata"]["labels"].get("cloud.viktorbarzin.me/component") in ("app", "worker")]
+    if len(pods) != 2:
+        problems.append(f"want a pod of app-web and of worker-feed, got {[o['metadata']['name'] for o in pods]}")
+    for o in pods:
+        if o["spec"].get("imagePullSecrets") or [c.get("imagePullPolicy") for c in o["spec"]["containers"] if c["name"] == "app"] != ["Always"]:
+            problems.append(f"pod {o['metadata']['name']} has a pull secret or another pull policy")
+elif name.startswith("infra: a recreate App"):
+    for kind, n in (("Deployment", "app-shop"), ("Deployment", "worker-jobs")):
+        o = obj(kind, n)
+        if o is not None and o["spec"].get("replicas") != 0:
+            problems.append(f"{n} runs {o['spec'].get('replicas')} replicas while stopped for a Deploy, want 0")
+    cron = obj("CronJob", "cron-nightly")
+    if cron is not None and cron["spec"].get("suspend") is not True:
+        problems.append("cron-nightly is not suspended while its App is stopped for a Deploy")
+    page = obj("ConfigMap", "edge-shop")
+    caddy = page["data"].get("Caddyfile", "") if page else ""
+    if "app-shop." in caddy or "503" not in caddy:
+        problems.append("edge-shop does not serve a 503 page with no upstream while the App is stopped")
+    if obj("Deployment", "edge-shop") is not None and obj("Deployment", "edge-shop")["spec"].get("replicas", 1) < 1:
+        problems.append("edge-shop does not run while the App is stopped")
+else:
+    problems.append(f"no check for fixture {name}")
+print("; ".join(problems) if problems else "as rendered")
+sys.exit(1 if problems else 0)
+PY2
+}
 # Sends every case variants.py wrote as a server-side dry run; sets CASES_RUN.
 run_cases() { # <cases dir>
   local file who expect what n=0
@@ -1492,6 +1609,22 @@ if [ -s "$TMP/dump/objects.json" ] && TAILNET_IMAGE="$TAILNET_IMAGE" OAUTH2_PROX
   ka create serviceaccount "grant-$(python3 -c 'import json,sys; print([o for o in json.load(open(sys.argv[1]))["items"] if o["kind"] == "Deployment" and o["metadata"]["name"] == "app-menu"][0]["spec"]["template"]["metadata"]["labels"]["cloud.viktorbarzin.me/service"])' "$TMP/dump/objects.json")" -n p-demo >/dev/null 2>&1
   run_cases "$TMP/cases"
   [ "$CASES_RUN" -gt 80 ] && ok "$CASES_RUN cases built from Cloud's real objects" || bad "only $CASES_RUN cases built from Cloud's real objects"
+  # port.per-app (spec 003-app-sources): the ingress floor passes App pods
+  # to an internal App on any TCP port, and Cloud's Project policy, as its
+  # modules wrote it, admits menu to pricing on pricing's own port only.
+  if check="$(python3 - "$TMP/dump/objects.json" "$TMP/tofu/contract.json" <<'PY2'
+import json, sys
+items = json.load(open(sys.argv[1]))["items"]
+port = json.load(open(sys.argv[2])).get("internalPort") or 3000
+rules = [r for o in items if o["kind"] == "NetworkPolicy" for r in o["spec"].get("ingress", [])
+         if "== 'pricing'" in r.get("destination", {}).get("selector", "")]
+want = [r for r in rules if r.get("action") == "Allow" and "'menu'" in r.get("source", {}).get("selector", "")]
+if len(want) != 1 or want[0]["destination"].get("ports") != [port] or want[0].get("protocol") != "TCP":
+    print(f"want one Allow of menu to pricing on TCP {port}, got {rules}")
+    sys.exit(1)
+print(f"menu reaches the internal App pricing on TCP {port} only")
+PY2
+)"; then ok "Cloud's Project policy: $check"; else bad "Cloud's Project policy: $check"; fi
 else
   bad "no objects from Cloud's modules to check: $(cat "$TMP/variants.log" 2>/dev/null)"
 fi
@@ -1597,11 +1730,19 @@ for i in $(seq 0 $((n_fx - 1))); do
   if [ -s "$DUMP_DIR/objects.json" ] && python3 "$HERE/tests/cloud-access/variants.py" "$DUMP_DIR" "$TMP/cases-fx$i" p-demo admitted-only >"$TMP/variants-fx$i.log" 2>&1; then
     check="$(pods_check "$DUMP_DIR" "$TMP/cases-fx$i")" && ok "fixture \"$fx_name\": every Deployment's pods were admitted: $check" || bad "fixture \"$fx_name\": $check"
     run_cases "$TMP/cases-fx$i"
+    case "$fx_name" in
+      "infra: "*) check="$(sources_check "$DUMP_DIR" "$fx_name")" && ok "fixture \"$fx_name\": $check" || bad "fixture \"$fx_name\": $check"
+        SOURCES_SEEN=$((${SOURCES_SEEN:-0} + 1)) ;;
+    esac
   else
     bad "fixture \"$fx_name\": no objects to check: $(cat "$TMP/variants-fx$i.log" 2>/dev/null)"
   fi
 done
 TOFU_DIR="$TMP/tofu" DUMP_DIR="$TMP/dump"
+# render.ts's own fixtures (spec 003-app-sources) ran when Cloud has them.
+want_sources="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("sourceFixtures") or []))' "$TMP/tofu/contract.json")"
+[ "${SOURCES_SEEN:-0}" = "$want_sources" ] && ok "$want_sources of render.ts's app-sources fixtures applied and checked" \
+  || bad "render.ts wrote $want_sources app-sources fixtures; ${SOURCES_SEEN:-0} were applied and checked"
 # A fixture with Apps that sign people in themselves applied its
 # pass-through edges as the reconciler, in its second run after the first
 # wrote the gated edges (Kyverno's cloud-edge-sign-in is not running here).
