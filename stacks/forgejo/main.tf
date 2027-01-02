@@ -307,6 +307,19 @@ resource "kubernetes_deployment" "forgejo" {
             name  = "FORGEJO__git_0X2E_config__gc_0X2E_auto"
             value = "100"
           }
+          # repo_health_check runs `git fsck` over every repository (~5.3 GB,
+          # vs a 2Gi limit). On its default @midnight schedule it met the
+          # nightly-chain dumps on the R730 HDDs every night: usage jumped
+          # from ~0.82 to 1.0 of the limit at 00:00 (all page cache, anon
+          # ~150 MiB) and IO stall sat at 0.25-0.40 from 00:01 to 00:15 on
+          # 12-29 .. 01-02 (0.5-0.8 for an hour on 12-28), which fired
+          # ContainerMemoryThrashing for forgejo/forgejo each night. sdc
+          # averages 54% busy at 00 UTC and 6-13% at 05-07 UTC (7 days to
+          # 2027-01-02), so the check now runs weekly, Sunday 06:00 UTC.
+          env {
+            name  = "FORGEJO__cron_0X2E_repo_health_check__SCHEDULE"
+            value = "0 6 * * 0"
+          }
           # --- MySQL connection-pool cap (2026-09-01 incident, infra#83).
           # Forgejo shared `mysql.dbaas` (max_connections=80) with 7 other apps
           # at the time. On Postgres its role has CONNECTION LIMIT 30.
