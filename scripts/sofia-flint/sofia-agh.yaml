@@ -48,7 +48,7 @@ dns:
   cache_optimistic_answer_ttl: 30s
   cache_optimistic_max_age: 12h
   bogus_nxdomain: []
-  aaaa_disabled: true
+  aaaa_disabled: false
   enable_dnssec: false
   edns_client_subnet:
     custom_ip: ""
@@ -114,7 +114,8 @@ filters:
     name: StevenBlack hosts
     id: 2
 whitelist_filters: []
-user_rules: []
+user_rules:
+  - '||*^$dnstype=AAAA,denyallow=viktorbarzin.lan|viktorbarzin.me,dnsrewrite=NOERROR;;'
 dhcp:
   enabled: false
   interface_name: ""

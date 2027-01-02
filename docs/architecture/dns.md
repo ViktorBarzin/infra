@@ -210,8 +210,15 @@ runs with `homelab router apply sofia`):
   `/etc/AdGuardHome/config.yaml`. A change in AGH's own web UI is put back on
   the next router apply (a `changed:` line in its summary). No rate
   limit (the default 20 per second per /24 would drop the household, which all
-  shares 192.168.1.0/24). AAAA answers are off, as dnsmasq's `filter_aaaa` had
-  them: the household has no IPv6.
+  shares 192.168.1.0/24). The household has no IPv6, so a
+  user rule answers AAAA for public names with an empty NOERROR. AAAA for
+  `viktorbarzin.lan` and `viktorbarzin.me` goes to Technitium like A, and
+  fails with SERVFAIL while it is down, which clients do not cache. AGH's
+  `aaaa_disabled` stays off: it also answers our names' AAAA with an empty
+  NOERROR, carrying an SOA whose minimum is 86400 s, even while Technitium is
+  down. Home Assistant Sofia's resolver (c-ares) cached that for its one-hour
+  cap, so its R730, UPS and T4 sensors stayed unavailable for an hour after
+  every Cold start.
 - **AGH on, "handle client requests"**: provision turns it on through GL's
   RPC, `ubus call gl-session call '{"module":"adguardhome","func":"set_config","params":{"enabled":true,"dns_enabled":true}}'`,
   which is what GL's AdGuard Home page does. GL then redirects TCP and UDP 53

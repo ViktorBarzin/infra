@@ -537,8 +537,9 @@ fi
 # sends to the Flint from port 53 to AGH on 3053, so AGH sees and logs each
 # device. Its settings are sofia-agh.yaml: no rate limit, Quad9 and
 # Cloudflare's malware-blocking resolvers over DoH in parallel with a 2 s
-# timeout, the OISD Big and StevenBlack lists, a query log of 5000 lookups in
-# RAM and statistics in /tmp. .lan names and private reverse lookups go to
+# timeout, empty AAAA answers for public names and real ones for ours (the
+# user rule; docs/architecture/dns.md says why), the OISD Big and StevenBlack
+# lists, a query log of 5000 lookups in RAM and statistics in /tmp. .lan names and private reverse lookups go to
 # dnsmasq (its leases); viktorbarzin.lan and viktorbarzin.me go to Technitium
 # (10.0.20.201, on the R730) and fail with SERVFAIL when Technitium does not
 # answer: AGH has no public fallback, whose NXDOMAIN for our names would be
