@@ -388,7 +388,11 @@ outcome lets it through.
   plus the HA fleet Sites' backup uploads
   `ha-fleet-backups.viktorbarzin.me/sites/`, whose encrypted backup tar CRS
   403'd on every PUT from 2026-12-22 to 2026-12-24; there only the CRS
-  detection rules are removed.
+  detection rules are removed, plus Nextcloud's file-type icons
+  `/core/mimeicon` on the nextcloud, docs and sheets hosts, where
+  `?mime=application/gzip` trips the Unix shell rule 932260 and one folder
+  view got the London /64 banned for 4h (2026-12-29, 2027-01-02); there only
+  the CRS detection rules are removed.
   Rule 931100 (a parameter
   holding an `http://<IPv4>` URL) is off on every host: in 7 days only Music
   Assistant's Home Assistant login sent one (2026-10-03). Fix a false
