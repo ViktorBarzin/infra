@@ -693,7 +693,53 @@ locals {
     ${chomp(local.home_never_ban_whitelist)}
   YAML
   # Rolls every pod that mounts these files: subPath mounts never hot-update.
-  crowdsec_whitelists_checksum = sha256(join("", [local.crowdsec_whitelist_yaml, local.crowdsec_home_never_ban_s00_yaml, local.crowdsec_home_never_ban_s01_yaml]))
+  crowdsec_whitelists_checksum = sha256(join("", [local.crowdsec_whitelist_yaml, local.crowdsec_home_never_ban_s00_yaml, local.crowdsec_home_never_ban_s01_yaml, local.crowdsec_appsec_probing_yaml]))
+}
+
+# Which core-rule-set blocks can ban an address (Viktor, 2027-01-02: normal
+# browsing must never trigger a ban). It replaces the hub's
+# crowdsecurity/appsec-native, which banned after more than 3 CRS blocks of
+# ANY kind in 30s and is switched off in values.yaml (DISABLE_SCENARIOS).
+#
+# A count cannot tell people from scanners: in the week to 2027-01-02 a
+# typical scanner sent 6-7 blocked requests, while real people sent 4
+# (Nextcloud icons), 9 (Home Assistant webhooks from a phone), 11 (wardrobe)
+# and 15 (a Thunderbird sync, 2026-12-23). What they match tells them apart.
+# 72 of appsec-native's 73 bans that week came from rule families 930 (file
+# access such as /.env and /.git/config, path traversal) and 913 (scanner
+# tools). Every ban of a real person on record came from other families:
+# 932 (shell words like "gzip" in a Nextcloud icon query), 941 (HTML in
+# session replay and shop text), 942 (SQL-like GlitchTip queries) and 920
+# (WebDAV headers, Cloud's YAML uploads).
+#
+# So only blocks that matched a 913 or 930 rule fill this bucket. Other CRS
+# blocks still refuse the request; they no longer ban. The timing is the hub
+# scenario's. rule_ids is evt.Appsec.GetRuleIDs() printed as "[id id ...]"
+# (parser crowdsecurity/appsec-logs).
+locals {
+  crowdsec_appsec_probing_yaml = <<-YAML
+    type: leaky
+    format: 3.0
+    name: viktor/appsec-probing
+    description: "Core-rule-set blocks for file probing or scanner tools"
+    filter: >-
+      evt.Meta.log_type == 'appsec-block' &&
+      evt.Meta.rule_name startsWith 'native_rule' &&
+      any(split(trim(evt.Meta.rule_ids, "[]"), " "), {# matches "^9(13|30)[0-9]{3}$"})
+    leakspeed: "30s"
+    capacity: 3
+    groupby: evt.Meta.source_ip
+    blackhole: 1m
+    labels:
+      service: http
+      confidence: 1
+      spoofable: 0
+      classification:
+        - attack.T1190
+      label: "Blocked by CrowdSec AppSec for probing"
+      behavior: "http:scan"
+      remediation: true
+  YAML
 }
 
 resource "kubernetes_config_map" "crowdsec_whitelist" {
@@ -709,6 +755,7 @@ resource "kubernetes_config_map" "crowdsec_whitelist" {
     "whitelist.yaml"          = local.crowdsec_whitelist_yaml
     "home-never-ban-s00.yaml" = local.crowdsec_home_never_ban_s00_yaml
     "home-never-ban.yaml"     = local.crowdsec_home_never_ban_s01_yaml
+    "appsec-probing.yaml"     = local.crowdsec_appsec_probing_yaml
   }
 }
 

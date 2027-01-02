@@ -412,7 +412,15 @@ outcome lets it through.
   distinct rules match it within 60s. The trusted-IP whitelist is mounted in the
   AppSec pods, so home, London, Meta corp and internal ranges are never banned,
   though a single request from them can still get a 403. On the CRS listener,
-  `appsec-native` bans an address that collects more than 3 blocks in 30s.
+  `viktor/appsec-probing` bans an address that collects more than 3 blocks in
+  30s, counting only blocks that matched a file-probing rule (930xxx: `/.env`,
+  `/.git/config`, path traversal) or a scanner-tool rule (913xxx). Other CRS
+  blocks (shell, HTML, SQL, protocol rules) refuse the request and never ban:
+  real apps trip those by accident, and a block count cannot tell people from
+  scanners (scanners sent 6-7 in the week to 2027-01-02, people 4 to 15). It
+  replaced the hub's `appsec-native`, which counted every CRS block and banned
+  real people at least 7 times from 2026-12-04 to 2027-01-02; 72 of its 73 bans that week
+  matched 930 or 913.
 - **No LAPI alert per blocked request** (`viktor/appsec-no-alerts`). The
   per-request alerts filled the 10,000-alert cap (replay tests wrote most of
   them; real traffic adds about 1,000 a day), and the cap's

@@ -162,7 +162,10 @@ flowchart TD
   Home Assistant `/api/camera_proxy`, and Woodpecker's signed webhook
   `ci.viktorbarzin.me/api/hook`.
 - Bans: more than 3 CRS blocks from one address in 30s bans it (`appsec-native`).
-  The trusted-IP whitelist applies, as for virtual patching.
+  The trusted-IP whitelist applies, as for virtual patching. Changed
+  2027-01-02: only blocks that matched a 913 or 930 rule count
+  (`viktor/appsec-probing`), because the other families banned real people
+  (docs/architecture/security.md, "Bans").
 
 Evidence: a replay of 322,883 unique requests from a week of traffic on the
 then-52 qualifying hosts, with realistic request bodies added. Before the

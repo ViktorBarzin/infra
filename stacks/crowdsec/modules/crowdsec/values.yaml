@@ -379,10 +379,14 @@ appsec:
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules
     # match it within 60s. A single rule hit is a single 403.
     # appsec-crs-inband brings the core rule set and the appsec-native
-    # scenario, which bans after more than 3 core-rule-set blocks in 30s.
+    # scenario, which bans after more than 3 core-rule-set blocks of any kind
+    # in 30s. It is removed: viktor/appsec-probing (main.tf, mounted below)
+    # bans on the same timing, counting only file-probing and scanner blocks.
     # The Nextcloud exclusion plugin is picked up by the CRS rule on install.
     - name: COLLECTIONS
       value: "crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules crowdsecurity/appsec-crs-inband crowdsecurity/appsec-crs-exclusion-plugin-nextcloud"
+    - name: DISABLE_SCENARIOS
+      value: "crowdsecurity/appsec-native"
   resources:
     requests:
       cpu: 100m
@@ -394,7 +398,7 @@ appsec:
   # The trusted-IP whitelist and the home address's never-ban postoverflows,
   # so the AppSec scenarios running in these pods never ban a trusted range
   # or the home address. Neither stops a per-request 403: in-band blocks
-  # ignore whitelists. The checksum covers all three files.
+  # ignore whitelists. The checksum covers every file in it.
   podAnnotations:
     checksum/whitelist: "${whitelist_checksum}"
   extraVolumes:
@@ -414,6 +418,11 @@ appsec:
     - name: whitelist
       mountPath: /etc/crowdsec/postoverflows/s01-whitelist/home-never-ban.yaml
       subPath: "home-never-ban.yaml"
+      readOnly: true
+    # main.tf, crowdsec_appsec_probing_yaml.
+    - name: whitelist
+      mountPath: /etc/crowdsec/scenarios/viktor-appsec-probing.yaml
+      subPath: "appsec-probing.yaml"
       readOnly: true
   # Scraped by the crowdsec-appsec job in the monitoring stack; this cluster
   # has no Prometheus Operator, so the chart's PodMonitor stays off.
