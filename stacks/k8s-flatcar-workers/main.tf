@@ -199,7 +199,7 @@ locals {
       memory_mb       = 40960
       roles           = ["gpu"]
       runtime         = "crio"
-      generation      = 3
+      generation      = 4
       flatcar_version = "4890.1.0"
       nvidia_sysext   = "nvidia-drivers-580-open"
       hostpci         = "0000:06:00.0"
@@ -513,9 +513,13 @@ locals {
         # hardcodes for CRI-O (controllers/object_controls.go, "Update CRI-O
         # hooks path", v26.7.3 and main). /usr is read-only and lacks it, so
         # the pod cannot start. The toolkit writes nothing there in its
-        # "config" mode, so this directory extension only makes it exist.
+        # "config" mode, so this directory extension only makes it exist. It
+        # lives under /var, not /etc: /etc is an overlay on Flatcar, and a layer
+        # on it takes /usr to overlayfs's stacking limit, so the NVIDIA module
+        # helper's own overlay on /usr/lib/modules fails ("maximum fs stacking
+        # depth exceeded") and the driver does not load.
         [for d in [
-          { path = "/etc/extensions/gpu-operator-crio-hooks/usr/share/containers/oci/hooks.d", mode = 493 },
+          { path = "/var/lib/extensions/gpu-operator-crio-hooks/usr/share/containers/oci/hooks.d", mode = 493 },
         ] : d if w.runtime == "crio" && lookup(w, "nvidia_sysext", null) != null],
       )
 
@@ -781,7 +785,7 @@ locals {
         # that carries an extension-release file, for any OS release.
         [for f in [
           {
-            path     = "/etc/extensions/gpu-operator-crio-hooks/usr/lib/extension-release.d/extension-release.gpu-operator-crio-hooks"
+            path     = "/var/lib/extensions/gpu-operator-crio-hooks/usr/lib/extension-release.d/extension-release.gpu-operator-crio-hooks"
             mode     = 420
             contents = { inline = "ID=_any\n" }
           },
